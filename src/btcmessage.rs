@@ -32,7 +32,7 @@
 //! is not the key's P2SH-P2WPKH simply does not verify.
 //!
 //! Everything works without allocating; the message is hashed as a stream, so
-//! its length is not limited. With `alloc`, [`MessageSignature::to_base64`]
+//! its length is not limited. With `alloc`, `MessageSignature::to_base64`
 //! returns a `String` (so does `to_string()`, through `Display`).
 //!
 //! ```
