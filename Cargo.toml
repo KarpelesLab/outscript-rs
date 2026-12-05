@@ -16,44 +16,42 @@ name = "outscript"
 # `std` is the default and implies `alloc`. Build with `--no-default-features`
 # for a `no_std` + no-alloc core (hashing, keys/signing, and slice-based address
 # codecs); add `--features alloc` for everything else on `no_std` targets.
-# `alloc` is only the heap: the crates behind JSON and big integers come with
-# `serde` and `bignum`, both in the default set.
+# `alloc` is only the heap: the crates behind JSON come with `serde`, in the
+# default set. Big integers need no extra crate: the 256-bit `U256`/`I256` of
+# `evm` and the wide Dash reward arithmetic of `bitcoin` are fixed-width, on
+# purecrypto's `bignum::Uint`, without a heap.
 #
 # Chains are opt-in: each chain feature enables its modules, formats and
 # address codecs, and pulls in only the curve arithmetic it needs. The default
 # enables every chain.
-default = ["std", "serde", "bignum", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "monero", "zano", "bcur", "bbqr", "bip39", "bip32"]
+default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "monero", "zano", "bcur", "bbqr", "bip39", "bip32"]
 # `std` forwards to the optional crates only when something else enables them.
 std = [
     "alloc",
     "purecrypto/std",
     "serde?/std",
     "serde_json?/std",
-    "num-bigint?/std",
-    "num-traits?/std",
 ]
 alloc = ["purecrypto/alloc"]
 
-# --- heap extras (each implies `alloc`) ---
+# --- heap extra (implies `alloc`) ---
 # serde `Serialize`/`Deserialize` for the JSON forms: `Out`, `BtcAmount`,
-# `BtcTx` with its inputs and outputs, `EvmTx` and Zano's `ViewWalletData`.
+# `BtcTx` with its inputs and outputs, `EvmTx`, `U256` and Zano's
+# `ViewWalletData`.
 # Pulls in serde, serde_derive and serde_json (`BtcAmount` writes its exact
 # decimal through serde_json's raw values).
 serde = ["alloc", "dep:serde", "dep:serde_json"]
-# Arbitrary-precision integers (num-bigint, num-traits): `EvmTx`, the
-# dynamic EVM ABI encoder (`AbiValue`, `AbiBuffer`, `evm_call`),
-# `RlpItem::bigint` and the Bitcoin-family block rewards (`block_reward`,
-# `cumulative_reward`).
-bignum = ["alloc", "dep:num-bigint", "dep:num-traits"]
 
 # --- chains ---
 # Bitcoin and Bitcoin-like networks (Litecoin, Dogecoin, Namecoin, Monacoin,
 # Dash, Bitcoin Cash, Electraproto): scripts, addresses, `btcraw`/`BtcTx`,
-# PSBT, script guessing and (with `bignum`) block rewards.
-bitcoin = ["secp256k1"]
-# EVM networks: EIP-55 addresses, `evmraw`, ABI helpers and (with `bignum`)
+# PSBT, script guessing and block rewards (whose Dash formula runs on
+# purecrypto's fixed-width `Uint`).
+bitcoin = ["secp256k1", "purecrypto/bignum"]
+# EVM networks: EIP-55 addresses, `evmraw`, ABI helpers, the 256-bit
+# `U256`/`I256` (on purecrypto's fixed-width `Uint`) and (with `alloc`)
 # `EvmTx` and the dynamic ABI encoder.
-evm = ["secp256k1"]
+evm = ["secp256k1", "purecrypto/bignum"]
 # Solana: addresses, program-derived addresses, `SolanaTx`.
 solana = ["ed25519"]
 # Cardano: Shelley addresses, BIP32-Ed25519 derivation, `CardanoTx`.
@@ -119,14 +117,10 @@ ed25519 = ["purecrypto/hazmat-edwards25519"]
 
 [dependencies]
 purecrypto = { version = "0.10", default-features = false, features = ["hash"] }
-num-bigint = { version = "0.4", default-features = false, optional = true }
-num-traits = { version = "0.2", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"], optional = true }
 serde_json = { version = "1", default-features = false, features = ["alloc", "raw_value"], optional = true }
 compcol = { version = "0.8.0", default-features = false, features = ["embed", "deflate"], optional = true }
 
 [dev-dependencies]
 hex = "0.4"
-num-bigint = "0.4"
-num-traits = "0.2"
 serde_json = "1"

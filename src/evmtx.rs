@@ -5,8 +5,7 @@ pub use crate::Error;
 
 use crate::prelude::*;
 
-use num_bigint::{BigInt, Sign};
-use num_traits::ToPrimitive;
+use crate::u256::U256;
 
 use crate::address::eip55;
 use crate::crypto::secp256k1::{SecpPrivateKey, recover_public_key};
@@ -48,15 +47,15 @@ pub struct EvmTx {
     /// Account nonce.
     pub nonce: u64,
     /// Max priority fee per gas (EIP-1559).
-    pub gas_tip_cap: BigInt,
+    pub gas_tip_cap: U256,
     /// Max fee per gas / gas price (legacy/2930).
-    pub gas_fee_cap: BigInt,
+    pub gas_fee_cap: U256,
     /// Gas limit.
     pub gas: u64,
     /// Destination address, "0x..." (empty "0x" for contract creation).
     pub to: String,
     /// Value in wei.
-    pub value: BigInt,
+    pub value: U256,
     /// Calldata.
     pub data: Vec<u8>,
     /// Chain id (encoded in v for legacy EIP-155). 0 means none: only a
@@ -68,11 +67,11 @@ pub struct EvmTx {
     /// Whether the transaction has been signed.
     pub signed: bool,
     /// Signature y-parity / v.
-    pub y: BigInt,
+    pub y: U256,
     /// Signature r.
-    pub r: BigInt,
+    pub r: U256,
     /// Signature s.
-    pub s: BigInt,
+    pub s: U256,
     /// The access list of an EIP-2930 or EIP-1559 transaction, as its RLP
     /// entries: each a list of a 20-byte address and a list of 32-byte
     /// storage keys. Empty for none; must be empty for a legacy transaction.
@@ -83,18 +82,18 @@ impl Default for EvmTx {
     fn default() -> Self {
         EvmTx {
             nonce: 0,
-            gas_tip_cap: BigInt::from(0),
-            gas_fee_cap: BigInt::from(0),
+            gas_tip_cap: U256::ZERO,
+            gas_fee_cap: U256::ZERO,
             gas: 0,
             to: String::new(),
-            value: BigInt::from(0),
+            value: U256::ZERO,
             data: Vec::new(),
             chain_id: 0,
             tx_type: EvmTxType::Legacy,
             signed: false,
-            y: BigInt::from(0),
-            r: BigInt::from(0),
-            s: BigInt::from(0),
+            y: U256::ZERO,
+            r: U256::ZERO,
+            s: U256::ZERO,
             access_list: Vec::new(),
         }
     }
@@ -110,10 +109,10 @@ impl EvmTx {
         chain_id: u64,
         nonce: u64,
         to: &str,
-        value: impl Into<BigInt>,
+        value: impl Into<U256>,
         gas: u64,
-        max_fee_per_gas: impl Into<BigInt>,
-        max_priority_fee_per_gas: impl Into<BigInt>,
+        max_fee_per_gas: impl Into<U256>,
+        max_priority_fee_per_gas: impl Into<U256>,
     ) -> EvmTx {
         EvmTx {
             tx_type: EvmTxType::Eip1559,
@@ -137,9 +136,9 @@ impl EvmTx {
         chain_id: u64,
         nonce: u64,
         to: &str,
-        value: impl Into<BigInt>,
+        value: impl Into<U256>,
         gas: u64,
-        gas_price: impl Into<BigInt>,
+        gas_price: impl Into<U256>,
     ) -> EvmTx {
         EvmTx {
             tx_type: EvmTxType::Legacy,
@@ -159,9 +158,9 @@ impl EvmTx {
         chain_id: u64,
         nonce: u64,
         to: &str,
-        value: impl Into<BigInt>,
+        value: impl Into<U256>,
         gas: u64,
-        gas_price: impl Into<BigInt>,
+        gas_price: impl Into<U256>,
     ) -> EvmTx {
         EvmTx {
             tx_type: EvmTxType::Eip2930,
@@ -176,9 +175,7 @@ impl EvmTx {
     ///
     /// `token` and `to` must be full 20-byte `0x` addresses
     /// ([`Error::InvalidAddress`] otherwise), and a mixed-case one must carry
-    /// a valid EIP-55 checksum ([`Error::BadChecksum`]). `amount` must fit a
-    /// `uint256` ([`Error::TooLarge`]) and not be negative
-    /// ([`Error::InvalidAmount`]).
+    /// a valid EIP-55 checksum ([`Error::BadChecksum`]).
     ///
     /// ```
     /// use outscript::EvmTx;
@@ -203,25 +200,17 @@ impl EvmTx {
         nonce: u64,
         token: &str,
         to: &str,
-        amount: impl Into<BigInt>,
+        amount: impl Into<U256>,
         gas: u64,
-        max_fee_per_gas: impl Into<BigInt>,
-        max_priority_fee_per_gas: impl Into<BigInt>,
+        max_fee_per_gas: impl Into<U256>,
+        max_priority_fee_per_gas: impl Into<U256>,
     ) -> Result<EvmTx, Error> {
         let address = |s: &str| -> Result<[u8; 20], Error> {
             let decoded = crate::address::decode_evm_address(s)?;
             <[u8; 20]>::try_from(&decoded.script[..]).map_err(|_| Error::InvalidAddress)
         };
         address(token)?;
-        let (sign, amount) = amount.into().to_bytes_be();
-        if sign == Sign::Minus {
-            return Err(Error::InvalidAmount);
-        }
-        if amount.len() > 32 {
-            return Err(Error::TooLarge);
-        }
-        let mut word = [0u8; 32];
-        word[32 - amount.len()..].copy_from_slice(&amount);
+        let word = amount.into().to_be_bytes();
         let data = crate::evmabi::erc20_transfer_calldata(&address(to)?, &word);
         Ok(EvmTx::eip1559(
             chain_id,
@@ -306,12 +295,8 @@ fn field_u64(item: &RlpItem) -> Result<u64, Error> {
 }
 
 /// An integer field of at most 256 bits.
-fn field_u256(item: &RlpItem) -> Result<BigInt, Error> {
-    let b = field_int(item)?;
-    if b.len() > 32 {
-        return Err(Error::TooLarge);
-    }
-    Ok(BigInt::from_bytes_be(Sign::Plus, b))
+fn field_u256(item: &RlpItem) -> Result<U256, Error> {
+    U256::from_be_bytes(field_int(item)?)
 }
 
 /// The `to` field: empty (contract creation) or a 20-byte address.
@@ -324,18 +309,13 @@ fn field_to(item: &RlpItem) -> Result<String, Error> {
 }
 
 /// A signature's `r` or `s`: an integer of at most 32 bytes.
-fn field_sig(item: &RlpItem) -> Result<BigInt, Error> {
-    let b = field_int(item)?;
-    if b.len() > 32 {
-        return Err(Error::InvalidSignature);
-    }
-    Ok(BigInt::from_bytes_be(Sign::Plus, b))
+fn field_sig(item: &RlpItem) -> Result<U256, Error> {
+    U256::from_be_bytes(field_int(item)?).map_err(|_| Error::InvalidSignature)
 }
 
 impl EvmTx {
     /// Returns the RLP fields for the transaction (excluding signature fields).
     pub fn rlp_fields(&self) -> Result<Vec<RlpItem>, Error> {
-        let bi = |v: &BigInt| RlpItem::bigint(v).map_err(Error::from);
         if self.tx_type == EvmTxType::Legacy && !self.access_list.is_empty() {
             return Err(Error::InvalidData);
         }
@@ -343,30 +323,30 @@ impl EvmTx {
         Ok(match self.tx_type {
             EvmTxType::Legacy => vec![
                 RlpItem::uint(self.nonce),
-                bi(&self.gas_fee_cap)?,
+                RlpItem::u256(self.gas_fee_cap),
                 RlpItem::uint(self.gas),
                 to_item(&self.to)?,
-                bi(&self.value)?,
+                RlpItem::u256(self.value),
                 RlpItem::Bytes(self.data.clone()),
             ],
             EvmTxType::Eip2930 => vec![
                 RlpItem::uint(self.chain_id),
                 RlpItem::uint(self.nonce),
-                bi(&self.gas_fee_cap)?,
+                RlpItem::u256(self.gas_fee_cap),
                 RlpItem::uint(self.gas),
                 to_item(&self.to)?,
-                bi(&self.value)?,
+                RlpItem::u256(self.value),
                 RlpItem::Bytes(self.data.clone()),
                 RlpItem::List(self.access_list.clone()),
             ],
             EvmTxType::Eip1559 => vec![
                 RlpItem::uint(self.chain_id),
                 RlpItem::uint(self.nonce),
-                bi(&self.gas_tip_cap)?,
-                bi(&self.gas_fee_cap)?,
+                RlpItem::u256(self.gas_tip_cap),
+                RlpItem::u256(self.gas_fee_cap),
                 RlpItem::uint(self.gas),
                 to_item(&self.to)?,
-                bi(&self.value)?,
+                RlpItem::u256(self.value),
                 RlpItem::Bytes(self.data.clone()),
                 RlpItem::List(self.access_list.clone()),
             ],
@@ -400,11 +380,10 @@ impl EvmTx {
         if !self.signed {
             return self.sign_bytes();
         }
-        let bi = |v: &BigInt| RlpItem::bigint(v).map_err(Error::from);
         let mut f = self.rlp_fields()?;
-        f.push(bi(&self.y)?);
-        f.push(bi(&self.r)?);
-        f.push(bi(&self.s)?);
+        f.push(RlpItem::u256(self.y));
+        f.push(RlpItem::u256(self.r));
+        f.push(RlpItem::u256(self.s));
         match self.tx_type {
             EvmTxType::Legacy => Ok(rlp::encode_list(&f)),
             _ => {
@@ -470,7 +449,8 @@ impl EvmTx {
             tx.access_list = access_list.to_vec();
         }
         if signed {
-            tx.y = BigInt::from_bytes_be(Sign::Plus, field_int(next()?)?);
+            // a v of more than 32 bytes is no recovery id
+            tx.y = U256::from_be_bytes(field_int(next()?)?).map_err(|_| Error::InvalidV)?;
             tx.r = field_sig(next()?)?;
             tx.s = field_sig(next()?)?;
             // Derive chain id from v (EIP-155) so SignBytes reconstructs
@@ -498,8 +478,8 @@ impl EvmTx {
         if !self.signed {
             return Err(Error::NotSigned);
         }
-        let r = bigint_to_32(&self.r)?;
-        let s = bigint_to_32(&self.s)?;
+        let r = self.r.to_be_bytes();
+        let s = self.s.to_be_bytes();
         let mut v = self.y.to_u64().ok_or(Error::InvalidV)?;
         if self.tx_type == EvmTxType::Legacy {
             if v >= 35 {
@@ -607,14 +587,14 @@ impl EvmTx {
         let digest = keccak256_once(&buf);
         let (r, s, recid) = key.sign_recoverable(&digest);
         self.signed = true;
-        self.r = BigInt::from_bytes_be(Sign::Plus, &r);
-        self.s = BigInt::from_bytes_be(Sign::Plus, &s);
+        self.r = U256::from_be_bytes(&r)?;
+        self.s = U256::from_be_bytes(&s)?;
         let v = recid as u64;
-        self.y = match (self.tx_type, eip155_base) {
-            (EvmTxType::Legacy, Some(base)) => BigInt::from(base + v),
-            (EvmTxType::Legacy, None) => BigInt::from(27 + v),
-            _ => BigInt::from(v),
-        };
+        self.y = U256::from(match (self.tx_type, eip155_base) {
+            (EvmTxType::Legacy, Some(base)) => base + v,
+            (EvmTxType::Legacy, None) => 27 + v,
+            _ => v,
+        });
         Ok(())
     }
 
@@ -631,19 +611,6 @@ impl EvmTx {
     }
 }
 
-fn bigint_to_32(v: &BigInt) -> Result<[u8; 32], Error> {
-    let (sign, bytes) = v.to_bytes_be();
-    if sign == Sign::Minus {
-        return Err(Error::InvalidSignature);
-    }
-    if bytes.len() > 32 {
-        return Err(Error::InvalidSignature);
-    }
-    let mut out = [0u8; 32];
-    out[32 - bytes.len()..].copy_from_slice(&bytes);
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,10 +624,10 @@ mod tests {
             chain_id: 1,
             nonce: 7,
             to: to.into(),
-            value: BigInt::from(5),
+            value: U256::from(5u64),
             gas: 21_000,
-            gas_fee_cap: BigInt::from(30),
-            gas_tip_cap: BigInt::from(2),
+            gas_fee_cap: U256::from(30u64),
+            gas_tip_cap: U256::from(2u64),
             data: vec![1, 2],
             ..Default::default()
         };
@@ -669,7 +636,7 @@ mod tests {
         let legacy = EvmTx::legacy(5, 1, to, 9u64, 21_000, 3u64);
         assert_eq!(
             (legacy.tx_type, legacy.chain_id, &legacy.gas_fee_cap),
-            (EvmTxType::Legacy, 5, &BigInt::from(3))
+            (EvmTxType::Legacy, 5, &U256::from(3u64))
         );
         legacy.sign_bytes().unwrap();
         let t1 = EvmTx::eip2930(5, 1, to, 9u64, 21_000, 3u64).with_access_list(Vec::new());
@@ -719,10 +686,10 @@ mod tests {
         let mut tx = EvmTx {
             chain_id: 1,
             nonce: 42,
-            gas_fee_cap: BigInt::from(30_000_000_000u64),
+            gas_fee_cap: U256::from(30_000_000_000u64),
             gas: 21000,
             to: "0x2aeb8add8337360e088b7d9ce4e857b9be60f3a7".into(),
-            value: BigInt::from(10u64).pow(18),
+            value: U256::from(10u64.pow(18)),
             ..Default::default()
         };
         tx.sign(&key()).unwrap();
@@ -730,7 +697,7 @@ mod tests {
         assert!(j.contains("\"from\":\"0x2AeB8ADD8337360E088B7D9ce4e857b9BE60f3a7\""));
         let parsed: EvmTx = serde_json::from_str(&j).unwrap();
         assert_eq!(parsed.nonce, 42);
-        assert_eq!(parsed.value, BigInt::from(10u64).pow(18));
+        assert_eq!(parsed.value, U256::from(10u64.pow(18)));
     }
 
     #[test]
@@ -738,10 +705,10 @@ mod tests {
         let mut tx = EvmTx {
             chain_id: 1,
             nonce: 42,
-            gas_fee_cap: BigInt::from(30_000_000_000u64),
+            gas_fee_cap: U256::from(30_000_000_000u64),
             gas: 21000,
             to: "0x2aeb8add8337360e088b7d9ce4e857b9be60f3a7".into(),
-            value: BigInt::from(10u64).pow(18),
+            value: U256::from(10u64.pow(18)),
             ..Default::default()
         };
         tx.sign(&key()).unwrap();
@@ -758,10 +725,10 @@ mod tests {
         let mut tx = EvmTx {
             chain_id: 0,
             nonce: 7,
-            gas_fee_cap: BigInt::from(20_000_000_000u64),
+            gas_fee_cap: U256::from(20_000_000_000u64),
             gas: 21000,
             to: "0x2aeb8add8337360e088b7d9ce4e857b9be60f3a7".into(),
-            value: BigInt::from(1u64),
+            value: U256::from(1u64),
             ..Default::default()
         };
         // signing without a chain id is refused unless asked for by name
@@ -787,7 +754,7 @@ mod tests {
     }
 
     fn to_raw(tx: &EvmTx) -> (crate::evmraw::RawEvmTx<'_>, crate::evmraw::EvmSignature) {
-        let u128_of = |v: &BigInt| u128::try_from(v).unwrap();
+        let u128_of = |v: &U256| v.to_u128().unwrap();
         let to = tx.to.strip_prefix("0x").unwrap();
         let raw = crate::evmraw::RawEvmTx {
             tx_type: tx.tx_type,
@@ -797,13 +764,13 @@ mod tests {
             max_fee_per_gas: u128_of(&tx.gas_fee_cap),
             gas: tx.gas,
             to: (!to.is_empty()).then(|| hex::decode(to).unwrap().try_into().unwrap()),
-            value: bigint_to_32(&tx.value).unwrap(),
+            value: tx.value.to_be_bytes(),
             data: &tx.data,
         };
         let sig = crate::evmraw::EvmSignature {
             v: tx.y.to_u64().unwrap(),
-            r: bigint_to_32(&tx.r).unwrap(),
-            s: bigint_to_32(&tx.s).unwrap(),
+            r: tx.r.to_be_bytes(),
+            s: tx.s.to_be_bytes(),
         };
         (raw, sig)
     }
@@ -833,11 +800,11 @@ mod tests {
                 tx_type,
                 chain_id,
                 nonce: 7,
-                gas_tip_cap: BigInt::from(1_000_000_000u64),
-                gas_fee_cap: BigInt::from(20_000_000_000u64),
+                gas_tip_cap: U256::from(1_000_000_000u64),
+                gas_fee_cap: U256::from(20_000_000_000u64),
                 gas: 21000,
                 to: "0x2aeb8add8337360e088b7d9ce4e857b9be60f3a7".into(),
-                value: BigInt::from(10u64).pow(18),
+                value: U256::from(10u64.pow(18)),
                 data: vec![1, 2, 3],
                 ..Default::default()
             };
@@ -962,8 +929,8 @@ mod tests {
             unsigned.extend_from_slice(&rlp::encode_list(&fields));
             let (r, s, recid) = key().sign_recoverable(&keccak256_once(&unsigned));
             fields.push(RlpItem::uint(recid as u64));
-            fields.push(RlpItem::bigint(&BigInt::from_bytes_be(Sign::Plus, &r)).unwrap());
-            fields.push(RlpItem::bigint(&BigInt::from_bytes_be(Sign::Plus, &s)).unwrap());
+            fields.push(RlpItem::u256(U256::from_be_bytes(&r).unwrap()));
+            fields.push(RlpItem::u256(U256::from_be_bytes(&s).unwrap()));
             let mut signed = vec![tx_type];
             signed.extend_from_slice(&rlp::encode_list(&fields));
 
@@ -1214,7 +1181,7 @@ mod tests {
                 "transfer(address,uint256)",
                 &[
                     AbiValue::Out(crate::address::parse_evm_address(SENDER).unwrap()),
-                    AbiValue::Uint(BigInt::from(5_000_000u64)),
+                    AbiValue::Uint(U256::from(5_000_000u64)),
                 ],
             )
             .unwrap();
@@ -1226,19 +1193,13 @@ mod tests {
              00000000000000000000000000000000000000000000000000000000004c4b40"
         );
         // the largest amount
-        let max: BigInt = (BigInt::from(1) << 256) - 1;
-        let tx = EvmTx::erc20_transfer(1, 7, TOKEN, TO, max.clone(), 60_000, 30u64, 2u64).unwrap();
+        let tx = EvmTx::erc20_transfer(1, 7, TOKEN, TO, U256::MAX, 60_000, 30u64, 2u64).unwrap();
         assert_eq!(&tx.data[36..], &[0xff; 32]);
 
-        let build = |token: &str, to: &str, amount: BigInt| {
+        let build = |token: &str, to: &str, amount: U256| {
             EvmTx::erc20_transfer(1, 7, token, to, amount, 60_000, 30u64, 2u64).map(drop)
         };
-        let one = || BigInt::from(1);
-        assert_eq!(build(TOKEN, TO, max + 1), Err(Error::TooLarge));
-        assert_eq!(
-            build(TOKEN, TO, BigInt::from(-1)),
-            Err(Error::InvalidAmount)
-        );
+        let one = || U256::ONE;
         // neither address may be empty, short or without its prefix
         for bad in [
             "0x",
@@ -1301,11 +1262,11 @@ mod tests {
                 tx_type,
                 chain_id,
                 nonce: 7,
-                gas_tip_cap: BigInt::from(1_000_000_000u64),
-                gas_fee_cap: BigInt::from(20_000_000_000u64),
+                gas_tip_cap: U256::from(1_000_000_000u64),
+                gas_fee_cap: U256::from(20_000_000_000u64),
                 gas: 21000,
                 to: TO.into(),
-                value: BigInt::from(10u64).pow(18),
+                value: U256::from(10u64.pow(18)),
                 data: vec![1, 2, 3],
                 ..Default::default()
             };

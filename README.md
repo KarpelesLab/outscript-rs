@@ -323,15 +323,14 @@ covered.
 ### EVM transactions
 
 ```rust
-use outscript::{EvmTx, EvmTxType, AbiValue};
-use num_bigint::BigInt;
+use outscript::{EvmTx, EvmTxType, AbiValue, U256};
 
 // chain id, nonce, to, value, gas limit, max fee, max priority fee
 let mut tx = EvmTx::eip1559(
     1,
     0,
     "0x...",
-    BigInt::from(10u64).pow(18),
+    U256::from(10u64.pow(18)), // or "1000000000000000000".parse::<U256>()
     21000,
     20_000_000_000u64,
     1_000_000_000u64,
@@ -645,8 +644,8 @@ from `purecrypto`. All chains are enabled by default.
 
 | Feature | Enables | Curve |
 |---------|---------|-------|
-| `bitcoin` | Bitcoin-family scripts and addresses, `btcraw`, `BtcTx`, PSBT, signed messages (`btcmessage`), script guessing, `BtcAmount`, and with `bignum` block rewards | `secp256k1` |
-| `evm` | EIP-55 addresses, `evmraw`, ABI helpers, and with `bignum` `EvmTx` and the dynamic ABI encoder (`AbiValue`, `AbiBuffer`, `evm_call`) | `secp256k1` |
+| `bitcoin` | Bitcoin-family scripts and addresses, `btcraw`, `BtcTx`, PSBT, signed messages (`btcmessage`), script guessing, `BtcAmount`, block rewards | `secp256k1` |
+| `evm` | EIP-55 addresses, `evmraw`, ABI helpers, the 256-bit `U256`/`I256`, and with `alloc` `EvmTx` and the dynamic ABI encoder (`AbiValue`, `AbiBuffer`, `evm_call`) | `secp256k1` |
 | `solana` | addresses, program-derived addresses, `SolanaTx` | `ed25519` |
 | `cardano` | Shelley addresses, BIP32-Ed25519 derivation, `CardanoTx` | `ed25519` |
 | `massa` | addresses | `ed25519` |
@@ -675,14 +674,17 @@ So are the wallet standards:
 | `bip39` | BIP-39 mnemonics: English word list, entropy to words and back, checksum, seed | |
 | `bip32` | BIP-32 extended keys (xprv/xpub and SLIP-132 versions), derivation, derivation paths, 78-byte and base58check forms | the `secp256k1` curve |
 
-The heavier dependencies come with two heap extras, on by default. Each
-implies `alloc`; neither is enabled by `std` or by a chain, so a Bitcoin
-wallet built with `alloc` (on wasm, say) compiles neither:
+The heavier dependencies come with a heap extra, on by default. It implies
+`alloc` and is enabled neither by `std` nor by a chain, so a Bitcoin wallet
+built with `alloc` (on wasm, say) does not compile it:
 
 | Feature | Enables | Dependency |
 |---------|---------|------------|
-| `serde` | `Serialize`/`Deserialize` for the JSON forms of `Out`, `BtcAmount`, `BtcTx` and its inputs and outputs, `EvmTx` and Zano's `ViewWalletData` | `serde`, `serde_json` |
-| `bignum` | `EvmTx`, the dynamic EVM ABI encoder, `RlpItem::bigint`, `block_reward` and `cumulative_reward` | `num-bigint`, `num-traits` |
+| `serde` | `Serialize`/`Deserialize` for the JSON forms of `Out`, `BtcAmount`, `BtcTx` and its inputs and outputs, `EvmTx`, `U256` and Zano's `ViewWalletData` | `serde`, `serde_json` |
+
+No arbitrary-precision integer crate is used: the EVM's 256-bit values
+(`U256`, `I256`) and the Dash block reward's wide intermediates are
+fixed-width integers on purecrypto's `bignum::Uint`, without a heap.
 
 The `secp256k1` and `ed25519` features can also be enabled on their own for
 the raw `crypto` helpers and the matching `PubKey` variant. Formats and
@@ -725,7 +727,7 @@ tiers are:
 | Features | Available |
 |----------|-----------|
 | `std` (default) | everything, plus `std::io` adapters (`BtcTx::read_from`, `BtcVarInt::read_from`/`write_to`) |
-| `alloc` | everything else: `Out`/`Script`, address parsing, all transaction types (`EvmTx` with `bignum`), RLP/CBOR, multi-part UR and BBQr; no extra dependency (JSON needs `serde`) |
+| `alloc` | everything else: `Out`/`Script`, address parsing, all transaction types, RLP/CBOR, multi-part UR and BBQr; no extra dependency (JSON needs `serde`) |
 | none | a heap-free core (below) |
 
 Disabling the default features also disables every chain, so name the ones
@@ -735,8 +737,8 @@ you need:
 # heap-free core only
 outscript = { version = "0.1", default-features = false, features = ["bitcoin", "evm"] }
 # full API on no_std targets with an allocator
-outscript = { version = "0.1", default-features = false, features = ["alloc", "serde", "bignum", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "tron"] }
-# a Bitcoin wallet with a heap, without serde or big integers
+outscript = { version = "0.1", default-features = false, features = ["alloc", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "tron"] }
+# a Bitcoin wallet with a heap, without serde
 outscript = { version = "0.1", default-features = false, features = ["alloc", "bitcoin", "bip32", "bip39"] }
 ```
 

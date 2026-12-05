@@ -2,19 +2,20 @@
 //!
 //! The fixed-size helpers ([`function_selector`], [`address_word`],
 //! [`uint_word`], [`erc20_transfer_calldata`]) never allocate; the dynamic
-//! `AbiBuffer` encoder needs `bignum` (which implies `alloc`).
+//! `AbiBuffer` encoder needs `alloc`. Integers wider than 64 bits are
+//! [`crate::U256`] (`uint256`) and [`crate::I256`] (`int256`).
 
 pub use crate::Error;
 
-#[cfg(feature = "bignum")]
+#[cfg(feature = "alloc")]
 use crate::prelude::*;
 
-#[cfg(feature = "bignum")]
-use num_bigint::{BigInt, Sign};
+#[cfg(feature = "alloc")]
+use crate::u256::{I256, U256};
 
 use purecrypto::hash::{Digest, Keccak256};
 
-#[cfg(feature = "bignum")]
+#[cfg(feature = "alloc")]
 use crate::out::Out;
 
 /// Returns the 4-byte function selector for a signature such as
@@ -73,14 +74,9 @@ pub fn erc20_transfer_calldata(to: &[u8; 20], amount: &[u8; 32]) -> [u8; 68] {
     out
 }
 
-#[cfg(feature = "bignum")]
-fn two_pow_256() -> BigInt {
-    BigInt::from(1) << 256
-}
-
 /// The width of an integer type: `prefix` (`uint` or `int`) alone means 256
 /// bits, otherwise it is followed by a multiple of 8 from 8 to 256.
-#[cfg(feature = "bignum")]
+#[cfg(feature = "alloc")]
 fn int_bits(t: &str, prefix: &str) -> Option<u32> {
     let n = t.strip_prefix(prefix)?;
     if n.is_empty() {
@@ -94,7 +90,7 @@ fn int_bits(t: &str, prefix: &str) -> Option<u32> {
 }
 
 /// The size of a fixed-size byte array type, `bytes1` to `bytes32`.
-#[cfg(feature = "bignum")]
+#[cfg(feature = "alloc")]
 fn fixed_bytes_len(t: &str) -> Option<usize> {
     let n = t.strip_prefix("bytes")?;
     if n.is_empty() || n.starts_with('0') || !n.bytes().all(|c| c.is_ascii_digit()) {
@@ -104,7 +100,7 @@ fn fixed_bytes_len(t: &str) -> Option<usize> {
     (1..=32).contains(&len).then_some(len)
 }
 
-#[cfg(feature = "bignum")]
+#[cfg(feature = "alloc")]
 /// A value that can be ABI-encoded.
 ///
 /// Non-exhaustive: more ABI value kinds (fixed bytes, arrays, tuples, …) may be
@@ -112,8 +108,10 @@ fn fixed_bytes_len(t: &str) -> Option<usize> {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum AbiValue {
-    /// Unsigned/large integer.
-    Uint(BigInt),
+    /// Unsigned integer of up to 256 bits.
+    Uint(U256),
+    /// Signed integer of up to 256 bits (two's complement).
+    Int256(I256),
     /// Signed 64-bit integer.
     Int(i64),
     /// Unsigned 64-bit integer.
@@ -128,13 +126,13 @@ pub enum AbiValue {
     Out(Out),
 }
 
-#[cfg(feature = "bignum")]
+#[cfg(feature = "alloc")]
 struct AbiString {
     offset: usize,
     data: Vec<u8>,
 }
 
-#[cfg(feature = "bignum")]
+#[cfg(feature = "alloc")]
 /// A builder for EVM ABI-encoded data.
 #[derive(Default)]
 pub struct AbiBuffer {
@@ -145,7 +143,7 @@ pub struct AbiBuffer {
     base: usize,
 }
 
-#[cfg(feature = "bignum")]
+#[cfg(feature = "alloc")]
 impl AbiBuffer {
     /// Creates a new buffer seeded with `buf`, typically a 4-byte function
     /// selector. The encoding starts after the seed: the offsets of dynamic
@@ -162,15 +160,18 @@ impl AbiBuffer {
     pub fn encode_auto(&mut self, params: &[AbiValue]) -> Result<(), Error> {
         for p in params {
             match p {
-                AbiValue::Int(o) => self.append_big_int(&BigInt::from(*o))?,
-                AbiValue::Uint64(o) => self.append_big_int(&BigInt::from(*o))?,
-                AbiValue::Uint(o) => self.append_big_int(o)?,
-                AbiValue::Bool(b) => self.append_big_int(&BigInt::from(*b as u8))?,
+                AbiValue::Int(o) => self.append_int(I256::from(*o)),
+                AbiValue::Uint64(o) => self.append_uint(U256::from(*o)),
+                AbiValue::Uint(o) => self.append_uint(*o),
+                AbiValue::Int256(o) => self.append_int(*o),
+                AbiValue::Bool(b) => self.append_uint(U256::from(*b)),
                 AbiValue::Bytes(o) => self.append_bytes(o),
                 AbiValue::Str(s) => self.append_bytes(s.as_bytes()),
                 AbiValue::Out(o) => {
                     if o.name == "evm" || o.name == "eth" {
-                        self.append_big_int(&BigInt::from_bytes_be(Sign::Plus, o.bytes()))?;
+                        // an address of more than 32 bytes is no uint256
+                        let v = U256::from_be_bytes(o.bytes()).map_err(|_| Error::Overflow)?;
+                        self.append_uint(v);
                     } else {
                         return Err(Error::AbiValueMismatch);
                     }
@@ -230,26 +231,31 @@ impl AbiBuffer {
     /// negative value is not a `uintN` ([`Error::AbiValueMismatch`]), and a
     /// value outside the type's range is an [`Error::Overflow`].
     fn append_int_any(&mut self, v: &AbiValue, bits: u32, signed: bool) -> Result<(), Error> {
-        let v = match v {
-            AbiValue::Bool(b) => BigInt::from(*b as u8),
-            AbiValue::Int(o) => BigInt::from(*o),
-            AbiValue::Uint64(o) => BigInt::from(*o),
-            AbiValue::Uint(o) => o.clone(),
+        // the 256-bit two's-complement word, and the sign
+        let (word, negative) = match v {
+            AbiValue::Bool(b) => (U256::from(*b), false),
+            AbiValue::Int(o) => (I256::from(*o).to_bits(), *o < 0),
+            AbiValue::Uint64(o) => (U256::from(*o), false),
+            AbiValue::Uint(o) => (*o, false),
+            AbiValue::Int256(o) => (o.to_bits(), o.is_negative()),
             _ => return Err(Error::AbiValueMismatch),
         };
         let in_range = if signed {
-            let bound = BigInt::from(1) << (bits - 1);
-            v >= -&bound && v < bound
+            // -2^(bits-1) <= v < 2^(bits-1): for a negative v, the complement
+            // of its word is -v - 1, which must be below 2^(bits-1) too
+            let magnitude = if negative { !word } else { word };
+            magnitude.bits() < bits
         } else {
-            if v.sign() == Sign::Minus {
+            if negative {
                 return Err(Error::AbiValueMismatch);
             }
-            v.bits() <= u64::from(bits)
+            word.bits() <= bits
         };
         if !in_range {
             return Err(Error::Overflow);
         }
-        self.append_big_int(&v)
+        self.buf.extend_from_slice(&word.to_be_bytes());
+        Ok(())
     }
 
     /// Appends a `bytesN` value: exactly `len` bytes, left-aligned in the
@@ -274,7 +280,10 @@ impl AbiBuffer {
         if addr.len() != 20 {
             return Err(Error::InvalidAddress);
         }
-        self.append_big_int(&BigInt::from_bytes_be(Sign::Plus, addr))
+        let mut word = [0u8; 32];
+        word[12..].copy_from_slice(addr);
+        self.buf.extend_from_slice(&word);
+        Ok(())
     }
 
     fn append_address_any(&mut self, v: &AbiValue) -> Result<(), Error> {
@@ -309,34 +318,15 @@ impl AbiBuffer {
         }
     }
 
-    /// Appends a 256-bit integer (big-endian, 32 bytes): a non-negative value
-    /// below 2^256, or a negative one down to -2^255 in two's complement.
-    /// Anything else is an [`Error::Overflow`].
-    pub fn append_big_int(&mut self, v: &BigInt) -> Result<(), Error> {
-        let bound = two_pow_256();
-        // Only the (rare) negative case allocates; the common path borrows `v`.
-        let owned;
-        let val: &BigInt = if v.sign() == Sign::Minus {
-            // two's complement: 2^256 + v (v is negative). For v == -1 this yields
-            // an all-ones 32-byte word. Below -2^255 the result would wrap
-            // into the positive int256 range.
-            let min: BigInt = -(BigInt::from(1) << 255u32);
-            if *v < min {
-                return Err(Error::Overflow);
-            }
-            owned = &bound + v;
-            &owned
-        } else {
-            v
-        };
-        if *val >= bound {
-            return Err(Error::Overflow);
-        }
-        let mut inbuf = [0u8; 32];
-        let (_, bytes) = val.to_bytes_be();
-        inbuf[32 - bytes.len()..].copy_from_slice(&bytes);
-        self.buf.extend_from_slice(&inbuf);
-        Ok(())
+    /// Appends a `uint256` word: `v` as 32 big-endian bytes.
+    pub fn append_uint(&mut self, v: U256) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    /// Appends an `int256` word: `v` in 32-byte big-endian two's complement
+    /// (`-1` is all ones, [`I256::MIN`] is `0x80` followed by zeros).
+    pub fn append_int(&mut self, v: I256) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
     }
 
     /// Appends a dynamic byte buffer (stored as an offset pointer + tail data).
@@ -379,7 +369,7 @@ impl AbiBuffer {
     }
 }
 
-#[cfg(feature = "bignum")]
+#[cfg(feature = "alloc")]
 /// Generates calldata for an EVM call, performing no validation that the
 /// parameters match the ABI signature.
 pub fn evm_call(method: &str, params: &[AbiValue]) -> Result<Vec<u8>, Error> {
@@ -391,7 +381,7 @@ pub fn evm_call(method: &str, params: &[AbiValue]) -> Result<Vec<u8>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "alloc")]
     use crate::address::parse_evm_address;
 
     #[test]
@@ -408,14 +398,14 @@ mod tests {
         assert_eq!(data, want);
     }
 
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn transfer_encode_auto() {
         let mut buf = AbiBuffer::default();
         let addr = parse_evm_address("0x5Fb84129AD9E7818F099966de975ff41213F028d").unwrap();
         buf.encode_auto(&[
             AbiValue::Out(addr),
-            AbiValue::Uint(BigInt::from(123456789123456789u64)),
+            AbiValue::Uint(U256::from(123456789123456789u64)),
         ])
         .unwrap();
         let call = buf.call("transfer(address,uint256)");
@@ -425,7 +415,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn address_abi_type_encodes() {
         // The "address" ABI type must be usable via encode_abi (the evm_call path),
@@ -436,7 +426,7 @@ mod tests {
             "transfer(address,uint256)",
             &[
                 AbiValue::Out(addr),
-                AbiValue::Uint(BigInt::from(123456789123456789u64)),
+                AbiValue::Uint(U256::from(123456789123456789u64)),
             ],
         )
         .unwrap();
@@ -464,13 +454,22 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn negative_two_complement() {
         // -1 must encode as the all-ones 32-byte word, not be rejected.
         let mut buf = AbiBuffer::default();
-        buf.append_big_int(&BigInt::from(-1)).unwrap();
+        buf.append_int(I256::MINUS_ONE);
         assert_eq!(hex::encode(buf.bytes()), "f".repeat(64));
+        // and so through encode_auto and int256
+        let mut buf = AbiBuffer::default();
+        buf.encode_auto(&[AbiValue::Int(-1), AbiValue::Int256(I256::MINUS_ONE)])
+            .unwrap();
+        assert_eq!(hex::encode(buf.bytes()), "f".repeat(128));
+        let mut buf = AbiBuffer::default();
+        buf.encode_types(&["int256"], &[AbiValue::Int256(I256::from(-2i8))])
+            .unwrap();
+        assert_eq!(hex::encode(buf.bytes()), format!("{}e", "f".repeat(63)));
     }
 
     #[test]
@@ -502,7 +501,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn call_selector_for_aliases() {
         let args = [AbiValue::Uint64(5)];
@@ -516,7 +515,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn fixed_bytes_are_left_aligned() {
         let enc = |t: &str, v: AbiValue| {
@@ -565,7 +564,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn integers_are_range_checked() {
         let enc = |t: &str, v: AbiValue| {
@@ -573,7 +572,7 @@ mod tests {
             buf.encode_types(&[t], &[v])
                 .map(|()| hex::encode(buf.bytes()))
         };
-        let pow = |n: u32| BigInt::from(1) << n;
+        let pow = pow2;
         let word = |v: u64| format!("{v:064x}");
 
         // uintN: no negatives, nothing at or above 2^N
@@ -583,7 +582,7 @@ mod tests {
         );
         assert_eq!(enc("uint", AbiValue::Int(-1)), Err(Error::AbiValueMismatch));
         assert_eq!(
-            enc("uint8", AbiValue::Uint(BigInt::from(-1))),
+            enc("uint8", AbiValue::Int256(I256::MINUS_ONE)),
             Err(Error::AbiValueMismatch)
         );
         assert_eq!(enc("uint8", AbiValue::Uint64(255)).unwrap(), word(255));
@@ -595,12 +594,20 @@ mod tests {
         );
         assert_eq!(enc("uint64", AbiValue::Uint(pow(64))), Err(Error::Overflow));
         assert_eq!(
-            enc("uint256", AbiValue::Uint(pow(256) - 1)).unwrap(),
+            enc("uint64", AbiValue::Uint(pow(64).wrapping_sub(U256::ONE))).unwrap(),
+            word(u64::MAX)
+        );
+        assert_eq!(
+            enc("uint256", AbiValue::Uint(U256::MAX)).unwrap(),
             "f".repeat(64)
         );
         assert_eq!(
-            enc("uint256", AbiValue::Uint(pow(256))),
-            Err(Error::Overflow)
+            enc("uint256", AbiValue::Int256(I256::MAX)).unwrap(),
+            format!("7{}", "f".repeat(63))
+        );
+        assert_eq!(
+            enc("uint256", AbiValue::Int256(I256::MIN)),
+            Err(Error::AbiValueMismatch)
         );
         assert_eq!(
             enc("uint24", AbiValue::Uint64(0xff_ffff)).unwrap(),
@@ -623,11 +630,19 @@ mod tests {
         assert_eq!(enc("int8", AbiValue::Int(-129)), Err(Error::Overflow));
         assert_eq!(enc("int8", AbiValue::Uint64(128)), Err(Error::Overflow));
         assert_eq!(
-            enc("int256", AbiValue::Uint(-pow(255))).unwrap(),
+            enc("int256", AbiValue::Int256(I256::MIN)).unwrap(),
             format!("8{}", "0".repeat(63))
         );
         assert_eq!(
-            enc("int", AbiValue::Uint(pow(255) - 1)).unwrap(),
+            enc("int256", AbiValue::Int256(I256::MINUS_ONE)).unwrap(),
+            "f".repeat(64)
+        );
+        assert_eq!(
+            enc("int", AbiValue::Uint(pow(255).wrapping_sub(U256::ONE))).unwrap(),
+            format!("7{}", "f".repeat(63))
+        );
+        assert_eq!(
+            enc("int", AbiValue::Int256(I256::MAX)).unwrap(),
             format!("7{}", "f".repeat(63))
         );
         assert_eq!(
@@ -635,7 +650,34 @@ mod tests {
             Err(Error::Overflow)
         );
         assert_eq!(
-            enc("int256", AbiValue::Uint(-pow(255) - 1)),
+            enc("int256", AbiValue::Uint(U256::MAX)),
+            Err(Error::Overflow)
+        );
+        // the edges of a narrower signed type, in 256-bit values
+        let neg = |m: U256| AbiValue::Int256(I256::from_bits(U256::ZERO.wrapping_sub(m)));
+        assert_eq!(
+            enc("int64", neg(pow(63))).unwrap(),
+            format!("{}8{}", "f".repeat(48), "0".repeat(15))
+        );
+        assert_eq!(
+            enc("int64", neg(pow(63).wrapping_add(U256::ONE))),
+            Err(Error::Overflow)
+        );
+        assert_eq!(
+            enc("int64", AbiValue::Int256(I256::MIN)),
+            Err(Error::Overflow)
+        );
+        assert_eq!(
+            enc("int64", AbiValue::Int(i64::MIN)).unwrap(),
+            format!("{}8{}", "f".repeat(48), "0".repeat(15))
+        );
+        assert_eq!(enc("int64", AbiValue::Uint(pow(63))), Err(Error::Overflow));
+        assert_eq!(
+            enc("int8", AbiValue::Int256(I256::from(-128i16))).unwrap(),
+            format!("{}80", "f".repeat(62))
+        );
+        assert_eq!(
+            enc("int8", AbiValue::Int256(I256::from(-129i16))),
             Err(Error::Overflow)
         );
         assert_eq!(
@@ -644,27 +686,42 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "alloc")]
     #[test]
-    fn append_big_int_bounds() {
-        let pow = |n: u32| BigInt::from(1) << n;
-        let app = |v: BigInt| {
+    fn append_int_edges() {
+        let app_int = |v: I256| {
             let mut buf = AbiBuffer::default();
-            buf.append_big_int(&v).map(|()| hex::encode(buf.bytes()))
+            buf.append_int(v);
+            hex::encode(buf.bytes())
         };
-        assert_eq!(app(-pow(255)).unwrap(), format!("8{}", "0".repeat(63)));
-        // below -2^255 used to wrap into the positive range
-        assert_eq!(app(-pow(255) - 1), Err(Error::Overflow));
-        assert_eq!(app(-pow(256) + 1), Err(Error::Overflow));
-        assert_eq!(app(-pow(256)), Err(Error::Overflow));
-        assert_eq!(app(-pow(300)), Err(Error::Overflow));
-        assert_eq!(app(pow(256) - 1).unwrap(), "f".repeat(64));
-        assert_eq!(app(pow(256)), Err(Error::Overflow));
+        let app_uint = |v: U256| {
+            let mut buf = AbiBuffer::default();
+            buf.append_uint(v);
+            hex::encode(buf.bytes())
+        };
+        assert_eq!(app_int(I256::MIN), format!("8{}", "0".repeat(63)));
+        assert_eq!(app_int(I256::MAX), format!("7{}", "f".repeat(63)));
+        assert_eq!(app_int(I256::MINUS_ONE), "f".repeat(64));
+        assert_eq!(app_int(I256::ZERO), "0".repeat(64));
+        assert_eq!(
+            app_int(I256::from(i64::MIN)),
+            format!("{}8{}", "f".repeat(48), "0".repeat(15))
+        );
+        assert_eq!(app_uint(U256::MAX), "f".repeat(64));
+        assert_eq!(app_uint(U256::ZERO), "0".repeat(64));
+        assert_eq!(app_uint(pow2(255)), format!("8{}", "0".repeat(63)));
+    }
+
+    #[cfg(feature = "alloc")]
+    fn pow2(n: u32) -> U256 {
+        let mut b = [0u8; 32];
+        b[31 - (n / 8) as usize] = 1 << (n % 8);
+        U256::from_be_bytes(&b).unwrap()
     }
 
     /// Offsets of dynamic values are relative to the start of the encoding,
     /// not of a selector the buffer was seeded with.
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn seeded_buffer_offsets() {
         let sig = "castVoteWithReason(uint256,uint8,string)";
@@ -695,7 +752,7 @@ mod tests {
         assert_eq!(&plain.bytes()[..32], &uint_word(0x60)[..]);
     }
 
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn cast_vote_with_reason() {
         let call = evm_call(

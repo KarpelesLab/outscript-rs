@@ -5,8 +5,8 @@
 
 use crate::prelude::*;
 
-#[cfg(feature = "bignum")]
-use num_bigint::{BigInt, Sign};
+#[cfg(feature = "evm")]
+use crate::u256::U256;
 
 /// An RLP item: either a byte string (leaf) or a list of items.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,8 +28,6 @@ pub enum Error {
     NonCanonicalSize,
     /// A single byte <= 0x7f was encoded with a length prefix.
     NonCanonicalValue,
-    /// A negative integer cannot be RLP-encoded.
-    NegativeValue,
     /// A string value lacked the required `0x` prefix.
     StringPrefix,
     /// A `0x` string is not valid hex.
@@ -52,7 +50,6 @@ impl core::fmt::Display for Error {
             Error::UnexpectedEof => f.write_str("unexpected EOF"),
             Error::NonCanonicalSize => f.write_str("non-canonical size"),
             Error::NonCanonicalValue => f.write_str("non-canonical value"),
-            Error::NegativeValue => f.write_str("cannot encode negative value"),
             Error::StringPrefix => f.write_str("string must start with 0x"),
             Error::InvalidHex => f.write_str("invalid hex string"),
             Error::IntegerTooLong => f.write_str("integer field longer than 8 bytes"),
@@ -109,17 +106,11 @@ impl RlpItem {
         RlpItem::Bytes(trim_left_zeros(&v.to_be_bytes()).to_vec())
     }
 
-    /// Encodes a non-negative BigInt as a trimmed big-endian byte string.
-    #[cfg(feature = "bignum")]
-    pub fn bigint(v: &BigInt) -> Result<RlpItem, Error> {
-        match v.sign() {
-            Sign::Minus => Err(Error::NegativeValue),
-            Sign::NoSign => Ok(RlpItem::Bytes(Vec::new())),
-            Sign::Plus => {
-                let (_, bytes) = v.to_bytes_be();
-                Ok(RlpItem::Bytes(trim_left_zeros(&bytes).to_vec()))
-            }
-        }
+    /// Encodes a [`U256`] as a trimmed big-endian byte string (empty for
+    /// zero).
+    #[cfg(feature = "evm")]
+    pub fn u256(v: U256) -> RlpItem {
+        RlpItem::Bytes(v.to_be_bytes()[32 - v.byte_len()..].to_vec())
     }
 
     /// Decodes a `0x`-prefixed hex string into a byte string item.
@@ -302,13 +293,25 @@ mod tests {
         assert_eq!(hex::encode(b(&[0x04, 0x00]).encode()), "820400");
     }
 
-    #[cfg(feature = "bignum")]
+    #[cfg(feature = "evm")]
     #[test]
-    fn bigint_zero() {
+    fn u256_items() {
+        assert_eq!(hex::encode(RlpItem::u256(U256::ZERO).encode()), "80");
         assert_eq!(
-            hex::encode(RlpItem::bigint(&BigInt::from(0)).unwrap().encode()),
-            "80"
+            hex::encode(RlpItem::u256(U256::from(0x7fu8)).encode()),
+            "7f"
         );
+        assert_eq!(
+            hex::encode(RlpItem::u256(U256::from(0x0400u32)).encode()),
+            "820400"
+        );
+        assert_eq!(
+            hex::encode(RlpItem::u256(U256::MAX).encode()),
+            format!("a0{}", "ff".repeat(32))
+        );
+        for v in [0u64, 1, 0x80, 0xff, 0x100, u64::MAX] {
+            assert_eq!(RlpItem::u256(U256::from(v)), RlpItem::uint(v));
+        }
     }
 
     #[test]

@@ -57,17 +57,16 @@ jobs:
         features:
           - { name: no-alloc, flags: "--no-default-features --features bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr,bip39,bip32" }
           - { name: alloc, flags: "--no-default-features --features alloc,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr,bip39,bip32" }
-          - { name: alloc-serde-bignum, flags: "--no-default-features --features alloc,serde,bignum,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr,bip39,bip32" }
-          # the heap extras on their own, and with the chains that use them
+          - { name: alloc-serde, flags: "--no-default-features --features alloc,serde,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr,bip39,bip32" }
+          # the heap extra on its own, and with the chains that use it
           - { name: serde, flags: --no-default-features --features serde }
-          - { name: bignum, flags: --no-default-features --features bignum }
           - { name: bitcoin-serde, flags: "--no-default-features --features alloc,bitcoin,serde" }
-          - { name: bitcoin-bignum, flags: "--no-default-features --features alloc,bitcoin,bignum" }
-          - { name: evm-bignum, flags: "--no-default-features --features alloc,evm,bignum" }
           - { name: evm-serde, flags: "--no-default-features --features alloc,evm,serde" }
-          - { name: evm-serde-bignum, flags: "--no-default-features --features alloc,evm,serde,bignum" }
           - { name: zano-serde, flags: "--no-default-features --features alloc,zano,serde" }
-          # Bitcoin wallets without serde or big integers (issue #19)
+          # the EVM and Bitcoin chains without a heap (U256/I256, rewards)
+          - { name: evm-no-alloc, flags: --no-default-features --features evm }
+          - { name: bitcoin-no-alloc, flags: --no-default-features --features bitcoin }
+          # Bitcoin wallets without serde (issue #19)
           - { name: bitcoin-wallet, flags: "--no-default-features --features alloc,bitcoin,bip32,bip39" }
           # each chain on its own, so none of them leans on another's gates
           - { name: bitcoin, flags: --no-default-features --features alloc,bitcoin }
@@ -135,17 +134,29 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      # `alloc` is only the heap: serde, serde_json, num-bigint and friends
-      # come with the `serde` and `bignum` features, never with `alloc`,
-      # `std` or a chain (issue #19).
-      - name: Bitcoin wallet builds stay free of serde and big integers
+      # `alloc` is only the heap: serde and serde_json come with the `serde`
+      # feature, never with `alloc`, `std` or a chain (issue #19). No build
+      # pulls in an arbitrary-precision integer crate: the EVM's U256/I256
+      # are fixed-width, on purecrypto's `bignum::Uint`.
+      - name: Heap builds stay free of serde and big-integer crates
         run: |
           set -eu
-          for f in alloc alloc,bitcoin,bip32,bip39 std,bitcoin,bip32,bip39 \
+          for f in alloc alloc,bitcoin,bip32,bip39 std,bitcoin,bip32,bip39 alloc,evm std,evm \
               alloc,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr,bip39,bip32; do
             tree=$(cargo tree -e normal --prefix none --no-default-features --features "$f")
             if echo "$tree" | grep -E '^(serde|serde_core|serde_derive|serde_json|hex|num-bigint|num-integer|num-traits) '; then
               echo "::error::--features $f pulls in the crates above"
+              exit 1
+            fi
+          done
+
+      - name: The default and full builds stay free of big-integer crates
+        run: |
+          set -eu
+          for args in "" "--all-features"; do
+            tree=$(cargo tree -e normal --prefix none $args)
+            if echo "$tree" | grep -E '^(num-bigint|num-integer|num-traits) '; then
+              echo "::error::cargo tree $args pulls in the crates above"
               exit 1
             fi
           done

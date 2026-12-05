@@ -3,14 +3,13 @@
 use super::*;
 use crate::hexstr;
 
-use num_traits::Num;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 fn hex0x_u64(v: u64) -> String {
     format!("0x{v:x}")
 }
-fn hex0x_big(v: &BigInt) -> String {
-    format!("0x{v:x}")
+fn hex0x_big(v: &U256) -> String {
+    format!("{v:#x}")
 }
 
 fn parse_u64_auto(s: &str) -> Result<u64, core::num::ParseIntError> {
@@ -20,12 +19,8 @@ fn parse_u64_auto(s: &str) -> Result<u64, core::num::ParseIntError> {
         s.parse::<u64>()
     }
 }
-fn parse_big_auto(s: &str) -> Result<BigInt, num_bigint::ParseBigIntError> {
-    if let Some(h) = s.strip_prefix("0x") {
-        BigInt::from_str_radix(h, 16)
-    } else {
-        BigInt::from_str_radix(s, 10)
-    }
+fn parse_big_auto(s: &str) -> Result<U256, Error> {
+    U256::from_dec_or_hex_str(s)
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -229,7 +224,7 @@ impl<'de> Deserialize<'de> for EvmTx {
         }
         // A signature makes this a signed transaction: `hash` and `to_bytes`
         // must cover it.
-        tx.signed = tx.r.sign() != Sign::NoSign && tx.s.sign() != Sign::NoSign;
+        tx.signed = !tx.r.is_zero() && !tx.s.is_zero();
         // A legacy transaction's chain id is in its EIP-155 v when the JSON
         // does not give it.
         if tx.signed

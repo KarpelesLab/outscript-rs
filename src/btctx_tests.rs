@@ -408,14 +408,20 @@ fn extract_and_verify_p2pkh() {
 // Helper mirroring the internal taproot scalar tweak, for the external-signer test.
 fn compute_tweaked_secret(k: &SecpPrivateKey) -> [u8; 32] {
     use crate::crypto::secp256k1::tagged_hash;
-    use num_bigint::BigUint;
-    use num_traits::Num;
+    use purecrypto::bignum::Uint;
 
-    let n = BigUint::from_str_radix(
+    // the group order; a public constant, and test-only arithmetic
+    let n = Uint::<4>::from_be_bytes(&arr32(
         "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
-        16,
-    )
-    .unwrap();
+    ));
+    // -d mod n, for d < n
+    let neg = |d: Uint<4>| {
+        if bool::from(d.is_zero()) {
+            d
+        } else {
+            n.wrapping_sub(&d)
+        }
+    };
     let pub_comp = k.public_key().serialize_compressed();
     let mut x_only = [0u8; 32];
     x_only.copy_from_slice(&pub_comp[1..]);
@@ -423,18 +429,23 @@ fn compute_tweaked_secret(k: &SecpPrivateKey) -> [u8; 32] {
 
     // We don't have direct scalar access; recompute d from the known test key bytes.
     let d_bytes = arr32("0202020202020202020202020202020202020202020202020202020202020202");
-    let mut d = BigUint::from_bytes_be(&d_bytes);
+    let mut d = Uint::<4>::from_be_bytes(&d_bytes).reduce(&n);
     if pub_comp[0] == 0x03 {
-        d = (&n - (&d % &n)) % &n;
+        d = neg(d);
     }
-    let t = BigUint::from_bytes_be(&tagged_hash("TapTweak", &[&x_only]));
-    d = (&d + &t) % &n;
+    let t = Uint::<4>::from_be_bytes(&tagged_hash("TapTweak", &[&x_only])).reduce(&n);
+    // d + t mod n, for d, t < n: subtract n once if the sum wrapped or reached n
+    let (sum, carry) = d.adc(&t, 0);
+    d = if carry != 0 {
+        sum.wrapping_sub(&n)
+    } else {
+        sum.reduce(&n)
+    };
     if parity == 1 {
-        d = (&n - (&d % &n)) % &n;
+        d = neg(d);
     }
-    let db = d.to_bytes_be();
     let mut out = [0u8; 32];
-    out[32 - db.len()..].copy_from_slice(&db);
+    d.write_be_bytes(&mut out);
     out
 }
 
