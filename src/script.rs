@@ -302,8 +302,10 @@ pub const ALL_FORMATS: &[&str] = &[
 /// Networks of chains that are not enabled are unknown (`None`).
 pub fn formats_per_network(network: &str) -> Option<&'static [&'static str]> {
     match network {
+        // Bitcoin's test networks: testnet3, testnet4 and signet
+        // (`bitcoin-testnet`, `tb`) and regtest (`bitcoin-regtest`, `bcrt`)
         #[cfg(feature = "bitcoin")]
-        "bitcoin" => Some(&[
+        "bitcoin" | "bitcoin-testnet" | "bitcoin-regtest" => Some(&[
             "p2tr",
             "p2wpkh",
             "p2sh:p2wpkh",
@@ -315,7 +317,18 @@ pub fn formats_per_network(network: &str) -> Option<&'static [&'static str]> {
         #[cfg(feature = "bitcoin")]
         "bitcoin-cash" => Some(&["p2puk", "p2pk", "p2pukh", "p2pkh"]),
         #[cfg(feature = "bitcoin")]
-        "litecoin" => Some(&["p2wpkh", "p2sh:p2wpkh", "p2puk", "p2pk", "p2pukh", "p2pkh"]),
+        // Litecoin activated taproot (with MWEB) in 2022. The other segwit
+        // networks (Namecoin, Monacoin, Electraproto) encode p2tr addresses
+        // but are not listed here: they have no taproot deployment.
+        "litecoin" => Some(&[
+            "p2tr",
+            "p2wpkh",
+            "p2sh:p2wpkh",
+            "p2puk",
+            "p2pk",
+            "p2pukh",
+            "p2pkh",
+        ]),
         #[cfg(feature = "bitcoin")]
         "dogecoin" => Some(&["p2puk", "p2pk", "p2pukh", "p2pkh"]),
         #[cfg(feature = "zcash")]
@@ -497,6 +510,36 @@ mod tests {
         let tr = s.generate("p2tr").unwrap();
         assert_eq!(tr.len(), 34);
         assert_eq!(&tr[..2], &[0x51, 0x20]);
+    }
+
+    /// Every typical format of a Bitcoin-like network has an address on
+    /// that network: p2tr included on the test networks, regtest and
+    /// Litecoin.
+    #[test]
+    fn typical_formats_render_on_their_network() {
+        use crate::address::{MAX_ADDRESS_LEN, encode_address_to_slice};
+        let pk = PubKey::Secp256k1(key().public_key());
+        for (net, prefix) in [
+            ("bitcoin", "bc1p"),
+            ("bitcoin-testnet", "tb1p"),
+            ("bitcoin-regtest", "bcrt1p"),
+            ("litecoin", "ltc1p"),
+            ("bitcoin-cash", ""),
+            ("dogecoin", ""),
+        ] {
+            let formats = formats_per_network(net).unwrap();
+            assert_eq!(formats.contains(&"p2tr"), !prefix.is_empty(), "{net}");
+            // p2pk outputs have no address form
+            for fmt in formats.iter().filter(|f| !matches!(**f, "p2pk" | "p2puk")) {
+                let script = generate_script(&pk, fmt).unwrap();
+                let mut out = [0u8; MAX_ADDRESS_LEN];
+                let n = encode_address_to_slice(fmt, &script, net, &mut out)
+                    .unwrap_or_else(|e| panic!("{fmt}/{net}: {e}"));
+                if *fmt == "p2tr" {
+                    assert!(out[..n].starts_with(prefix.as_bytes()), "{net}");
+                }
+            }
+        }
     }
 
     #[cfg(feature = "alloc")]

@@ -36,13 +36,27 @@ fn base58_versions(network: &str) -> Option<(u8, u8)> {
         "monacoin" => (0x32, 0x37),
         "electraproto" => (0x37, 0x89),
         "dash" => (0x4c, 0x10),
-        "bitcoin-testnet" => (0x6f, 0xc4),
+        // testnet3, testnet4, signet and regtest share one pair of versions
+        "bitcoin-testnet" | "bitcoin-regtest" => (0x6f, 0xc4),
         "bitcoin" => (0x00, 0x05),
         _ => return None,
     })
 }
 
 /// The segwit human-readable part for a network.
+///
+/// `bitcoin-testnet` covers every public test network (testnet3, testnet4
+/// and signet all use `tb`); Bitcoin Core's regtest has its own part,
+/// `bcrt`, so it is the separate network `bitcoin-regtest`.
+///
+/// Every network listed here encodes and decodes witness versions 0 to 16,
+/// `p2tr` included: BIP-350 defines bech32m for every human-readable part,
+/// and the address is only an encoding of the output script. Whether a
+/// chain gives a v1 (or later) output its taproot meaning is a consensus
+/// matter the codec cannot know; [`formats_per_network`] lists `p2tr` only
+/// for the networks where it is active.
+///
+/// [`formats_per_network`]: crate::script::formats_per_network
 #[cfg(feature = "bitcoin")]
 fn segwit_hrp(network: &str) -> Option<&'static str> {
     Some(match network {
@@ -50,6 +64,7 @@ fn segwit_hrp(network: &str) -> Option<&'static str> {
         "namecoin" => "nc",
         "bitcoin" => "bc",
         "bitcoin-testnet" => "tb",
+        "bitcoin-regtest" => "bcrt",
         "monacoin" => "mona",
         "electraproto" => "ep",
         _ => return None,
@@ -158,16 +173,9 @@ pub fn encode_address_to_slice(
                 ("p2tr", [0x51, 0x20, hash @ ..]) if hash.len() == 32 => hash,
                 _ => return Err(Error::InvalidScript),
             };
-            let (version, hrp) = if base == "p2tr" {
-                let hrp = match network {
-                    "bitcoin" => "bc",
-                    "bitcoin-testnet" => "tb",
-                    _ => return Err(Error::UnsupportedNetwork),
-                };
-                (1, hrp)
-            } else {
-                (0, segwit_hrp(network).ok_or(Error::UnsupportedNetwork)?)
-            };
+            // p2tr is v1 on every segwit network: see `segwit_hrp`
+            let version = if base == "p2tr" { 1 } else { 0 };
+            let hrp = segwit_hrp(network).ok_or(Error::UnsupportedNetwork)?;
             Ok(bech32::segwit_addr_encode_to_slice(
                 hrp, version, hash, out,
             )?)
@@ -310,11 +318,12 @@ impl From<DecodedAddress> for Out {
 /// as an all-upper-case address is valid) and its canonical lower-case form.
 #[cfg(feature = "bitcoin")]
 fn segwit_network(hrp: &str) -> Option<(&'static str, &'static str)> {
-    const KNOWN: [(&str, &str); 6] = [
+    const KNOWN: [(&str, &str); 7] = [
         ("ltc", "litecoin"),
         ("nc", "namecoin"),
         ("bc", "bitcoin"),
         ("tb", "bitcoin-testnet"),
+        ("bcrt", "bitcoin-regtest"),
         ("mona", "monacoin"),
         ("ep", "electraproto"),
     ];
@@ -331,6 +340,7 @@ fn network_flags(net: &str) -> &'static [&'static str] {
         "bitcoin" => &["bitcoin"],
         "bitcoin-cash" => &["bitcoin-cash"],
         "bitcoin-testnet" => &["bitcoin-testnet"],
+        "bitcoin-regtest" => &["bitcoin-regtest"],
         "litecoin" => &["litecoin"],
         "namecoin" => &["namecoin"],
         "dogecoin" => &["dogecoin"],
@@ -441,7 +451,8 @@ pub fn decode_bitcoin_based_address(network: &str, address: &str) -> Result<Deco
                 return Err(Error::NetworkMismatch);
             }
             let flags = network_flags(net);
-            if version == 1 && (net == "bitcoin" || net == "bitcoin-testnet") && len == 32 {
+            // p2tr on every segwit network: see `segwit_hrp`
+            if version == 1 && len == 32 {
                 return Ok(DecodedAddress::new(
                     "p2tr",
                     &[&[0x51, 0x20], program],
@@ -528,9 +539,10 @@ fn decode_base58_versioned(
             0x34 => Ok(p2pkh(hash, &["namecoin"])),
             0x37 => Ok(p2sh(hash, &["monacoin"])),
             0x4c => Ok(p2pkh(hash, &["dash"])),
-            0x6f => Ok(p2pkh(hash, &["bitcoin-testnet"])),
+            // regtest shares the testnet versions
+            0x6f => Ok(p2pkh(hash, &["bitcoin-testnet", "bitcoin-regtest"])),
             0x89 => Ok(p2sh(hash, &["electraproto"])),
-            0xc4 => Ok(p2sh(hash, &["bitcoin-testnet"])),
+            0xc4 => Ok(p2sh(hash, &["bitcoin-testnet", "bitcoin-regtest"])),
             v => Err(Error::UnsupportedAddressVersion(v)),
         };
     }
@@ -782,5 +794,181 @@ mod tests {
         assert_eq!(dec[0], 0x00);
         assert_eq!(&dec[1..21], &hash);
         assert_eq!(&dec[21..], &crate::hash::dsha256(&dec[..21])[..4]);
+    }
+
+    /// The output scripts of one key (the `address_tests` key,
+    /// eb696a06...6dcf): its P2WPKH, a P2WSH (of its P2PK script) and its
+    /// key-path P2TR. The addresses in [`SEGWIT_VECTORS`] were encoded from
+    /// these programs with the BIP-350 reference implementation
+    /// (sipa/bech32 `ref/python/segwit_addr.py`), independently of this
+    /// crate; BIP-173 and BIP-350 have no regtest vectors.
+    #[cfg(feature = "bitcoin")]
+    const KEY_SCRIPTS: [(&str, &str); 3] = [
+        ("p2wpkh", "001479091972186c449eb1ded22b78e40d009bdf0089"),
+        (
+            "p2wsh",
+            "0020bcb14b0a5d1f70b57a9fba6c0723c07f7040406087843d7f7781b18c47f880b8",
+        ),
+        (
+            "p2tr",
+            "5120f9bfc8c796be6f363a553e71d1db6a34d9eed0fddbacba796d31539a330f99c3",
+        ),
+    ];
+
+    /// (network, [p2wpkh, p2wsh, p2tr] addresses) for every segwit network.
+    #[cfg(feature = "bitcoin")]
+    const SEGWIT_VECTORS: [(&str, [&str; 3]); 7] = [
+        (
+            "bitcoin",
+            [
+                "bc1q0yy3juscd3zfavw76g4h3eqdqzda7qyf58rj4m",
+                "bc1qhjc5kzjaract275lhfkqwg7q0acyqsrqs7zr6lmhsxccc3lcszuqd0z0ul",
+                "bc1plxlu33ukhehnvwj48ecarkm2xnv7a58amwkt57tdx9fe5vc0n8pspdxpju",
+            ],
+        ),
+        (
+            "bitcoin-testnet",
+            [
+                "tb1q0yy3juscd3zfavw76g4h3eqdqzda7qyf7pcpwg",
+                "tb1qhjc5kzjaract275lhfkqwg7q0acyqsrqs7zr6lmhsxccc3lcszuq685qxs",
+                "tb1plxlu33ukhehnvwj48ecarkm2xnv7a58amwkt57tdx9fe5vc0n8psk9swgn",
+            ],
+        ),
+        (
+            "bitcoin-regtest",
+            [
+                "bcrt1q0yy3juscd3zfavw76g4h3eqdqzda7qyfugpvep",
+                "bcrt1qhjc5kzjaract275lhfkqwg7q0acyqsrqs7zr6lmhsxccc3lcszuqh77xn2",
+                "bcrt1plxlu33ukhehnvwj48ecarkm2xnv7a58amwkt57tdx9fe5vc0n8psmu6gaf",
+            ],
+        ),
+        (
+            "litecoin",
+            [
+                "ltc1q0yy3juscd3zfavw76g4h3eqdqzda7qyfsmekdt",
+                "ltc1qhjc5kzjaract275lhfkqwg7q0acyqsrqs7zr6lmhsxccc3lcszuqwtvlx6",
+                "ltc1plxlu33ukhehnvwj48ecarkm2xnv7a58amwkt57tdx9fe5vc0n8pszfg3ge",
+            ],
+        ),
+        (
+            "namecoin",
+            [
+                "nc1q0yy3juscd3zfavw76g4h3eqdqzda7qyfntu44c",
+                "nc1qhjc5kzjaract275lhfkqwg7q0acyqsrqs7zr6lmhsxccc3lcszuqp5vrzc",
+                "nc1plxlu33ukhehnvwj48ecarkm2xnv7a58amwkt57tdx9fe5vc0n8psdkgdvm",
+            ],
+        ),
+        (
+            "monacoin",
+            [
+                "mona1q0yy3juscd3zfavw76g4h3eqdqzda7qyfs54sc6",
+                "mona1qhjc5kzjaract275lhfkqwg7q0acyqsrqs7zr6lmhsxccc3lcszuqyfm6ch",
+                "mona1plxlu33ukhehnvwj48ecarkm2xnv7a58amwkt57tdx9fe5vc0n8psgtl5k5",
+            ],
+        ),
+        (
+            "electraproto",
+            [
+                "ep1q0yy3juscd3zfavw76g4h3eqdqzda7qyf4r3klt",
+                "ep1qhjc5kzjaract275lhfkqwg7q0acyqsrqs7zr6lmhsxccc3lcszuqek0dcn",
+                "ep1plxlu33ukhehnvwj48ecarkm2xnv7a58amwkt57tdx9fe5vc0n8ps45trks",
+            ],
+        ),
+    ];
+
+    /// p2wpkh, p2wsh and p2tr encode and decode on every segwit network,
+    /// regtest (`bcrt`) included, heap-free.
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn segwit_addresses_on_every_network() {
+        for (net, addrs) in SEGWIT_VECTORS {
+            for ((fmt, spk), want) in KEY_SCRIPTS.iter().zip(addrs) {
+                let mut script = [0u8; 34];
+                let script = &mut script[..spk.len() / 2];
+                hex::decode_to_slice(spk, script).unwrap();
+                let mut out = [0u8; MAX_ADDRESS_LEN];
+                let n = encode_address_to_slice(fmt, script, net, &mut out)
+                    .unwrap_or_else(|e| panic!("{fmt}/{net}: {e}"));
+                assert_eq!(&out[..n], want.as_bytes(), "{fmt}/{net}");
+                for mode in [net, "auto"] {
+                    let d = decode_bitcoin_based_address(mode, want)
+                        .unwrap_or_else(|e| panic!("{want} as {mode}: {e}"));
+                    assert_eq!(d.format, *fmt, "{want}");
+                    assert_eq!(&*d.script, &*script, "{want}");
+                    assert_eq!(d.networks, &[net][..], "{want}");
+                }
+                // the upper-case form (QR codes) decodes too
+                let mut upper = [0u8; MAX_ADDRESS_LEN];
+                upper[..n].copy_from_slice(want.as_bytes());
+                upper[..n].make_ascii_uppercase();
+                let upper = core::str::from_utf8(&upper[..n]).unwrap();
+                assert_eq!(
+                    decode_bitcoin_based_address("auto", upper).map(|d| d.script),
+                    decode_bitcoin_based_address("auto", want).map(|d| d.script),
+                    "{upper}"
+                );
+            }
+        }
+    }
+
+    /// Regtest is its own network for segwit (`bcrt`), and shares the
+    /// testnet base58 versions.
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn regtest_is_its_own_segwit_network() {
+        let [wpkh, _, tr] = SEGWIT_VECTORS[2].1;
+        for addr in [wpkh, tr] {
+            assert_eq!(
+                decode_bitcoin_based_address("bitcoin-testnet", addr),
+                Err(Error::NetworkMismatch),
+                "{addr}"
+            );
+            assert_eq!(
+                decode_bitcoin_based_address("bitcoin", addr),
+                Err(Error::NetworkMismatch),
+                "{addr}"
+            );
+        }
+        let tb = SEGWIT_VECTORS[1].1[0];
+        assert_eq!(
+            decode_bitcoin_based_address("bitcoin-regtest", tb),
+            Err(Error::NetworkMismatch)
+        );
+
+        // base58: the testnet versions on both networks
+        let h20 = [0x11u8; 20];
+        let mut p2pkh = [0u8; 25];
+        p2pkh[..3].copy_from_slice(&[0x76, 0xa9, 0x14]);
+        p2pkh[3..23].copy_from_slice(&h20);
+        p2pkh[23..].copy_from_slice(&[0x88, 0xac]);
+        let mut test = [0u8; MAX_ADDRESS_LEN];
+        let mut reg = [0u8; MAX_ADDRESS_LEN];
+        let n = encode_address_to_slice("p2pkh", &p2pkh, "bitcoin-testnet", &mut test).unwrap();
+        let m = encode_address_to_slice("p2pkh", &p2pkh, "bitcoin-regtest", &mut reg).unwrap();
+        assert_eq!(&test[..n], &reg[..m]);
+        let addr = core::str::from_utf8(&test[..n]).unwrap();
+        assert!(addr.starts_with(['m', 'n']), "{addr}");
+        let d = decode_bitcoin_based_address("bitcoin-regtest", addr).unwrap();
+        assert_eq!((d.format, d.networks), ("p2pkh", &["bitcoin-regtest"][..]));
+        assert_eq!(&*d.script, &p2pkh[..]);
+        let d = decode_bitcoin_based_address("auto", addr).unwrap();
+        assert_eq!(d.networks, &["bitcoin-testnet", "bitcoin-regtest"]);
+    }
+
+    /// A network without a segwit part (Dogecoin, Dash, Bitcoin Cash) has
+    /// no p2tr address, as it has no p2wpkh one.
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn p2tr_needs_a_segwit_network() {
+        let mut script = [0u8; 34];
+        hex::decode_to_slice(KEY_SCRIPTS[2].1, &mut script).unwrap();
+        let mut out = [0u8; MAX_ADDRESS_LEN];
+        for net in ["dogecoin", "dash", "bitcoin-cash", "nonsense"] {
+            assert_eq!(
+                encode_address_to_slice("p2tr", &script, net, &mut out),
+                Err(Error::UnsupportedNetwork),
+                "{net}"
+            );
+        }
     }
 }

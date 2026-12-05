@@ -18,8 +18,9 @@ All cryptography is provided by the pure-Rust
 | Network | Address Formats | Transactions |
 |---------|----------------|--------------|
 | Bitcoin | p2pkh, p2pk, p2wpkh, p2sh:p2wpkh, p2wsh, p2tr | `BtcTx` |
+| Bitcoin testnet / signet, regtest | as Bitcoin (`tb` and `bcrt` segwit prefixes) | `BtcTx` |
 | Bitcoin Cash | p2pkh, p2pk (CashAddr) | `BtcTx` |
-| Litecoin | p2pkh, p2pk, p2wpkh, p2sh:p2wpkh | `BtcTx` |
+| Litecoin | p2pkh, p2pk, p2wpkh, p2sh:p2wpkh, p2tr | `BtcTx` |
 | Dogecoin | p2pkh, p2pk | `BtcTx` |
 | Namecoin | p2pkh, p2sh | `BtcTx` |
 | Monacoin | p2pkh, p2sh, p2wpkh | `BtcTx` |
@@ -34,6 +35,22 @@ All cryptography is provided by the pure-Rust
 | Tron | T... base58check | `trontx::TronTx` (TRX, TRC-10, TRC-20 / smart-contract calls) |
 | Monero | standard, integrated and subaddresses (mainnet, testnet, stagenet) | `monero::Transaction`, `monero::TransactionBuilder` (RingCT, CLSAG, Bulletproofs+) |
 | Zano | standard, integrated and auditable | `zano::Transaction`, offline signing of wallet-prepared transactions |
+
+Segwit addresses use the prefix (human-readable part) of their network:
+
+| Network name | Segwit prefix | Base58 versions |
+|--------------|---------------|-----------------|
+| `bitcoin` | `bc` | Bitcoin |
+| `bitcoin-testnet` (testnet3, testnet4, signet) | `tb` | testnet |
+| `bitcoin-regtest` | `bcrt` | testnet |
+| `litecoin` | `ltc` | Litecoin |
+| `namecoin` | `nc` | Namecoin |
+| `monacoin` | `mona` | Monacoin |
+| `electraproto` | `ep` | Electraproto |
+
+Every segwit network encodes and decodes p2wpkh, p2wsh and p2tr addresses
+(BIP-350 bech32m applies to any prefix). `formats_per_network` lists p2tr only
+where taproot is active: Bitcoin and its test networks, and Litecoin.
 
 ## Usage
 

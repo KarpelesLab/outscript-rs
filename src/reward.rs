@@ -33,6 +33,8 @@ fn chain_config(network: &str) -> Option<ChainRewardInfo> {
         "bitcoin" | "namecoin" | "bitcoin-cash" | "bitcoin-testnet" => {
             cfg(RewardModel::Halving, 50 * COIN, 210_000)
         }
+        // Bitcoin Core's regtest halves every 150 blocks
+        "bitcoin-regtest" => cfg(RewardModel::Halving, 50 * COIN, 150),
         "litecoin" => cfg(RewardModel::Halving, 50 * COIN, 840_000),
         "monacoin" => cfg(RewardModel::Halving, 50 * COIN, 1_051_200),
         "dogecoin" => cfg(RewardModel::Doge, 0, 0),
@@ -172,6 +174,14 @@ mod tests {
         );
         assert_eq!(
             block_reward("bitcoin", 210_000).unwrap(),
+            bi(25 * 100_000_000)
+        );
+        assert_eq!(
+            block_reward("bitcoin-regtest", 149).unwrap(),
+            bi(50 * 100_000_000)
+        );
+        assert_eq!(
+            block_reward("bitcoin-regtest", 150).unwrap(),
             bi(25 * 100_000_000)
         );
         assert_eq!(block_reward("litecoin", 0).unwrap(), bi(50 * 100_000_000));
