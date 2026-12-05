@@ -274,6 +274,31 @@ assert_eq!(same.fingerprint(), key.fingerprint());
 Decoding enforces BIP-32's validity rules (all of its test vector 5), and
 `ExtendedKey::decode` accepts any known version and tells which kind it found.
 
+### Script verification
+
+The `btcscript` module (`bitcoin` + `alloc`) checks that an input's
+scriptSig and witness validly spend the output it references, as a port of
+Bitcoin Core's interpreter: every opcode and limit, P2SH, segwit v0, taproot
+key and script paths with BIP-342 tapscript, and every verification flag. It
+passes all of Core's `script_tests.json`, `tx_valid.json`, `tx_invalid.json`
+and `sighash.json` vectors.
+
+```rust
+use outscript::btcscript::{verify_tx, PrecomputedTx, STANDARD_SCRIPT_VERIFY_FLAGS};
+
+// prevouts: the output each input spends (amount and scriptPubKey), in order
+verify_tx(&raw_tx, &prevouts, STANDARD_SCRIPT_VERIFY_FLAGS)?;
+
+// which input fails, with Core's error (ScriptError::SigNullFail, ...)
+let pre = PrecomputedTx::new(&raw_tx, &prevouts)?;
+if let Err((index, err)) = pre.verify_all(STANDARD_SCRIPT_VERIFY_FLAGS) { /* ... */ }
+```
+
+`MANDATORY_SCRIPT_VERIFY_FLAGS` applies the consensus rules only.
+`eval_script` runs a script on a stack for tooling. Other networks' script
+dialects (Bitcoin Cash and BSV's `SIGHASH_FORKID`, re-enabled opcodes) are not
+covered.
+
 ### EVM transactions
 
 ```rust

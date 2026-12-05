@@ -42,7 +42,9 @@
 //!   addresses, `btcraw`, `psbt`, `taproot` (script trees and control
 //!   blocks), `btcmessage` (`signmessage`/`verifymessage` signed messages
 //!   with BIP-137 headers; not BIP-322), `btcguess`, `BtcAmount` and (with
-//!   `alloc`) `BtcTx` and block rewards. Implies `secp256k1`.
+//!   `alloc`) `BtcTx`, block rewards and `btcscript` (script verification: a
+//!   port of Bitcoin Core's interpreter, P2SH, segwit and taproot included).
+//!   Implies `secp256k1`.
 //! - `evm`: EIP-55 addresses, `evmraw`, `evmabi` and (with `alloc`)
 //!   `EvmTx`. Implies `secp256k1`.
 //! - `solana`: addresses, program-derived addresses and (with `alloc`)
@@ -218,6 +220,8 @@ pub mod zcash_builder;
 #[cfg(feature = "zcash")]
 pub mod zcashtx;
 
+#[cfg(all(feature = "alloc", feature = "bitcoin"))]
+pub mod btcscript;
 #[cfg(all(feature = "alloc", feature = "bitcoin"))]
 pub mod btctx;
 #[cfg(all(feature = "alloc", feature = "bitcoin"))]

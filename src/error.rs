@@ -233,6 +233,10 @@ pub enum Error {
     /// A BIP-39 mnemonic error.
     #[cfg(feature = "bip39")]
     Bip39(crate::bip39::Error),
+    /// A Bitcoin script failed to verify (see
+    /// [`btcscript`](crate::btcscript)).
+    #[cfg(all(feature = "alloc", feature = "bitcoin"))]
+    Script(crate::btcscript::ScriptError),
     /// A secp256k1 error.
     #[cfg(feature = "secp256k1")]
     Secp256k1(crate::crypto::secp256k1::Error),
@@ -381,6 +385,8 @@ impl core::fmt::Display for Error {
             Error::Bbqr(e) => e.fmt(f),
             #[cfg(feature = "bip39")]
             Error::Bip39(e) => e.fmt(f),
+            #[cfg(all(feature = "alloc", feature = "bitcoin"))]
+            Error::Script(e) => write!(f, "script verification failed: {e}"),
             #[cfg(feature = "secp256k1")]
             Error::Secp256k1(e) => e.fmt(f),
             #[cfg(feature = "solana")]
@@ -460,6 +466,13 @@ impl From<crate::bip39::Error> for Error {
             crate::bip39::Error::BadChecksum => Error::BadChecksum,
             e => Error::Bip39(e),
         }
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "bitcoin"))]
+impl From<crate::btcscript::ScriptError> for Error {
+    fn from(e: crate::btcscript::ScriptError) -> Self {
+        Error::Script(e)
     }
 }
 
