@@ -2,7 +2,7 @@
 //! streams its RLP encoding straight into keccak-256 or a caller buffer.
 //!
 //! Supports legacy, EIP-2930 and EIP-1559 transactions with an empty access
-//! list (`EvmTx`, which needs `alloc`, also carries access lists).
+//! list (`EvmTx`, which needs `bignum`, also carries access lists).
 //! [`RawEvmTx::sign`] requires a chain id, so that the signature is bound to
 //! one network; a legacy transaction without EIP-155 replay protection is
 //! signed with the explicit [`RawEvmTx::sign_unprotected`], and one that

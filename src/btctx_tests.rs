@@ -184,6 +184,7 @@ fn compute_size_prefill_ge_signed() {
     }
 }
 
+#[cfg(feature = "serde")]
 #[test]
 fn btc_output_json() {
     let v = BtcTxOutput {
@@ -198,6 +199,7 @@ fn btc_output_json() {
     assert_eq!(parsed.amount.0, 242_424_200);
 }
 
+#[cfg(feature = "serde")]
 #[test]
 fn btc_tx_json_roundtrip() {
     let tx = parse(BIP143_TX);

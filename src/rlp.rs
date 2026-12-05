@@ -5,6 +5,7 @@
 
 use crate::prelude::*;
 
+#[cfg(feature = "bignum")]
 use num_bigint::{BigInt, Sign};
 
 /// An RLP item: either a byte string (leaf) or a list of items.
@@ -109,6 +110,7 @@ impl RlpItem {
     }
 
     /// Encodes a non-negative BigInt as a trimmed big-endian byte string.
+    #[cfg(feature = "bignum")]
     pub fn bigint(v: &BigInt) -> Result<RlpItem, Error> {
         match v.sign() {
             Sign::Minus => Err(Error::NegativeValue),
@@ -137,7 +139,7 @@ impl RlpItem {
         } else {
             body
         };
-        let buf = hex::decode(body).map_err(|_| Error::InvalidHex)?;
+        let buf = crate::hexstr::decode(body).ok_or(Error::InvalidHex)?;
         Ok(RlpItem::Bytes(buf))
     }
 
@@ -300,6 +302,7 @@ mod tests {
         assert_eq!(hex::encode(b(&[0x04, 0x00]).encode()), "820400");
     }
 
+    #[cfg(feature = "bignum")]
     #[test]
     fn bigint_zero() {
         assert_eq!(

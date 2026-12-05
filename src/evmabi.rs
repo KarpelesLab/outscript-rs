@@ -2,19 +2,19 @@
 //!
 //! The fixed-size helpers ([`function_selector`], [`address_word`],
 //! [`uint_word`], [`erc20_transfer_calldata`]) never allocate; the dynamic
-//! `AbiBuffer` encoder needs `alloc`.
+//! `AbiBuffer` encoder needs `bignum` (which implies `alloc`).
 
 pub use crate::Error;
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 use crate::prelude::*;
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 use num_bigint::{BigInt, Sign};
 
 use purecrypto::hash::{Digest, Keccak256};
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 use crate::out::Out;
 
 /// Returns the 4-byte function selector for a signature such as
@@ -73,14 +73,14 @@ pub fn erc20_transfer_calldata(to: &[u8; 20], amount: &[u8; 32]) -> [u8; 68] {
     out
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 fn two_pow_256() -> BigInt {
     BigInt::from(1) << 256
 }
 
 /// The width of an integer type: `prefix` (`uint` or `int`) alone means 256
 /// bits, otherwise it is followed by a multiple of 8 from 8 to 256.
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 fn int_bits(t: &str, prefix: &str) -> Option<u32> {
     let n = t.strip_prefix(prefix)?;
     if n.is_empty() {
@@ -94,7 +94,7 @@ fn int_bits(t: &str, prefix: &str) -> Option<u32> {
 }
 
 /// The size of a fixed-size byte array type, `bytes1` to `bytes32`.
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 fn fixed_bytes_len(t: &str) -> Option<usize> {
     let n = t.strip_prefix("bytes")?;
     if n.is_empty() || n.starts_with('0') || !n.bytes().all(|c| c.is_ascii_digit()) {
@@ -104,7 +104,7 @@ fn fixed_bytes_len(t: &str) -> Option<usize> {
     (1..=32).contains(&len).then_some(len)
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 /// A value that can be ABI-encoded.
 ///
 /// Non-exhaustive: more ABI value kinds (fixed bytes, arrays, tuples, …) may be
@@ -128,13 +128,13 @@ pub enum AbiValue {
     Out(Out),
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 struct AbiString {
     offset: usize,
     data: Vec<u8>,
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 /// A builder for EVM ABI-encoded data.
 #[derive(Default)]
 pub struct AbiBuffer {
@@ -145,7 +145,7 @@ pub struct AbiBuffer {
     base: usize,
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 impl AbiBuffer {
     /// Creates a new buffer seeded with `buf`, typically a 4-byte function
     /// selector. The encoding starts after the seed: the offsets of dynamic
@@ -288,7 +288,7 @@ impl AbiBuffer {
             AbiValue::Bytes(b) => self.append_address_bytes(b),
             AbiValue::Str(s) => {
                 let s = s.strip_prefix("0x").unwrap_or(s);
-                let addr = hex::decode(s).map_err(|_| Error::InvalidAddress)?;
+                let addr = crate::hexstr::decode(s).ok_or(Error::InvalidAddress)?;
                 self.append_address_bytes(&addr)
             }
             _ => Err(Error::AbiValueMismatch),
@@ -379,7 +379,7 @@ impl AbiBuffer {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "bignum")]
 /// Generates calldata for an EVM call, performing no validation that the
 /// parameters match the ABI signature.
 pub fn evm_call(method: &str, params: &[AbiValue]) -> Result<Vec<u8>, Error> {
@@ -391,7 +391,7 @@ pub fn evm_call(method: &str, params: &[AbiValue]) -> Result<Vec<u8>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "bignum")]
     use crate::address::parse_evm_address;
 
     #[test]
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(data, want);
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "bignum")]
     #[test]
     fn transfer_encode_auto() {
         let mut buf = AbiBuffer::default();
@@ -425,7 +425,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "bignum")]
     #[test]
     fn address_abi_type_encodes() {
         // The "address" ABI type must be usable via encode_abi (the evm_call path),
@@ -464,7 +464,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "bignum")]
     #[test]
     fn negative_two_complement() {
         // -1 must encode as the all-ones 32-byte word, not be rejected.
@@ -502,7 +502,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "bignum")]
     #[test]
     fn call_selector_for_aliases() {
         let args = [AbiValue::Uint64(5)];
@@ -516,7 +516,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "bignum")]
     #[test]
     fn fixed_bytes_are_left_aligned() {
         let enc = |t: &str, v: AbiValue| {
@@ -565,7 +565,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "bignum")]
     #[test]
     fn integers_are_range_checked() {
         let enc = |t: &str, v: AbiValue| {
@@ -644,7 +644,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "bignum")]
     #[test]
     fn append_big_int_bounds() {
         let pow = |n: u32| BigInt::from(1) << n;
@@ -664,7 +664,7 @@ mod tests {
 
     /// Offsets of dynamic values are relative to the start of the encoding,
     /// not of a selector the buffer was seeded with.
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "bignum")]
     #[test]
     fn seeded_buffer_offsets() {
         let sig = "castVoteWithReason(uint256,uint8,string)";
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(&plain.bytes()[..32], &uint_word(0x60)[..]);
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "bignum")]
     #[test]
     fn cast_vote_with_reason() {
         let call = evm_call(

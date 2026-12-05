@@ -1731,7 +1731,7 @@ impl MultisigAccount {
         let mut key_images = String::new();
         for spent in &spent {
             key_images.push('<');
-            key_images.push_str(&hex::encode(spent.key_image));
+            key_images.push_str(&crate::hexstr::encode(spent.key_image));
             key_images.push_str("> ");
         }
         Ok(MultisigTxSet {

@@ -1,41 +1,54 @@
 //! A JSON description of a view-only wallet, for handing to a scanner.
 
 use purecrypto::zeroize::{Zeroize, Zeroizing};
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::prelude::*;
 
 use super::{Address, Error, Wallet};
 
+#[cfg(feature = "serde")]
 fn is_zero(flags: &u8) -> bool {
     *flags == 0
 }
 
 /// What a scanner needs to watch a wallet: the secret view key, the public
 /// spend key (given directly or through the address) and the block height
-/// to resume from. Keys are lowercase hex.
+/// to resume from. Keys are lowercase hex. With the `serde` feature it
+/// converts to and from JSON.
 ///
 /// The secret view key is wiped when the value is dropped.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ViewWalletData {
     /// The address of the wallet; an alternative to `spend_public_key`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub address: Option<String>,
     /// The public spend key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub spend_public_key: Option<String>,
     /// The public view key: optional, and checked against the secret one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub view_public_key: Option<String>,
     /// The secret view key.
     pub view_secret_key: String,
     /// The account flags
     /// ([`ADDRESS_FLAG_AUDITABLE`](super::ADDRESS_FLAG_AUDITABLE)); with an
     /// address and no `spend_public_key`, the flags of the address are used.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero"))]
     pub flags: u8,
     /// The block height to scan from.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub start_height: u64,
 }
 
@@ -47,7 +60,7 @@ impl Drop for ViewWalletData {
 
 fn key_from_hex(text: &str) -> Result<[u8; 32], Error> {
     let mut key = [0u8; 32];
-    hex::decode_to_slice(text, &mut key).map_err(|_| Error::InvalidHex)?;
+    crate::hexstr::decode_to_slice(text, &mut key).ok_or(Error::InvalidHex)?;
     Ok(key)
 }
 
@@ -86,9 +99,9 @@ impl Wallet {
     pub fn export_view(&self, start_height: u64) -> ViewWalletData {
         ViewWalletData {
             address: Some(self.address().to_string()),
-            spend_public_key: Some(hex::encode(self.spend_public_key())),
-            view_public_key: Some(hex::encode(self.view_public_key())),
-            view_secret_key: hex::encode(self.view_secret_key()),
+            spend_public_key: Some(crate::hexstr::encode(self.spend_public_key())),
+            view_public_key: Some(crate::hexstr::encode(self.view_public_key())),
+            view_secret_key: crate::hexstr::encode(self.view_secret_key()),
             flags: self.flags(),
             start_height,
         }

@@ -3,6 +3,7 @@
 
 use crate::prelude::*;
 
+#[cfg(feature = "serde")]
 use serde::Serialize;
 
 #[cfg(feature = "bitcoin")]
@@ -15,17 +16,22 @@ use crate::pushbytes::{parse_push_bytes, push_bytes};
 use crate::script::{ALL_FORMATS, Script};
 
 /// A generated output script with its format name, hex-encoded script and
-/// optional network flags.
-#[derive(Debug, Clone, Serialize)]
+/// optional network flags. With the `serde` feature it implements
+/// `Serialize`.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct Out {
     /// Format name, e.g. "p2pkh", "p2sh", "eth".
     pub name: String,
     /// Hex-encoded output script.
     pub script: String,
     /// Optional network flags / hints.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Vec::is_empty", default)
+    )]
     pub flags: Vec<String>,
-    #[serde(skip)]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) raw: Vec<u8>,
 }
 
@@ -34,7 +40,7 @@ impl Out {
     pub fn make(name: &str, script: Vec<u8>, flags: &[&str]) -> Out {
         Out {
             name: name.to_string(),
-            script: hex::encode(&script),
+            script: crate::hexstr::encode(&script),
             flags: flags.iter().map(|s| s.to_string()).collect(),
             raw: script,
         }

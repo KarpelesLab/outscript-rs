@@ -1346,7 +1346,7 @@ fn sign_one(
     for input in &tx.prefix.inputs {
         if let Some(key_image) = input.key_image() {
             key_images.push('<');
-            key_images.push_str(&hex::encode(key_image));
+            key_images.push_str(&crate::hexstr::encode(key_image));
             key_images.push_str("> ");
         }
     }

@@ -82,7 +82,8 @@
 //!
 //! Addresses, keys, ChaCha8 and single-output scanning work without a heap.
 //! Everything else — serialization, proofs, signing, whole-transaction
-//! scanning, epee, the JSON view-wallet description — needs `alloc`.
+//! scanning, epee, the view-wallet description — needs `alloc`, and the JSON
+//! form of that description `serde` too.
 //!
 //! # Randomness
 //!

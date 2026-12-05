@@ -1707,6 +1707,7 @@ fn double_schnorr_matches_zanolib() {
 }
 
 /// zanolib's view wallet tests.
+#[cfg(feature = "serde")]
 #[test]
 fn view_wallet_data() {
     let w = Wallet::generate(&mut stream(11), 0).unwrap();

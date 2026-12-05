@@ -4,18 +4,18 @@ pub use crate::Error;
 
 #[cfg(feature = "alloc")]
 use crate::prelude::*;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "serde")]
 use core::fmt;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "serde")]
 use serde::de::{self, Visitor};
-#[cfg(feature = "alloc")]
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A Bitcoin amount in satoshis (1 BTC = 100,000,000 satoshis).
 ///
-/// Serializes to JSON as an unquoted decimal number with 8 decimal places
-/// (e.g. `1.00000000`). Deserializes from JSON numbers, decimal strings,
-/// integer strings, and `0x`-prefixed hex strings.
+/// With the `serde` feature, serializes to JSON as an unquoted decimal number
+/// with 8 decimal places (e.g. `1.00000000`), and deserializes from JSON
+/// numbers, decimal strings, integer strings, and `0x`-prefixed hex strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct BtcAmount(pub u64);
 
@@ -115,7 +115,7 @@ impl From<BtcAmount> for u64 {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "serde")]
 impl Serialize for BtcAmount {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         // Emit an unquoted JSON number with 8 decimal places, matching Go.
@@ -125,10 +125,10 @@ impl Serialize for BtcAmount {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "serde")]
 struct BtcAmountVisitor;
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "serde")]
 impl Visitor<'_> for BtcAmountVisitor {
     type Value = BtcAmount;
 
@@ -162,7 +162,7 @@ impl Visitor<'_> for BtcAmountVisitor {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "serde")]
 impl<'de> Deserialize<'de> for BtcAmount {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(BtcAmountVisitor)
@@ -274,7 +274,7 @@ mod tests {
         assert!(BtcAmount::from_text("1844674407370955161.5").is_err());
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "serde")]
     #[test]
     fn json_roundtrip() {
         let a = BtcAmount(150_000_000);
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(a, b);
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "serde")]
     #[test]
     fn json_from_quoted_and_null() {
         let b: BtcAmount = serde_json::from_str("\"1.5\"").unwrap();

@@ -41,12 +41,12 @@
 //!   Namecoin, Monacoin, Dash, Bitcoin Cash, Electraproto) — scripts,
 //!   addresses, `btcraw`, `psbt`, `taproot` (script trees and control
 //!   blocks), `btcmessage` (`signmessage`/`verifymessage` signed messages
-//!   with BIP-137 headers; not BIP-322), `btcguess`, `BtcAmount` and (with
-//!   `alloc`) `BtcTx`, block rewards and `btcscript` (script verification: a
-//!   port of Bitcoin Core's interpreter, P2SH, segwit and taproot included).
-//!   Implies `secp256k1`.
-//! - `evm`: EIP-55 addresses, `evmraw`, `evmabi` and (with `alloc`)
-//!   `EvmTx`. Implies `secp256k1`.
+//!   with BIP-137 headers; not BIP-322), `btcguess`, `BtcAmount`, (with
+//!   `alloc`) `BtcTx` and `btcscript` (script verification: a port of
+//!   Bitcoin Core's interpreter, P2SH, segwit and taproot included) and
+//!   (with `bignum`) block rewards. Implies `secp256k1`.
+//! - `evm`: EIP-55 addresses, `evmraw`, `evmabi` and (with `bignum`)
+//!   `EvmTx` and the dynamic ABI encoder. Implies `secp256k1`.
 //! - `solana`: addresses, program-derived addresses and (with `alloc`)
 //!   `SolanaTx`. Implies `ed25519`.
 //! - `cardano`: Shelley addresses, BIP32-Ed25519 derivation and (with
@@ -106,11 +106,22 @@
 //!
 //! - `std` (default): implies `alloc`, and adds `std::io` adapters
 //!   (`BtcVarInt::read_from`/`write_to`, `BtcTx::read_from`).
-//! - `alloc`: the full API on `no_std` targets with a global allocator —
-//!   `Out`/`Script`, the `BtcTx`/`EvmTx`/`SolanaTx`/`CardanoTx` builders and
-//!   parsers, RLP/CBOR and serde JSON.
+//! - `alloc`: the heap API on `no_std` targets with a global allocator —
+//!   `Out`/`Script`, the `BtcTx`/`SolanaTx`/`CardanoTx` builders and
+//!   parsers, RLP/CBOR. It adds no dependency.
 //!
-//! With neither feature the crate is `no_std` and never allocates. That core
+//! Two heap extras, on by default, carry the heavier dependencies; each
+//! implies `alloc`, and neither is enabled by `std` or by a chain:
+//!
+//! - `serde`: serde `Serialize`/`Deserialize` for the JSON forms of `Out`,
+//!   `BtcAmount`, `BtcTx` (with its inputs and outputs), `EvmTx` and Zano's
+//!   `ViewWalletData`. Pulls in serde and serde_json.
+//! - `bignum`: arbitrary-precision integers (num-bigint) — `EvmTx`, the
+//!   dynamic EVM ABI encoder (`AbiValue`, `AbiBuffer`, `evm_call`),
+//!   `RlpItem::bigint` and the Bitcoin-family `block_reward` and
+//!   `cumulative_reward`.
+//!
+//! With neither `std` nor `alloc` the crate is `no_std` and never allocates. That core
 //! offers (for the enabled chains):
 //!
 //! - [`hash`], [`crypto`] (secp256k1 ECDSA/Schnorr/taproot, Ed25519),
@@ -230,13 +241,13 @@ pub mod btctxparse;
 pub mod cardanotx;
 #[cfg(feature = "alloc")]
 pub mod cbor;
-#[cfg(all(feature = "alloc", feature = "evm"))]
+#[cfg(all(feature = "bignum", feature = "evm"))]
 pub mod evmtx;
 #[cfg(feature = "alloc")]
 pub mod insertable;
 #[cfg(feature = "alloc")]
 pub mod out;
-#[cfg(all(feature = "alloc", feature = "bitcoin"))]
+#[cfg(all(feature = "bignum", feature = "bitcoin"))]
 pub mod reward;
 #[cfg(feature = "alloc")]
 pub mod rlp;
@@ -245,6 +256,8 @@ pub mod rlp;
 mod btcamount;
 mod btcvarint;
 mod error;
+#[cfg(feature = "alloc")]
+mod hexstr;
 #[cfg(any(
     feature = "bitcoin",
     feature = "evm",
@@ -310,10 +323,12 @@ pub use cardanotx::{
     CardanoAsset, CardanoInput, CardanoOutput, CardanoParsed, CardanoSigner, CardanoTx,
     CardanoVkeyWitness,
 };
-#[cfg(all(feature = "alloc", feature = "evm"))]
+#[cfg(all(feature = "bignum", feature = "evm"))]
 pub use evmabi::{AbiBuffer, AbiValue, evm_call};
 #[cfg(all(feature = "alloc", feature = "evm"))]
-pub use evmtx::{EvmTx, EvmTxType};
+pub use evmraw::EvmTxType;
+#[cfg(all(feature = "bignum", feature = "evm"))]
+pub use evmtx::EvmTx;
 #[cfg(feature = "alloc")]
 pub use insertable::{Format, Insertable};
 #[cfg(all(feature = "alloc", feature = "massa"))]
@@ -324,7 +339,7 @@ pub use out::guess_out;
 pub use out::{Out, get_outs};
 #[cfg(feature = "alloc")]
 pub use pushbytes::push_bytes;
-#[cfg(all(feature = "alloc", feature = "bitcoin"))]
+#[cfg(all(feature = "bignum", feature = "bitcoin"))]
 pub use reward::{block_reward, cumulative_reward};
 #[cfg(feature = "alloc")]
 pub use script::{Script, format_def};
