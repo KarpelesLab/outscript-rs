@@ -14,6 +14,12 @@
 //! [`RawTx::segwit_v0_sighash`] refuse any other type. Taproot supports every BIP-341 hash type, the annex
 //! and script-path spends through [`RawTx::taproot_sighash`].
 //!
+//! For verification, [`RawTx::legacy_sighash_any_type`] and
+//! [`RawTx::segwit_v0_sighash_any_type`] (or
+//! [`SegwitV0Midstate::sighash_any_type`]) compute the legacy and BIP-143
+//! sighashes of any hash type exactly as Bitcoin Core's `SignatureHash` does,
+//! quirks included (`OP_CODESEPARATOR` removal, the `SIGHASH_SINGLE` bug).
+//!
 //! The unified opt-in sighash ([`RawTx::unified_sighash`]), selected by
 //! [`SIGHASH_UNIFIED`] in the hash type, covers every script type and hash
 //! type.
@@ -189,6 +195,135 @@ pub(crate) fn legacy_sighash_of<T: TxSource + ?Sized>(
     }))
 }
 
+/// `SIGHASH_NONE`, as the legacy and BIP-143 algorithms read the low five
+/// bits of the hash type.
+const SIGHASH_NONE: u32 = 0x02;
+/// `SIGHASH_SINGLE`, likewise.
+const SIGHASH_SINGLE: u32 = 0x03;
+/// `SIGHASH_ANYONECANPAY`.
+const SIGHASH_ANYONECANPAY: u32 = 0x80;
+/// `OP_CODESEPARATOR`.
+const OP_CODESEPARATOR: u8 = 0xab;
+
+/// Reads the operation at `*pc` of `script` as Bitcoin Core's `GetScriptOp`
+/// does: the opcode and, for a push, its data (empty otherwise).
+///
+/// Returns `None` at the end of the script and for a truncated push; `*pc`
+/// then stays where Core's iterator stays (past the opcode and any length
+/// bytes that could be read), which the legacy scriptCode serialization and
+/// `FindAndDelete` depend on.
+pub(crate) fn get_script_op<'s>(script: &'s [u8], pc: &mut usize) -> Option<(u8, &'s [u8])> {
+    let opcode = *script.get(*pc)?;
+    *pc += 1;
+    if opcode > 0x4e {
+        return Some((opcode, &[]));
+    }
+    let rest = &script[*pc..];
+    let (len, len_bytes) = match opcode {
+        0x4c => (*rest.first()? as usize, 1),
+        0x4d => (
+            u16::from_le_bytes(rest.get(..2)?.try_into().ok()?) as usize,
+            2,
+        ),
+        0x4e => (
+            u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize,
+            4,
+        ),
+        n => (n as usize, 0),
+    };
+    *pc += len_bytes;
+    let data = script[*pc..].get(..len)?;
+    *pc += len;
+    Some((opcode, data))
+}
+
+/// Writes a legacy scriptCode as Bitcoin Core's signature serializer does:
+/// compact-size length, then the script with every `OP_CODESEPARATOR`
+/// removed.
+///
+/// Like Core, the walk stops at a truncated push: the length still counts the
+/// whole script, but the bytes after the truncated push are not written.
+fn put_script_code_without_codeseparators<S: Sink + ?Sized>(s: &mut S, script: &[u8]) {
+    let mut separators = 0;
+    let mut pc = 0;
+    while let Some((op, _)) = get_script_op(script, &mut pc) {
+        separators += (op == OP_CODESEPARATOR) as usize;
+    }
+    put_varint(s, script.len() - separators);
+    let (mut pc, mut begin) = (0, 0);
+    while let Some((op, _)) = get_script_op(script, &mut pc) {
+        if op == OP_CODESEPARATOR {
+            s.put(&script[begin..pc - 1]);
+            begin = pc;
+        }
+    }
+    if begin != script.len() {
+        s.put(&script[begin..pc]);
+    }
+}
+
+/// The legacy sighash of input `index` (which must exist) for any hash type,
+/// as Bitcoin Core's `SignatureHash` computes it for `SigVersion::BASE` (see
+/// [`RawTx::legacy_sighash_any_type`]).
+pub(crate) fn legacy_sighash_any_type_of<T: TxSource + ?Sized>(
+    tx: &T,
+    index: usize,
+    script_code: &[u8],
+    hash_type: u32,
+) -> [u8; 32] {
+    let n_outputs = output_count(tx);
+    let anyone_can_pay = hash_type & SIGHASH_ANYONECANPAY != 0;
+    let none = hash_type & 0x1f == SIGHASH_NONE;
+    let single = hash_type & 0x1f == SIGHASH_SINGLE;
+    if single && index >= n_outputs {
+        // the historical SIGHASH_SINGLE bug: the "hash" is the number one
+        let mut one = [0u8; 32];
+        one[0] = 1;
+        return one;
+    }
+    dsha256_with(|s| {
+        s.put(&tx.version().to_le_bytes());
+        put_varint(s, if anyone_can_pay { 1 } else { tx.input_count() });
+        let mut i = 0;
+        tx.for_each_input(&mut |input| {
+            if i == index {
+                put_outpoint(s, input);
+                put_script_code_without_codeseparators(s, script_code);
+                s.put(&input.sequence.to_le_bytes());
+            } else if !anyone_can_pay {
+                put_outpoint(s, input);
+                put_varint(s, 0);
+                let sequence = if single || none { 0 } else { input.sequence };
+                s.put(&sequence.to_le_bytes());
+            }
+            i += 1;
+        });
+        let n = if none {
+            0
+        } else if single {
+            index + 1
+        } else {
+            n_outputs
+        };
+        put_varint(s, n);
+        let mut i = 0;
+        tx.for_each_output(&mut |o| {
+            if i < n {
+                if single && i != index {
+                    // an empty output: amount -1, empty script
+                    s.put(&u64::MAX.to_le_bytes());
+                    put_varint(s, 0);
+                } else {
+                    put_output(s, o);
+                }
+            }
+            i += 1;
+        });
+        s.put(&tx.locktime().to_le_bytes());
+        s.put(&hash_type.to_le_bytes());
+    })
+}
+
 /// The BIP-143 midstate of `tx` (see [`RawTx::segwit_v0_midstate`]).
 pub(crate) fn segwit_v0_midstate_of<T: TxSource + ?Sized>(tx: &T) -> SegwitV0Midstate {
     let mut prevouts = HashSink(Sha256::new());
@@ -320,6 +455,52 @@ impl<'a> RawTx<'a> {
         legacy_sighash_of(self, index, script_code, sighash_type)
     }
 
+    /// The pre-segwit sighash of input `index` for any `hash_type`, exactly as
+    /// Bitcoin Core's `SignatureHash` computes it when verifying a legacy
+    /// (bare or P2SH) input.
+    ///
+    /// `hash_type` is the signature's last byte (or any 32-bit value, which is
+    /// what the preimage commits to): its low five bits select
+    /// `SIGHASH_NONE` (2) or `SIGHASH_SINGLE` (3), anything else signs every
+    /// output, and bit 0x80 is `SIGHASH_ANYONECANPAY`. `script_code` is
+    /// serialized with its `OP_CODESEPARATOR`s removed; the caller has already
+    /// cut it at the last executed separator and removed the signature from it
+    /// (`FindAndDelete`).
+    ///
+    /// `SIGHASH_SINGLE` without an output at `index` reproduces the consensus
+    /// bug: the result is the number one (`01 00 .. 00`), not a hash.
+    pub fn legacy_sighash_any_type(
+        &self,
+        index: usize,
+        script_code: &[u8],
+        hash_type: u32,
+    ) -> Result<[u8; 32], Error> {
+        if index >= self.inputs.len() {
+            return Err(Error::InputIndex);
+        }
+        Ok(legacy_sighash_any_type_of(
+            self,
+            index,
+            script_code,
+            hash_type,
+        ))
+    }
+
+    /// The BIP-143 (segwit v0) sighash of input `index` for any `hash_type`,
+    /// as Bitcoin Core computes it when verifying (see
+    /// [`SegwitV0Midstate::sighash_any_type`], which reuses the midstate
+    /// across inputs).
+    pub fn segwit_v0_sighash_any_type(
+        &self,
+        index: usize,
+        script_code: &[u8],
+        amount: u64,
+        hash_type: u32,
+    ) -> Result<[u8; 32], Error> {
+        self.segwit_v0_midstate()
+            .sighash_any_type(self, index, script_code, amount, hash_type)
+    }
+
     /// Precomputes the BIP-143 hashes shared by every input's sighash.
     pub fn segwit_v0_midstate(&self) -> SegwitV0Midstate {
         segwit_v0_midstate_of(self)
@@ -443,6 +624,60 @@ impl SegwitV0Midstate {
             s.put(&self.locktime.to_le_bytes());
             s.put(&sighash_type.to_le_bytes());
         })
+    }
+
+    /// The BIP-143 sighash of input `index` of `tx` (the transaction this
+    /// midstate was computed from) for any `hash_type`, spending `amount`
+    /// satoshis under `script_code`, as Bitcoin Core computes it when
+    /// verifying.
+    ///
+    /// The low five bits of `hash_type` select `SIGHASH_NONE` (2) or
+    /// `SIGHASH_SINGLE` (3), anything else signs every output, and bit 0x80 is
+    /// `SIGHASH_ANYONECANPAY`. `SIGHASH_SINGLE` without an output at `index`
+    /// commits to a zero output hash.
+    pub fn sighash_any_type(
+        &self,
+        tx: &RawTx<'_>,
+        index: usize,
+        script_code: &[u8],
+        amount: u64,
+        hash_type: u32,
+    ) -> Result<[u8; 32], Error> {
+        let input = tx.inputs.get(index).ok_or(Error::InputIndex)?;
+        let anyone_can_pay = hash_type & SIGHASH_ANYONECANPAY != 0;
+        let none = hash_type & 0x1f == SIGHASH_NONE;
+        let single = hash_type & 0x1f == SIGHASH_SINGLE;
+        let zero = [0u8; 32];
+        let hash_prevouts = if anyone_can_pay {
+            zero
+        } else {
+            self.hash_prevouts
+        };
+        let hash_sequence = if anyone_can_pay || single || none {
+            zero
+        } else {
+            self.hash_sequence
+        };
+        let hash_outputs = if !single && !none {
+            self.hash_outputs
+        } else if let (true, Some(output)) = (single, tx.outputs.get(index)) {
+            dsha256_with(|s| put_output(s, output))
+        } else {
+            zero
+        };
+        Ok(dsha256_with(|s| {
+            s.put(&self.version.to_le_bytes());
+            s.put(&hash_prevouts);
+            s.put(&hash_sequence);
+            put_outpoint(s, input);
+            put_varint(s, script_code.len());
+            s.put(script_code);
+            s.put(&amount.to_le_bytes());
+            s.put(&input.sequence.to_le_bytes());
+            s.put(&hash_outputs);
+            s.put(&self.locktime.to_le_bytes());
+            s.put(&hash_type.to_le_bytes());
+        }))
     }
 }
 
@@ -603,18 +838,50 @@ pub(crate) fn taproot_sighash_of<T: TxSource + ?Sized>(
     prevout: PrevOut<'_>,
     opts: &TapSighash<'_>,
 ) -> Result<[u8; 32], Error> {
-    let hash_type = opts.hash_type;
+    if !matches!(opts.hash_type, 0x00..=0x03 | 0x81..=0x83) {
+        return Err(Error::UnsupportedSighash);
+    }
+    mid.check(index)?;
+    if let Some(annex) = opts.annex
+        && annex.first() != Some(&0x50)
+    {
+        return Err(Error::InvalidData);
+    }
+    let annex_sha = opts.annex.map(|annex| {
+        sha256_with(|s| {
+            put_varint(s, annex.len());
+            s.put(annex);
+        })
+    });
+    taproot_sighash_with_annex_hash(
+        tx,
+        mid,
+        index,
+        prevout,
+        opts.hash_type,
+        annex_sha,
+        opts.script_path,
+    )
+}
+
+/// [`taproot_sighash_of`] with the annex given by its hash (the single
+/// SHA-256 of its serialization, compact-size length prefix included), as the
+/// script interpreter keeps it.
+pub(crate) fn taproot_sighash_with_annex_hash<T: TxSource + ?Sized>(
+    tx: &T,
+    mid: &TaprootMidstate,
+    index: usize,
+    prevout: PrevOut<'_>,
+    hash_type: u8,
+    annex_sha: Option<[u8; 32]>,
+    script_path: Option<TapScriptPath>,
+) -> Result<[u8; 32], Error> {
     if !matches!(hash_type, 0x00..=0x03 | 0x81..=0x83) {
         return Err(Error::UnsupportedSighash);
     }
     let index32 = mid.check(index)?;
     let anyone_can_pay = hash_type & 0x80 != 0;
     let (none, single) = (hash_type & 3 == 2, hash_type & 3 == 3);
-    if let Some(annex) = opts.annex
-        && annex.first() != Some(&0x50)
-    {
-        return Err(Error::InvalidData);
-    }
 
     // SIGHASH_SINGLE commits to the output at the input's own index
     let mut sha_single_output = None;
@@ -647,7 +914,7 @@ pub(crate) fn taproot_sighash_of<T: TxSource + ?Sized>(
     if !none && !single {
         h.put(&mid.sha_outputs);
     }
-    let spend_type = 2 * opts.script_path.is_some() as u8 + opts.annex.is_some() as u8;
+    let spend_type = 2 * script_path.is_some() as u8 + annex_sha.is_some() as u8;
     h.put(&[spend_type]);
     if anyone_can_pay {
         let mut i = 0;
@@ -662,16 +929,13 @@ pub(crate) fn taproot_sighash_of<T: TxSource + ?Sized>(
     } else {
         h.put(&index32.to_le_bytes());
     }
-    if let Some(annex) = opts.annex {
-        h.put(&sha256_with(|s| {
-            put_varint(s, annex.len());
-            s.put(annex);
-        }));
+    if let Some(sha) = annex_sha {
+        h.put(&sha);
     }
     if let Some(sha) = sha_single_output {
         h.put(&sha);
     }
-    if let Some(leaf) = opts.script_path {
+    if let Some(leaf) = script_path {
         h.put(&leaf.leaf_hash);
         h.put(&[0x00]); // key_version
         h.put(&leaf.codesep_pos.to_le_bytes());
