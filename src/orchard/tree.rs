@@ -135,12 +135,12 @@ impl Frontier {
         }
         let position = self.size;
         let mut node = cmx;
-        for level in 0..=DEPTH {
+        for (level, ommer) in self.ommers.iter_mut().enumerate() {
             if level == DEPTH || (position >> level) & 1 == 0 {
-                self.ommers[level] = node;
+                *ommer = node;
                 break;
             }
-            node = merkle_crh(level, &self.ommers[level], &node);
+            node = merkle_crh(level, ommer, &node);
         }
         self.size += 1;
         Ok(position as u32)

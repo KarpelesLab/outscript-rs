@@ -446,9 +446,10 @@ impl<const D: usize> Frontier<D> {
                 position |= 1;
             }
         }
-        for level in 1..=parents {
+        // `parents < D` was checked above
+        for (level, ommer) in frontier.ommers[..=parents].iter_mut().enumerate().skip(1) {
             if let Some(node) = optional(&mut data)? {
-                frontier.ommers[level] = node;
+                *ommer = node;
                 position |= 1 << level;
             }
         }
