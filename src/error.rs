@@ -104,6 +104,9 @@ pub enum Error {
     WitnessScriptMismatch,
     /// No standard witness script matches the key and the scriptPubKey.
     NoMatchingWitnessScript,
+    /// A signed message cannot be verified against this address type (P2TR,
+    /// P2WSH, bare scripts): that needs BIP-322.
+    UnsupportedMessageAddress,
 
     // --- transactions ---
     /// The input index is out of range.
@@ -300,6 +303,9 @@ impl core::fmt::Display for Error {
             }
             Error::NoMatchingWitnessScript => {
                 f.write_str("no standard witness script matches the input")
+            }
+            Error::UnsupportedMessageAddress => {
+                f.write_str("signed messages for this address type need BIP-322")
             }
             Error::InputIndex => f.write_str("input index out of range"),
             Error::OutputIndex => f.write_str("output index out of range"),

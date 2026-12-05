@@ -37,8 +37,9 @@
 //! - `bitcoin`: Bitcoin and Bitcoin-like networks (Litecoin, Dogecoin,
 //!   Namecoin, Monacoin, Dash, Bitcoin Cash, Electraproto) — scripts,
 //!   addresses, `btcraw`, `psbt`, `taproot` (script trees and control
-//!   blocks), `btcguess`, `BtcAmount` and (with `alloc`) `BtcTx` and block
-//!   rewards. Implies `secp256k1`.
+//!   blocks), `btcmessage` (`signmessage`/`verifymessage` signed messages
+//!   with BIP-137 headers; not BIP-322), `btcguess`, `BtcAmount` and (with
+//!   `alloc`) `BtcTx` and block rewards. Implies `secp256k1`.
 //! - `evm`: EIP-55 addresses, `evmraw`, `evmabi` and (with `alloc`)
 //!   `EvmTx`. Implies `secp256k1`.
 //! - `solana`: addresses, program-derived addresses and (with `alloc`)
@@ -110,6 +111,8 @@
 //!   recovery), `zcashtx` (v5/v6 transaction serialization, ZIP-244 ids and
 //!   sighashes, signing), `trontx` (protobuf encoding and parsing, ids,
 //!   signing, signer recovery);
+//! - `btcmessage` signed messages: digests, signing, key recovery and
+//!   verification against P2PKH, P2WPKH and P2SH-P2WPKH addresses;
 //! - `cryptonote` (hashing to scalars and points, key derivation, key images,
 //!   signatures, varint, base58 and address framing);
 //! - `solana` keys, program-derived addresses and compact-u16; `evmabi`
@@ -146,6 +149,8 @@ pub mod bcur;
 pub mod bech32;
 #[cfg(feature = "bitcoin")]
 pub mod btcguess;
+#[cfg(feature = "bitcoin")]
+pub mod btcmessage;
 #[cfg(feature = "bitcoin")]
 pub mod btcraw;
 #[cfg(feature = "cardano")]

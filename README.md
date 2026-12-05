@@ -230,6 +230,24 @@ psbt.set_tap_merkle_root(0, &root, &mut out)?;
 psbt.add_tap_leaf_script(0, &control_block[..n], &leaf_b, &mut out)?;
 ```
 
+### Signed messages
+
+`btcmessage` implements Bitcoin's `signmessage` / `verifymessage`: the
+message digest (with the Bitcoin magic or another network's, such as
+Litecoin's or Dogecoin's), 65-byte compact signatures with BIP-137 headers,
+key recovery, and verification against P2PKH, P2WPKH and P2SH-P2WPKH
+addresses. Electrum-style signatures (a plain compressed header on a segwit
+address) verify too. It allocates nothing; P2TR, P2WSH and multisig addresses
+need BIP-322, which is not supported.
+
+```rust
+use outscript::btcmessage::{KeyKind, sign_message, verify_message};
+
+let sig = sign_message(&key, b"Trust no one", KeyKind::P2wpkh);
+let text = sig.to_base64(); // or to_base64_slice without alloc
+assert!(verify_message("bc1q...", &text, b"Trust no one")?);
+```
+
 ### EVM transactions
 
 ```rust
@@ -532,7 +550,7 @@ from `purecrypto`. All chains are enabled by default.
 
 | Feature | Enables | Curve |
 |---------|---------|-------|
-| `bitcoin` | Bitcoin-family scripts and addresses, `btcraw`, `BtcTx`, PSBT, script guessing, `BtcAmount`, block rewards | `secp256k1` |
+| `bitcoin` | Bitcoin-family scripts and addresses, `btcraw`, `BtcTx`, PSBT, signed messages (`btcmessage`), script guessing, `BtcAmount`, block rewards | `secp256k1` |
 | `evm` | EIP-55 addresses, `evmraw`, `EvmTx`, ABI helpers | `secp256k1` |
 | `solana` | addresses, program-derived addresses, `SolanaTx` | `ed25519` |
 | `cardano` | Shelley addresses, BIP32-Ed25519 derivation, `CardanoTx` | `ed25519` |
@@ -620,6 +638,8 @@ Without `alloc` you still get:
   and sighashes, signing), `trontx::TronTx` (protobuf encoding and parsing,
   ids, signing, signer recovery) and `evmraw::RawEvmTx`
   (legacy/EIP-2930/EIP-1559 signing, encoding, hash, sender recovery).
+- **Signed messages** — `btcmessage`: digests, signing, key recovery and
+  verification of Bitcoin-family signed messages (BIP-137 headers).
 - **Utilities** — Solana keys/PDAs/compact-u16, EVM ABI selectors and ERC-20
   calldata, `BtcAmount` parsing/formatting, script guessing, and base58,
   bech32/CashAddr, EIP-55, pushdata and varint codecs.
