@@ -535,6 +535,29 @@ Both decoders bound what untrusted parts can make them allocate
 [BBQr]: https://github.com/coinkite/BBQr/blob/master/BBQr.md
 [compcol]: https://crates.io/crates/compcol
 
+### BIP-39 mnemonics
+
+`bip39` turns 16 to 32 bytes of entropy into 12 to 24 English words and
+back, checks their checksum, and stretches them into the 64-byte seed that
+BIP-32 derives keys from. None of it needs a heap.
+
+```rust
+use outscript::bip39::{self, Language};
+
+let mut buf = [0u8; bip39::MAX_MNEMONIC_LEN];
+let words = bip39::entropy_to_mnemonic_to_slice(Language::English, &entropy, &mut buf)?;
+
+bip39::validate(Language::English, words)?; // word count, words, checksum
+let entropy = bip39::mnemonic_to_entropy(Language::English, words)?; // wiped on drop
+let seed = bip39::mnemonic_to_seed(words, "passphrase"); // Zeroizing<[u8; 64]>
+```
+
+Errors tell an unknown word (and where it is) from a wrong word count and a
+bad checksum. `Language::word_index_by_prefix` finds a word by its first four
+letters. Only the English list is included: the others need Unicode NFKD
+normalization, and so does a non-ASCII passphrase, which callers must
+normalize themselves.
+
 ### Block rewards
 
 ```rust
@@ -573,6 +596,12 @@ default:
 | `bcur` | Uniform Resources: bytewords, `ur:` strings, fountain encoder and decoder | |
 | `bbqr` | BBQr: parts, splitting and joining, compression | `compcol` |
 
+So are the wallet standards:
+
+| Feature | Enables | Dependency |
+|---------|---------|------------|
+| `bip39` | BIP-39 mnemonics: English word list, entropy to words and back, checksum, seed | |
+
 The `secp256k1` and `ed25519` features can also be enabled on their own for
 the raw `crypto` helpers and the matching `PubKey` variant. Formats and
 networks of chains that are not enabled are simply unknown to
@@ -600,8 +629,9 @@ let sig = key.sign_der(&digest);
 key.zeroize();                                // or just let it drop
 ```
 
-Seeds passed by reference (Solana and Cardano `sign(&[seed])`) stay yours to
-wipe. Wiping is hygiene: it cannot reach copies the compiler left in registers
+The BIP-39 `Entropy` wipes itself, and seeds and `String` mnemonics come
+back as `Zeroizing` buffers. Seeds passed by reference (Solana and Cardano
+`sign(&[seed])`) stay yours to wipe. Wiping is hygiene: it cannot reach copies the compiler left in registers
 or on the stack.
 
 ## `no_std` and no-alloc
@@ -647,6 +677,8 @@ Without `alloc` you still get:
   single-part URs; `bbqr` headers, `encode_part_to_slice` /
   `decode_part_to_slice`, and `deflate_to_slice` / `inflate_to_slice`. The
   fountain code and the splitting and joining of whole files need `alloc`.
+- **BIP-39** — mnemonics written into a caller buffer, read back into a
+  fixed-size `Entropy`, validated, and stretched into the seed.
 
 Results come back in caller buffers or small inline values:
 

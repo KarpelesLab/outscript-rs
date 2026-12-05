@@ -6,7 +6,7 @@
 /// addresses, transactions, PSBTs), so `?` composes across them without
 /// wrapping. The self-contained codecs keep their own small error types
 /// ([`base58`](crate::base58), [`base64`](crate::base64),
-/// [`bech32`](crate::bech32), `bcur`, `bbqr`, `cbor`, `rlp`,
+/// [`bech32`](crate::bech32), `bcur`, `bbqr`, `bip39`, `cbor`, `rlp`,
 /// `crypto::secp256k1`, `cryptonote` and Solana's compact-u16), which convert
 /// into this one, as do the `monero`, `zano`, `sapling` and `orchard` modules.
 ///
@@ -218,6 +218,9 @@ pub enum Error {
     /// A BBQr error.
     #[cfg(feature = "bbqr")]
     Bbqr(crate::bbqr::Error),
+    /// A BIP-39 mnemonic error.
+    #[cfg(feature = "bip39")]
+    Bip39(crate::bip39::Error),
     /// A secp256k1 error.
     #[cfg(feature = "secp256k1")]
     Secp256k1(crate::crypto::secp256k1::Error),
@@ -360,6 +363,8 @@ impl core::fmt::Display for Error {
             Error::Bcur(e) => e.fmt(f),
             #[cfg(feature = "bbqr")]
             Error::Bbqr(e) => e.fmt(f),
+            #[cfg(feature = "bip39")]
+            Error::Bip39(e) => e.fmt(f),
             #[cfg(feature = "secp256k1")]
             Error::Secp256k1(e) => e.fmt(f),
             #[cfg(feature = "solana")]
@@ -427,6 +432,17 @@ impl From<crate::bbqr::Error> for Error {
         match e {
             crate::bbqr::Error::BufferTooSmall => Error::BufferTooSmall,
             e => Error::Bbqr(e),
+        }
+    }
+}
+
+#[cfg(feature = "bip39")]
+impl From<crate::bip39::Error> for Error {
+    fn from(e: crate::bip39::Error) -> Self {
+        match e {
+            crate::bip39::Error::BufferTooSmall => Error::BufferTooSmall,
+            crate::bip39::Error::BadChecksum => Error::BadChecksum,
+            e => Error::Bip39(e),
         }
     }
 }

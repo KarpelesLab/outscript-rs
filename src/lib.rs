@@ -14,8 +14,8 @@
 //! Everything in the crate reports failures as [`Error`], which each module
 //! re-exports (`psbt::Error`, `btctx::Error` and `outscript::Error` are the
 //! same type), so `?` composes across modules. The self-contained codecs
-//! ([`base58`], [`base64`], [`bech32`], `bcur`, `bbqr`, `cbor`, `rlp`,
-//! `crypto::secp256k1`, `cryptonote` and Solana's compact-u16) keep their own
+//! ([`base58`], [`base64`], [`bech32`], `bcur`, `bbqr`, `bip39`, `cbor`,
+//! `rlp`, `crypto::secp256k1`, `cryptonote` and Solana's compact-u16) keep their own
 //! small error types, which convert into [`Error`]; so do the `monero` and
 //! `zano` modules.
 //!
@@ -26,7 +26,9 @@
 //! earlier. Signing and derivation wipe the secret-derived buffers they create
 //! (nonces, HMAC state, PBKDF2 output), and `CardanoExtendedKey::bytes` returns
 //! a [`crypto::Zeroizing`] buffer. Seeds and key bytes you pass in by reference
-//! remain yours to wipe: wrap them in [`crypto::Zeroizing`].
+//! remain yours to wipe: wrap them in [`crypto::Zeroizing`]. The `bip39`
+//! entropy wipes itself, and its seed and `String` mnemonics come in a
+//! [`crypto::Zeroizing`] buffer.
 //!
 //! # Features
 //!
@@ -86,6 +88,12 @@
 //! - `bbqr`: BBQr (`B$ZP0500...`) — headers, hex/base32 parts and compression,
 //!   and (with `alloc`) splitting and joining.
 //!
+//! The wallet standards need no chain either, and are on by default:
+//!
+//! - `bip39`: BIP-39 mnemonics — the English word list, entropy to words and
+//!   back with their checksum, and the 64-byte seed (PBKDF2-HMAC-SHA512),
+//!   without a heap; with `alloc`, mnemonics as `String`s too.
+//!
 //! The runtime environment is selected separately:
 //!
 //! - `std` (default): implies `alloc`, and adds `std::io` adapters
@@ -122,7 +130,8 @@
 //!   bech32), `eip55_to_slice`, [`encode_base58_addr_to_slice`],
 //!   [`pushbytes`] and [`BtcVarInt`];
 //! - transports, a part at a time: `bcur` bytewords, UR parsing and
-//!   single-part URs; `bbqr` headers, parts and compression.
+//!   single-part URs; `bbqr` headers, parts and compression;
+//! - `bip39` mnemonics: entropy to words and back, validation and the seed.
 
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 
@@ -147,6 +156,8 @@ pub mod bbqr;
 #[cfg(feature = "bcur")]
 pub mod bcur;
 pub mod bech32;
+#[cfg(feature = "bip39")]
+pub mod bip39;
 #[cfg(feature = "bitcoin")]
 pub mod btcguess;
 #[cfg(feature = "bitcoin")]

@@ -55,8 +55,8 @@ jobs:
       fail-fast: false
       matrix:
         features:
-          - { name: no-alloc, flags: "--no-default-features --features bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr" }
-          - { name: alloc, flags: "--no-default-features --features alloc,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr" }
+          - { name: no-alloc, flags: "--no-default-features --features bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr,bip39" }
+          - { name: alloc, flags: "--no-default-features --features alloc,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr,bip39" }
           # each chain on its own, so none of them leans on another's gates
           - { name: bitcoin, flags: --no-default-features --features alloc,bitcoin }
           - { name: evm, flags: --no-default-features --features alloc,evm }
@@ -79,6 +79,9 @@ jobs:
           - { name: transports, flags: "--no-default-features --features alloc,bcur,bbqr" }
           - { name: bcur, flags: "--no-default-features --features alloc,bcur" }
           - { name: bbqr, flags: "--no-default-features --features alloc,bbqr" }
+          # the wallet standards on their own, with and without a heap
+          - { name: bip39, flags: "--no-default-features --features alloc,bip39" }
+          - { name: bip39-no-alloc, flags: "--no-default-features --features bip39" }
     steps:
       - uses: actions/checkout@v6
 
@@ -161,7 +164,7 @@ jobs:
         run: cargo build --all-targets
 
       - name: Build (no_std, no alloc)
-        run: cargo build --no-default-features --features bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr
+        run: cargo build --no-default-features --features bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,monero,zano,bcur,bbqr,bip39
 
   docs:
     name: Docs build (warnings denied)

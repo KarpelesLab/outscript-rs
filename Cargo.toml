@@ -20,7 +20,7 @@ name = "outscript"
 # Chains are opt-in: each chain feature enables its modules, formats and
 # address codecs, and pulls in only the curve arithmetic it needs. The default
 # enables every chain.
-default = ["std", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "monero", "zano", "bcur", "bbqr"]
+default = ["std", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "monero", "zano", "bcur", "bbqr", "bip39"]
 std = [
     "alloc",
     "purecrypto/std",
@@ -93,6 +93,13 @@ bcur = []
 # Coinkite BBQr: headers, hex/base32 parts, zlib (raw deflate) payloads and
 # (with `alloc`) splitting and joining.
 bbqr = ["dep:compcol"]
+
+# --- wallet standards (chain-independent) ---
+# BIP-39 mnemonics: the English word list, entropy to words and back with
+# the checksum, and the PBKDF2-HMAC-SHA512 seed, all without a heap (with
+# `alloc`, mnemonics as `String`s too). Needs no curve: the seed's PBKDF2 is
+# run on purecrypto's HMAC, so the salt streams in without a buffer.
+bip39 = []
 
 # --- curves (enabled by the chains above; usable on their own for the raw
 # `crypto` helpers) ---
