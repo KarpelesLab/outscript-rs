@@ -1928,3 +1928,94 @@ fn parse_accepts_consensus_sized_transactions() {
         Err(Error::TooLarge)
     );
 }
+
+/// `with_raw` carries the scriptSig and witness of every input, so a signed
+/// `BtcTx` verifies against the outputs it spends through `btcscript`, and
+/// stops verifying once anything it signed changes.
+#[test]
+fn with_raw_verifies_signed_inputs() {
+    use crate::btcraw::PrevOut;
+    use crate::btcscript::{STANDARD_SCRIPT_VERIFY_FLAGS, verify_input, verify_tx};
+
+    let k = key("619c335025c7f4012e556c2a58b2506e30b8511b53ade95ea316fd8c3286feb9");
+    let s = Script::new(k.public_key());
+    let schemes = [
+        "p2pk",
+        "p2pkh",
+        "p2wpkh",
+        "p2sh:p2wpkh",
+        "p2wsh:p2pkh",
+        "p2tr",
+    ];
+    let amounts: Vec<u64> = (0..schemes.len() as u64).map(|i| 100_000 + i).collect();
+    let prev_scripts: Vec<Vec<u8>> = schemes
+        .iter()
+        .map(|scheme| s.generate(scheme).unwrap())
+        .collect();
+
+    let mut tx = BtcTx {
+        version: 2,
+        inputs: (0..schemes.len() as u32)
+            .map(|i| {
+                let mut txid = [0x11; 32];
+                txid[0] = i as u8;
+                BtcTxInput {
+                    txid,
+                    vout: i,
+                    sequence: 0xffff_fffd,
+                    ..Default::default()
+                }
+            })
+            .collect(),
+        outputs: vec![BtcTxOutput {
+            amount: crate::BtcAmount(500_000),
+            n: 0,
+            script: s.generate("p2wpkh").unwrap(),
+        }],
+        locktime: 0,
+    };
+    let keys: Vec<BtcTxSign> = schemes
+        .iter()
+        .zip(&amounts)
+        .zip(&prev_scripts)
+        .map(|((scheme, &amount), prev)| {
+            BtcTxSign::new(&k, scheme)
+                .amount(amount)
+                .prev_script(prev.clone())
+        })
+        .collect();
+    tx.sign(&keys).unwrap();
+
+    let prevouts: Vec<PrevOut<'_>> = amounts
+        .iter()
+        .zip(&prev_scripts)
+        .map(|(&amount, script)| PrevOut { amount, script })
+        .collect();
+    tx.with_raw(|raw| {
+        for (i, scheme) in schemes.iter().enumerate() {
+            let sig_len = raw.inputs[i].script_sig.len() + raw.inputs[i].witness.len();
+            assert!(sig_len > 0, "{scheme}: the view lost the input's signature");
+            verify_input(raw, i, &prevouts, STANDARD_SCRIPT_VERIFY_FLAGS)
+                .unwrap_or_else(|e| panic!("{scheme}: {e}"));
+        }
+        verify_tx(raw, &prevouts, STANDARD_SCRIPT_VERIFY_FLAGS).unwrap();
+    });
+
+    // through the wire form too, as a caller holding a parsed tx would
+    let reparsed = BtcTx::from_bytes(&tx.bytes()).unwrap();
+    reparsed
+        .with_raw(|raw| verify_tx(raw, &prevouts, STANDARD_SCRIPT_VERIFY_FLAGS))
+        .unwrap();
+
+    // every input signs the outputs (SIGHASH_ALL / DEFAULT), so none survives
+    // a change to them
+    tx.outputs[0].amount = crate::BtcAmount(500_001);
+    tx.with_raw(|raw| {
+        for (i, scheme) in schemes.iter().enumerate() {
+            assert!(
+                verify_input(raw, i, &prevouts, STANDARD_SCRIPT_VERIFY_FLAGS).is_err(),
+                "{scheme}: verified after the output changed"
+            );
+        }
+    });
+}

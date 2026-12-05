@@ -477,10 +477,39 @@ impl BtcTx {
         Err(Error::NoMatchingWitnessScript)
     }
 
-    /// Runs `f` on a borrowed [`RawTx`] view of this transaction. Scripts and
-    /// witnesses are left empty: the view only serves sighash computation.
-    pub(crate) fn with_raw<R>(&self, f: impl FnOnce(&RawTx<'_>) -> R) -> R {
-        let inputs: Vec<RawTxIn<'_>> = self.inputs.iter().map(BtcTxInput::raw).collect();
+    /// Runs `f` on a borrowed [`RawTx`] view of this transaction, with every
+    /// input's scriptSig and witness. That is the form the [`btcraw`] sighash
+    /// functions and [`btcscript`] verification take, so this is how to verify
+    /// the inputs of a parsed or signed `BtcTx`:
+    ///
+    /// ```
+    /// # use outscript::{BtcTx, btcraw::PrevOut, btcscript};
+    /// # fn check(tx: &BtcTx, prevouts: &[PrevOut<'_>]) -> outscript::Result<()> {
+    /// tx.with_raw(|raw| btcscript::verify_tx(raw, prevouts, btcscript::STANDARD_SCRIPT_VERIFY_FLAGS))
+    /// # }
+    /// ```
+    ///
+    /// The view borrows the transaction, so it lives only for the call;
+    /// building it allocates two small vectors of references.
+    ///
+    /// [`btcraw`]: crate::btcraw
+    /// [`btcscript`]: crate::btcscript
+    pub fn with_raw<R>(&self, f: impl FnOnce(&RawTx<'_>) -> R) -> R {
+        let witnesses: Vec<Vec<&[u8]>> = self
+            .inputs
+            .iter()
+            .map(|i| i.witnesses.iter().map(Vec::as_slice).collect())
+            .collect();
+        let inputs: Vec<RawTxIn<'_>> = self
+            .inputs
+            .iter()
+            .zip(&witnesses)
+            .map(|(i, w)| RawTxIn {
+                script_sig: &i.script,
+                witness: w,
+                ..i.raw()
+            })
+            .collect();
         let outputs: Vec<RawTxOut<'_>> = self
             .outputs
             .iter()
