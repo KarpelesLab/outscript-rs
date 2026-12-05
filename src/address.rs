@@ -71,6 +71,24 @@ fn segwit_hrp(network: &str) -> Option<&'static str> {
     })
 }
 
+/// The witness version and program of a native segwit output script
+/// (BIP-141): a version opcode (`OP_0`, or `OP_1` to `OP_16`) followed by a
+/// single direct push of 2 to 40 bytes that ends the script.
+///
+/// Version 0 programs other than 20 or 32 bytes are returned too: they are
+/// witness programs that no address can carry.
+#[cfg(feature = "bitcoin")]
+pub(crate) fn witness_program(script: &[u8]) -> Option<(u8, &[u8])> {
+    match script {
+        [op @ (0x00 | 0x51..=0x60), len @ 2..=40, program @ ..]
+            if program.len() == *len as usize =>
+        {
+            Some((op.saturating_sub(0x50), program))
+        }
+        _ => None,
+    }
+}
+
 /// Writes `prefix` followed by the base58 of `data || dsha256(data)[..4]`.
 #[cfg(feature = "massa")]
 fn prefixed_base58check(prefix: &[u8], data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
@@ -92,6 +110,15 @@ fn prefixed_base58check(prefix: &[u8], data: &[u8], out: &mut [u8]) -> Result<us
 /// (e.g. `bitcoin`, `litecoin`, `bitcoin-cash`, `cardano-testnet`).
 /// [`MAX_ADDRESS_LEN`] bytes always suffice for built-in formats. Formats of
 /// chains that are not enabled fail with [`Error::UnsupportedFormat`].
+///
+/// `witness_unknown` is a native segwit output of a version and length with
+/// no named format (witness version 1 with a program other than 32 bytes,
+/// or versions 2 to 16, programs of 2 to 40 bytes): it renders as the
+/// BIP-350 bech32m address of its network, as `guess_out` and the address
+/// decoder name it. No version beyond 1 is defined on any network, so
+/// funds sent to such an address can be taken by anyone until a soft fork
+/// gives it a meaning; BIP-350 still asks wallets to accept them as
+/// recipients, for forward compatibility.
 #[cfg_attr(
     not(any(feature = "bitcoin", feature = "cardano", feature = "zcash")),
     allow(unused_variables)
@@ -180,6 +207,18 @@ pub fn encode_address_to_slice(
                 hrp, version, hash, out,
             )?)
         }
+        #[cfg(feature = "bitcoin")]
+        "witness_unknown" => match witness_program(script) {
+            // v0 has its own formats (and no other lengths), v1 with 32
+            // bytes is p2tr: the formats do not overlap
+            Some((version, program)) if version >= 1 && !(version == 1 && program.len() == 32) => {
+                let hrp = segwit_hrp(network).ok_or(Error::UnsupportedNetwork)?;
+                Ok(bech32::segwit_addr_encode_to_slice(
+                    hrp, version, program, out,
+                )?)
+            }
+            _ => Err(Error::InvalidScript),
+        },
         _ => Err(Error::UnsupportedFormat),
     }
 }
@@ -471,7 +510,13 @@ pub fn decode_bitcoin_based_address(network: &str, address: &str) -> Result<Deco
                     flags,
                 )),
                 (0, _) => Err(Error::InvalidLength),
-                (v, _) => Err(Error::UnsupportedAddressVersion(v)),
+                // BIP-350: every other version (1 to 16) and length (2 to
+                // 40, checked by the decoder) is a valid recipient
+                (v, len) => Ok(DecodedAddress::new(
+                    "witness_unknown",
+                    &[&[0x50 + v, len as u8], program],
+                    flags,
+                )),
             };
         }
     }
@@ -609,7 +654,7 @@ impl Out {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[cfg(feature = "evm")]
@@ -970,5 +1015,214 @@ mod tests {
                 "{net}"
             );
         }
+    }
+
+    /// BIP-350's valid segwit addresses: (address, scriptPubKey, network,
+    /// format this crate names it).
+    #[cfg(feature = "bitcoin")]
+    pub(crate) const BIP350_VALID: [(&str, &str, &str, &str); 8] = [
+        (
+            "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4",
+            "0014751e76e8199196d454941c45d1b3a323f1433bd6",
+            "bitcoin",
+            "p2wpkh",
+        ),
+        (
+            "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7",
+            "00201863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262",
+            "bitcoin-testnet",
+            "p2wsh",
+        ),
+        (
+            "bc1pw508d6qejxtdg4y5r3zarvary0c5xw7kw508d6qejxtdg4y5r3zarvary0c5xw7kt5nd6y",
+            "5128751e76e8199196d454941c45d1b3a323f1433bd6751e76e8199196d454941c45d1b3a323f1433bd6",
+            "bitcoin",
+            "witness_unknown",
+        ),
+        ("BC1SW50QGDZ25J", "6002751e", "bitcoin", "witness_unknown"),
+        (
+            "bc1zw508d6qejxtdg4y5r3zarvaryvaxxpcs",
+            "5210751e76e8199196d454941c45d1b3a323",
+            "bitcoin",
+            "witness_unknown",
+        ),
+        (
+            "tb1qqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesrxh6hy",
+            "0020000000c4a5cad46221b2a187905e5266362b99d5e91c6ce24d165dab93e86433",
+            "bitcoin-testnet",
+            "p2wsh",
+        ),
+        (
+            "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c",
+            "5120000000c4a5cad46221b2a187905e5266362b99d5e91c6ce24d165dab93e86433",
+            "bitcoin-testnet",
+            "p2tr",
+        ),
+        (
+            "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0",
+            "512079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "bitcoin",
+            "p2tr",
+        ),
+    ];
+
+    /// BIP-350's invalid segwit addresses, with the reason it gives.
+    #[cfg(feature = "bitcoin")]
+    const BIP350_INVALID: [(&str, &str); 15] = [
+        (
+            "tc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vq5zuyut",
+            "invalid human-readable part",
+        ),
+        (
+            "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqh2y7hd",
+            "bech32 instead of bech32m",
+        ),
+        (
+            "tb1z0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqglt7rf",
+            "bech32 instead of bech32m",
+        ),
+        (
+            "BC1S0XLXVLHEMJA6C4DQV22UAPCTQUPFHLXM9H8Z3K2E72Q4K9HCZ7VQ54WELL",
+            "bech32 instead of bech32m",
+        ),
+        (
+            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kemeawh",
+            "bech32m instead of bech32",
+        ),
+        (
+            "tb1q0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vq24jc47",
+            "bech32m instead of bech32",
+        ),
+        (
+            "bc1p38j9r5y49hruaue7wxjce0updqjuyyx0kh56v8s25huc6995vvpql3jow4",
+            "invalid character in checksum",
+        ),
+        (
+            "BC130XLXVLHEMJA6C4DQV22UAPCTQUPFHLXM9H8Z3K2E72Q4K9HCZ7VQ7ZWS8R",
+            "invalid witness version",
+        ),
+        ("bc1pw5dgrnzv", "invalid program length (1 byte)"),
+        (
+            "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7v8n0nx0muaewav253zgeav",
+            "invalid program length (41 bytes)",
+        ),
+        (
+            "BC1QR508D6QEJXTDG4Y5R3ZARVARYV98GJ9P",
+            "invalid program length for witness version 0",
+        ),
+        (
+            "tb1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vq47Zagq",
+            "mixed case",
+        ),
+        (
+            "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7v07qwwzcrf",
+            "zero padding of more than 4 bits",
+        ),
+        (
+            "tb1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vpggkg4j",
+            "non-zero padding in 8-to-5 conversion",
+        ),
+        ("bc1gmk9yu", "empty data section"),
+    ];
+
+    /// BIP-350's valid addresses decode to their scriptPubKey and render
+    /// back (lower-cased), heap-free; its invalid ones are rejected.
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn bip350_vectors() {
+        for (addr, spk, net, fmt) in BIP350_VALID {
+            let mut script = [0u8; 42];
+            let script = &mut script[..spk.len() / 2];
+            hex::decode_to_slice(spk, script).unwrap();
+            for mode in [net, "auto"] {
+                let d = decode_bitcoin_based_address(mode, addr)
+                    .unwrap_or_else(|e| panic!("{addr} as {mode}: {e}"));
+                assert_eq!(d.format, fmt, "{addr}");
+                assert_eq!(&*d.script, &*script, "{addr}");
+                assert_eq!(d.networks, &[net][..], "{addr}");
+            }
+            let mut out = [0u8; MAX_ADDRESS_LEN];
+            let n = encode_address_to_slice(fmt, script, net, &mut out)
+                .unwrap_or_else(|e| panic!("{addr}: {e}"));
+            let mut lower = [0u8; MAX_ADDRESS_LEN];
+            lower[..addr.len()].copy_from_slice(addr.as_bytes());
+            lower[..addr.len()].make_ascii_lowercase();
+            assert_eq!(&out[..n], &lower[..addr.len()], "{addr}");
+        }
+        for (addr, why) in BIP350_INVALID {
+            for net in ["auto", "bitcoin", "bitcoin-testnet"] {
+                assert!(
+                    decode_bitcoin_based_address(net, addr).is_err(),
+                    "{addr} ({why}) as {net}"
+                );
+            }
+        }
+    }
+
+    /// Every witness version 1 to 16 and program length 2 to 40 round-trips
+    /// through its bech32m address; outside those bounds, or with the wrong
+    /// shape, there is no address.
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn witness_unknown_round_trips() {
+        let mut out = [0u8; MAX_ADDRESS_LEN];
+        for version in 1u8..=16 {
+            for len in 2u8..=40 {
+                let mut script = [0x5au8; 42];
+                script[0] = 0x50 + version;
+                script[1] = len;
+                let script = &script[..2 + len as usize];
+                let fmt = if version == 1 && len == 32 {
+                    "p2tr"
+                } else {
+                    "witness_unknown"
+                };
+                for net in ["bitcoin-regtest", "litecoin"] {
+                    let n = encode_address_to_slice(fmt, script, net, &mut out)
+                        .unwrap_or_else(|e| panic!("v{version}/{len}: {e}"));
+                    let addr = core::str::from_utf8(&out[..n]).unwrap();
+                    let d = decode_bitcoin_based_address("auto", addr).unwrap();
+                    assert_eq!((d.format, d.networks), (fmt, &[net][..]), "{addr}");
+                    assert_eq!(&*d.script, script, "{addr}");
+                }
+                // the formats do not overlap
+                let other = if fmt == "p2tr" {
+                    "witness_unknown"
+                } else {
+                    "p2tr"
+                };
+                assert_eq!(
+                    encode_address_to_slice(other, script, "bitcoin", &mut out),
+                    Err(Error::InvalidScript),
+                    "{other} v{version}/{len}"
+                );
+            }
+        }
+        let bad: [&[u8]; 8] = [
+            &[0x52, 0x01, 0x00],             // 1-byte program
+            &[0x52, 0x29, 0x00],             // claims 41 bytes
+            &[0x52, 0x02, 0x00],             // short push
+            &[0x52, 0x02, 0x00, 0x00, 0x00], // trailing byte
+            &[0x50, 0x02, 0x00, 0x00],       // OP_RESERVED is no version
+            &[0x61, 0x02, 0x00, 0x00],       // OP_NOP
+            &[0x00, 0x14, 0x00, 0x00],       // v0 has its own formats
+            &[0x52, 0x4c, 0x02, 0x00, 0x00], // OP_PUSHDATA1 is not direct
+        ];
+        for s in bad {
+            assert!(
+                encode_address_to_slice("witness_unknown", s, "bitcoin", &mut out).is_err(),
+                "{s:02x?}"
+            );
+        }
+        let mut wpkh = [0u8; 22];
+        wpkh[1] = 0x14;
+        assert_eq!(
+            encode_address_to_slice("witness_unknown", &wpkh, "bitcoin", &mut out),
+            Err(Error::InvalidScript)
+        );
+        assert_eq!(
+            encode_address_to_slice("witness_unknown", &[0x52, 0x02, 0, 0], "dogecoin", &mut out),
+            Err(Error::UnsupportedNetwork)
+        );
     }
 }

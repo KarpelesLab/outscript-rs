@@ -50,7 +50,11 @@ Segwit addresses use the prefix (human-readable part) of their network:
 
 Every segwit network encodes and decodes p2wpkh, p2wsh and p2tr addresses
 (BIP-350 bech32m applies to any prefix). `formats_per_network` lists p2tr only
-where taproot is active: Bitcoin and its test networks, and Litecoin.
+where taproot is active: Bitcoin and its test networks, and Litecoin. Other
+witness programs (versions 1 to 16, 2 to 40 bytes, as BIP-350 allows) are the
+`witness_unknown` format: `guess_out` names them, and they render to and parse
+from bech32m addresses. No network defines those versions yet, so anyone can
+spend what is sent to them.
 
 ## Usage
 

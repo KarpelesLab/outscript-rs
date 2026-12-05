@@ -6,6 +6,8 @@ use crate::prelude::*;
 use serde::Serialize;
 
 #[cfg(feature = "bitcoin")]
+use crate::address::witness_program;
+#[cfg(feature = "bitcoin")]
 use crate::hash::hash160;
 use crate::pubkey::PubKey;
 #[cfg(feature = "bitcoin")]
@@ -101,25 +103,30 @@ impl core::fmt::Display for Out {
 
 /// Attempts to identify the output-script type of `script`, optionally using a
 /// public-key hint to distinguish compressed/uncompressed variants.
+///
+/// Native segwit outputs are `p2wpkh`, `p2wsh` and `p2tr`; any other
+/// witness program of version 1 to 16 and 2 to 40 bytes is
+/// `witness_unknown`, whose [`Out::address`] is its BIP-350 bech32m address.
 #[cfg(feature = "bitcoin")]
 pub fn guess_out(script: &[u8], pubkey_hint: Option<&PubKey>) -> Out {
     if script.is_empty() {
         return Out::make("empty", script.to_vec(), &["invalid"]);
     }
 
-    if script[0] == 0 {
-        // segwit v0: OP_0 followed by a single 20- or 32-byte push
-        return match (script.len(), script.get(1)) {
-            (22, Some(0x14)) => Out::make("p2wpkh", script.to_vec(), &[]),
-            (34, Some(0x20)) => Out::make("p2wsh", script.to_vec(), &[]),
-            _ => Out::make("invalid", script.to_vec(), &[]),
+    // native segwit: a version opcode and a single push of 2 to 40 bytes.
+    // Versions 1 to 16 other than p2tr have a BIP-350 address too.
+    if let Some((version, program)) = witness_program(script) {
+        let name = match (version, program.len()) {
+            (0, 20) => "p2wpkh",
+            (0, 32) => "p2wsh",
+            (0, _) => "invalid",
+            (1, 32) => "p2tr",
+            _ => "witness_unknown",
         };
+        return Out::make(name, script.to_vec(), &[]);
     }
-    if script[0] == 0x51 {
-        // OP_1 followed by a single 32-byte push (p2tr)
-        if script.len() == 34 && script[1] == 0x20 {
-            return Out::make("p2tr", script.to_vec(), &[]);
-        }
+    if script[0] == 0 || script[0] == 0x51 {
+        // OP_0 / OP_1 without a well-formed witness program
         return Out::make("invalid", script.to_vec(), &[]);
     }
     if script[0] == 0x6a {
@@ -248,5 +255,49 @@ mod tests {
         }
         assert_eq!(guess_out(&[0x00], None).name, "invalid");
         assert_eq!(guess_out(&[0x51], None).name, "invalid");
+    }
+
+    /// BIP-350's valid scriptPubKeys, v1 and v16 programs of unusual
+    /// lengths included, are classified and render as its addresses.
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn guess_out_bip350_vectors() {
+        use crate::address::tests::BIP350_VALID;
+        for (addr, spk, net, fmt) in BIP350_VALID {
+            let out = guess_out(&hex::decode(spk).unwrap(), None);
+            assert_eq!(out.name, fmt, "{addr}");
+            assert_eq!(out.address(&[net]).unwrap(), addr.to_ascii_lowercase());
+        }
+    }
+
+    /// Witness versions 2 to 16 (and v1 other than 32 bytes) with programs
+    /// of 2 to 40 bytes have an address that parses back to the script.
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn guess_out_witness_v1_to_v16() {
+        for version in 1u8..=16 {
+            for len in 0u8..=42 {
+                let mut s = vec![0x50 + version, len];
+                s.resize(2 + len as usize, 0xa5);
+                let out = guess_out(&s, None);
+                let want = match (version, len) {
+                    (_, 0..=1 | 41..) => "invalid",
+                    (1, 32) => "p2tr",
+                    _ => "witness_unknown",
+                };
+                assert_eq!(out.name, want, "{}", hex::encode(&s));
+                if want == "invalid" {
+                    continue;
+                }
+                for net in ["bitcoin", "bitcoin-testnet", "bitcoin-regtest"] {
+                    let addr = out.address(&[net]).unwrap();
+                    let back = crate::parse_bitcoin_based_address(net, &addr).unwrap();
+                    assert_eq!((back.name.as_str(), back.bytes()), (want, &s[..]), "{addr}");
+                }
+            }
+        }
+        // a push that does not end the script is no witness program
+        assert_eq!(guess_out(&[0x52, 0x02, 0, 0, 0], None).name, "invalid");
+        assert_eq!(guess_out(&[0x52, 0x02, 0], None).name, "invalid");
     }
 }
