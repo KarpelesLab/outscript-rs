@@ -248,6 +248,32 @@ let text = sig.to_base64(); // or to_base64_slice without alloc
 assert!(verify_message("bc1q...", &text, b"Trust no one")?);
 ```
 
+### BIP-32 HD keys
+
+The `bip32` module derives secp256k1 keys from a seed (usually a BIP-39 seed)
+along paths such as `m/84'/0'/0'/0/5`, and reads and writes xprv/xpub strings
+with any version bytes (BIP-32's `xpub`/`tpub`, SLIP-132's `ypub`/`zpub`/...).
+None of it needs a heap:
+
+```rust
+use outscript::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey, MAX_ENCODED_LEN, ZPUB};
+
+let master = ExtendedPrivKey::from_seed(&seed).unwrap();
+let account = master.derive_path(DerivationPath::parse("m/84h/0h/0h").unwrap()).unwrap();
+let key = account.derive_path([0, 5]).unwrap();
+let sig = key.private_key().sign_der(&digest); // a plain SecpPrivateKey
+
+// watch-only: the account zpub derives the same public keys
+let mut buf = [0u8; MAX_ENCODED_LEN];
+let n = account.neuter().encode_to_slice(ZPUB, &mut buf).unwrap(); // zpub6...
+let zpub = ExtendedPubKey::decode(core::str::from_utf8(&buf[..n]).unwrap(), ZPUB).unwrap();
+let same = zpub.derive_path([0, 5]).unwrap();
+assert_eq!(same.fingerprint(), key.fingerprint());
+```
+
+Decoding enforces BIP-32's validity rules (all of its test vector 5), and
+`ExtendedKey::decode` accepts any known version and tells which kind it found.
+
 ### EVM transactions
 
 ```rust
@@ -601,6 +627,7 @@ So are the wallet standards:
 | Feature | Enables | Dependency |
 |---------|---------|------------|
 | `bip39` | BIP-39 mnemonics: English word list, entropy to words and back, checksum, seed | |
+| `bip32` | BIP-32 extended keys (xprv/xpub and SLIP-132 versions), derivation, derivation paths, 78-byte and base58check forms | the `secp256k1` curve |
 
 The `secp256k1` and `ed25519` features can also be enabled on their own for
 the raw `crypto` helpers and the matching `PubKey` variant. Formats and
@@ -614,10 +641,11 @@ outscript = { version = "0.1", default-features = false, features = ["std", "sol
 
 ## Key hygiene
 
-`SecpPrivateKey` and `CardanoExtendedKey` wipe their key material when dropped
-and implement `Zeroize` to scrub it on demand. Signing and key derivation wipe
-the secret-derived buffers they create, and `CardanoExtendedKey::bytes` returns
-a self-wiping buffer. The wiping API is re-exported from `purecrypto`, so no
+`SecpPrivateKey`, `CardanoExtendedKey` and `bip32::ExtendedPrivKey` wipe their
+key material when dropped and implement `Zeroize` to scrub it on demand.
+Signing and key derivation wipe the secret-derived buffers they create, and
+`CardanoExtendedKey::bytes` and `ExtendedPrivKey::to_bytes` return self-wiping
+buffers. The wiping API is re-exported from `purecrypto`, so no
 extra dependency is needed:
 
 ```rust
@@ -657,8 +685,8 @@ outscript = { version = "0.1", default-features = false, features = ["alloc", "b
 
 Without `alloc` you still get:
 
-- **Keys and signing** — secp256k1 ECDSA/Schnorr/taproot, Ed25519, Cardano
-  BIP32-Ed25519 derivation.
+- **Keys and signing** — secp256k1 ECDSA/Schnorr/taproot, Ed25519, BIP-32
+  extended keys and derivation paths, Cardano BIP32-Ed25519 derivation.
 - **Scripts and addresses** — `generate_script` for every built-in format,
   `encode_address_to_slice` to render them, and `decode_*_address` to parse
   Bitcoin-family, EVM, Tron, Massa, Solana and Cardano addresses.

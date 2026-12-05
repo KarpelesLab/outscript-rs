@@ -20,7 +20,7 @@ name = "outscript"
 # Chains are opt-in: each chain feature enables its modules, formats and
 # address codecs, and pulls in only the curve arithmetic it needs. The default
 # enables every chain.
-default = ["std", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "monero", "zano", "bcur", "bbqr", "bip39"]
+default = ["std", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "monero", "zano", "bcur", "bbqr", "bip39", "bip32"]
 std = [
     "alloc",
     "purecrypto/std",
@@ -100,6 +100,9 @@ bbqr = ["dep:compcol"]
 # `alloc`, mnemonics as `String`s too). Needs no curve: the seed's PBKDF2 is
 # run on purecrypto's HMAC, so the salt streams in without a buffer.
 bip39 = []
+# BIP-32 hierarchical deterministic keys on secp256k1: xprv/xpub (and SLIP-132
+# versions) with their derivation, serialization and derivation paths.
+bip32 = ["secp256k1"]
 
 # --- curves (enabled by the chains above; usable on their own for the raw
 # `crypto` helpers) ---

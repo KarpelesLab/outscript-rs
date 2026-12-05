@@ -21,12 +21,13 @@
 //!
 //! # Secrets
 //!
-//! `SecpPrivateKey` and `CardanoExtendedKey` wipe their
-//! key material when dropped, and implement [`crypto::Zeroize`] to scrub it
+//! `SecpPrivateKey`, `CardanoExtendedKey` and `bip32::ExtendedPrivKey` wipe
+//! their key material when dropped, and implement [`crypto::Zeroize`] to scrub it
 //! earlier. Signing and derivation wipe the secret-derived buffers they create
-//! (nonces, HMAC state, PBKDF2 output), and `CardanoExtendedKey::bytes` returns
-//! a [`crypto::Zeroizing`] buffer. Seeds and key bytes you pass in by reference
-//! remain yours to wipe: wrap them in [`crypto::Zeroizing`]. The `bip39`
+//! (nonces, HMAC state, PBKDF2 output), and `CardanoExtendedKey::bytes` and
+//! `bip32::ExtendedPrivKey::to_bytes` return a [`crypto::Zeroizing`] buffer.
+//! Seeds and key bytes you pass in by reference remain yours to wipe: wrap
+//! them in [`crypto::Zeroizing`]. The `bip39`
 //! entropy wipes itself, and its seed and `String` mnemonics come in a
 //! [`crypto::Zeroizing`] buffer.
 //!
@@ -93,6 +94,11 @@
 //! - `bip39`: BIP-39 mnemonics — the English word list, entropy to words and
 //!   back with their checksum, and the 64-byte seed (PBKDF2-HMAC-SHA512),
 //!   without a heap; with `alloc`, mnemonics as `String`s too.
+//! - `bip32`: the `bip32` module — BIP-32 extended keys on secp256k1 (xprv
+//!   and xpub, with any version bytes, including SLIP-132's ypub/zpub),
+//!   master keys from seeds, private and public child derivation, derivation
+//!   paths such as `m/84'/0'/0'/0/5`, fingerprints and the 78-byte and
+//!   base58check forms. Implies `secp256k1`.
 //!
 //! The runtime environment is selected separately:
 //!
@@ -105,8 +111,9 @@
 //! With neither feature the crate is `no_std` and never allocates. That core
 //! offers (for the enabled chains):
 //!
-//! - [`hash`], [`crypto`] (secp256k1 ECDSA/Schnorr/taproot, Ed25519) and
-//!   `cardano_derive` (BIP32-Ed25519 keys);
+//! - [`hash`], [`crypto`] (secp256k1 ECDSA/Schnorr/taproot, Ed25519),
+//!   `bip32` (extended keys, derivation, paths and their encodings, into
+//!   caller buffers) and `cardano_derive` (BIP32-Ed25519 keys);
 //! - output-script generation for every built-in format
 //!   ([`generate_script`]), address rendering
 //!   ([`encode_address_to_slice`], plus the `cardano` address builders) and
@@ -156,6 +163,8 @@ pub mod bbqr;
 #[cfg(feature = "bcur")]
 pub mod bcur;
 pub mod bech32;
+#[cfg(feature = "bip32")]
+pub mod bip32;
 #[cfg(feature = "bip39")]
 pub mod bip39;
 #[cfg(feature = "bitcoin")]
@@ -341,6 +350,8 @@ mod nostd_tests;
     feature = "massa"
 ))]
 mod address_tests;
+#[cfg(all(test, feature = "bip32"))]
+mod bip32_tests;
 #[cfg(all(test, feature = "alloc", feature = "bitcoin"))]
 mod btctx_tests;
 #[cfg(all(test, feature = "alloc", feature = "cardano"))]

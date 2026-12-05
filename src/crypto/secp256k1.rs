@@ -172,6 +172,17 @@ impl SecpPublicKey {
         };
         bool::from(r_prime.ct_eq(&r))
     }
+
+    /// Returns `self + tweak·G`, the BIP-32 public child key. Fails with
+    /// [`Error::InvalidKey`] if `tweak >= n` or the sum is the point at
+    /// infinity.
+    #[cfg(feature = "bip32")]
+    pub(crate) fn tweak_add(&self, tweak: &[u8; 32]) -> Result<SecpPublicKey, Error> {
+        let t = Scalar::from_bytes_be(tweak).map_err(|_| Error::InvalidKey)?;
+        let sum = ProjectivePoint::mul_generator(&t).add(&self.point.to_projective());
+        let point = sum.to_affine().ok_or(Error::InvalidKey)?;
+        Ok(SecpPublicKey { point })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -215,6 +226,26 @@ impl SecpPrivateKey {
             return Err(Error::InvalidKey);
         }
         Ok(SecpPrivateKey { d, d_be: *secret })
+    }
+
+    /// Returns the 32-byte big-endian secret scalar, in a buffer wiped when
+    /// dropped.
+    #[cfg(feature = "bip32")]
+    pub(crate) fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.d_be)
+    }
+
+    /// Returns the key `(self + tweak) mod n`, the BIP-32 private child key.
+    /// Fails with [`Error::InvalidKey`] if `tweak >= n` or the sum is zero.
+    #[cfg(feature = "bip32")]
+    pub(crate) fn tweak_add(&self, tweak: &[u8; 32]) -> Result<SecpPrivateKey, Error> {
+        let t = Scalar::from_bytes_be(tweak).map_err(|_| Error::InvalidKey)?;
+        let d = self.d.add(&t);
+        if bool::from(d.is_zero()) {
+            return Err(Error::InvalidKey);
+        }
+        let d_be = d.to_bytes_be();
+        Ok(SecpPrivateKey { d, d_be })
     }
 
     /// Derives the public key.

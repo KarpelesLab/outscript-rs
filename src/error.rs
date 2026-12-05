@@ -69,6 +69,18 @@ pub enum Error {
     /// The master-key entropy was empty.
     EmptyEntropy,
 
+    // --- BIP-32 extended keys ---
+    /// A derivation path is malformed.
+    InvalidPath,
+    /// A BIP-32 derivation produced an invalid key (`I_L >= n`, or a zero
+    /// key or the point at infinity). This happens with probability below
+    /// 2^-127; BIP-32 says to move on to the next index.
+    InvalidDerivedKey,
+    /// The extended key's version bytes are not the ones expected.
+    VersionMismatch,
+    /// The extended key's version bytes are not a known version.
+    UnknownVersion(u32),
+
     // --- scripts and addresses ---
     /// The format name is not a built-in output-script format.
     UnknownFormat,
@@ -283,6 +295,10 @@ impl core::fmt::Display for Error {
             }
             Error::InvalidPoint => f.write_str("invalid curve point"),
             Error::EmptyEntropy => f.write_str("empty entropy"),
+            Error::InvalidPath => f.write_str("invalid derivation path"),
+            Error::InvalidDerivedKey => f.write_str("derivation produced an invalid key"),
+            Error::VersionMismatch => f.write_str("unexpected extended key version"),
+            Error::UnknownVersion(v) => write!(f, "unknown extended key version {v:#010x}"),
             Error::UnknownFormat => f.write_str("unknown output-script format"),
             Error::UnsupportedFormat => f.write_str("format has no address form"),
             Error::UnsupportedNetwork => f.write_str("unsupported network"),
