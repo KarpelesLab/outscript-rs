@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1](https://github.com/KarpelesLab/outscript-rs/compare/v0.3.0...v0.3.1) - 2026-12-05
+
+### Other
+
+- no intra-doc link to to_base64, which needs alloc
+- sapling, orchard: iterate the ommers rather than index them
+- evaluate scripts and verify an input against the output it spends
+- legacy and BIP-143 sighashes of every hash type, as Core verifies them
+- extended keys on secp256k1, their derivation and paths
+- mnemonics, their checksum and the seed
+- signed messages, their digest, key recovery and verification
+
 ## [0.3.0](https://github.com/KarpelesLab/outscript-rs/compare/v0.2.8...v0.3.0) - 2026-11-11
 
 ### Other
