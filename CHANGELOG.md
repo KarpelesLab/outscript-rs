@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/KarpelesLab/outscript-rs/compare/v0.3.1...v0.4.0) - 2026-12-05
+
+### Added
+
+- [**breaking**] alloc is only alloc; serde, JSON and big numbers on their own
+
+### Other
+
+- evm, reward: fixed-width U256 on purecrypto's Uint in place of num-bigint
+- address, out: bech32m addresses for witness versions 1 to 16 (witness_unknown)
+- bitcoin-regtest network (bcrt), and p2tr on every segwit network
+- with_raw is public, and carries each input's scriptSig and witness
+
 ## [0.3.1](https://github.com/KarpelesLab/outscript-rs/compare/v0.3.0...v0.3.1) - 2026-12-05
 
 ### Other
