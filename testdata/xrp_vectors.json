@@ -1,0 +1,859 @@
+{
+ "_source": {
+  "xrpl.js": "https://github.com/XRPLF/xrpl.js commit 0797aa3586968121e34aa7dd20dec3607c44645c",
+  "keypairs": "packages/ripple-keypairs/test/fixtures/api.json",
+  "x_addresses": "packages/ripple-address-codec/test/index.test.ts (testCases)",
+  "seeds": "packages/ripple-address-codec/test/xrp-codec.test.ts",
+  "codec_payment": "packages/ripple-binary-codec/test/fixtures/codec-fixtures.json (transactions, Payment)",
+  "whole_objects": "packages/ripple-binary-codec/test/fixtures/data-driven-tests.json (whole_objects: Payment, TrustSet, AccountSet)",
+  "amounts": "packages/ripple-binary-codec/test/fixtures/data-driven-tests.json (values_tests)",
+  "mainnet": "XRPL mainnet ledger 108942407 via https://xrplcluster.com JSON-RPC: ledger (expand) for tx_json, tx (binary: true) for tx_blob"
+ },
+ "keypairs": {
+  "secp256k1": {
+   "seed": "sp5fghtJtpUorTwvof1NpDXAzNwf5",
+   "keypair": {
+    "privateKey": "00D78B9735C3F26501C7337B8A5727FD53A6EFDBC6AA55984F098488561F985E23",
+    "publicKey": "030D58EB48B4420B1F7B9DF55087E0E29FEF0E8468F9A6825B01CA2C361042D435"
+   },
+   "validatorKeypair": {
+    "privateKey": "001A6B48BF0DE7C7E425B61E0444E3921182B6529867685257CEDC3E7EF13F0F18",
+    "publicKey": "03B462771E99AAE9C7912AF47D6120C0B0DA972A4043A17F26320A52056DA46EA8"
+   },
+   "address": "rU6K7V3Po4snVhBBaU29sesqs2qTQJWDw1",
+   "message": "test message",
+   "signature": "30440220583A91C95E54E6A651C47BEC22744E0B101E2C4060E7B08F6341657DAD9BC3EE02207D1489C7395DB0188D3A56A977ECBA54B36FA9371B40319655B1B4429E33EF2D"
+  },
+  "ed25519": {
+   "seed": "sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r",
+   "keypair": {
+    "privateKey": "EDB4C4E046826BD26190D09715FC31F4E6A728204EADD112905B08B14B7F15C4F3",
+    "publicKey": "ED01FA53FA5A7E77798F882ECE20B1ABC00BB358A9E55A202D0D0676BD0CE37A63"
+   },
+   "validatorKeypair": {
+    "privateKey": "EDB4C4E046826BD26190D09715FC31F4E6A728204EADD112905B08B14B7F15C4F3",
+    "publicKey": "ED01FA53FA5A7E77798F882ECE20B1ABC00BB358A9E55A202D0D0676BD0CE37A63"
+   },
+   "address": "rLUEXYuLiQptky37CqLcm9USQpPiz5rkpD",
+   "message": "test message",
+   "signature": "CB199E1BFD4E3DAA105E4832EEDFA36413E1F44205E4EFB9E27E826044C21E3E2E848BBC8195E8959BADF887599B7310AD1B7047EF11B682E0D068F73749750E"
+  }
+ },
+ "x_addresses": [
+  {
+   "classic": "r9cZA1mLK5R5Am25ArfXFmqgNwjZgnfk59",
+   "tag": null,
+   "main": "X7AcgcsBL6XDcUb289X4mJ8djcdyKaB5hJDWMArnXr61cqZ",
+   "test": "T719a5UwUCnEs54UsxG9CJYYDhwmFCqkr7wxCcNcfZ6p5GZ"
+  },
+  {
+   "classic": "r9cZA1mLK5R5Am25ArfXFmqgNwjZgnfk59",
+   "tag": 1,
+   "main": "X7AcgcsBL6XDcUb289X4mJ8djcdyKaGZMhc9YTE92ehJ2Fu",
+   "test": "T719a5UwUCnEs54UsxG9CJYYDhwmFCvbJNZbi37gBGkRkbE"
+  },
+  {
+   "classic": "r9cZA1mLK5R5Am25ArfXFmqgNwjZgnfk59",
+   "tag": 14,
+   "main": "X7AcgcsBL6XDcUb289X4mJ8djcdyKaGo2K5VpXpmCqbV2gS",
+   "test": "T719a5UwUCnEs54UsxG9CJYYDhwmFCvqXVCALUGJGSbNV3x"
+  },
+  {
+   "classic": "r9cZA1mLK5R5Am25ArfXFmqgNwjZgnfk59",
+   "tag": 11747,
+   "main": "X7AcgcsBL6XDcUb289X4mJ8djcdyKaLFuhLRuNXPrDeJd9A",
+   "test": "T719a5UwUCnEs54UsxG9CJYYDhwmFCziiNHtUukubF2Mg6t"
+  },
+  {
+   "classic": "rLczgQHxPhWtjkaQqn3Q6UM8AbRbbRvs5K",
+   "tag": null,
+   "main": "XVZVpQj8YSVpNyiwXYSqvQoQqgBttTxAZwMcuJd4xteQHyt",
+   "test": "TVVrSWtmQQssgVcmoMBcFQZKKf56QscyWLKnUyiuZW8ALU4"
+  },
+  {
+   "classic": "rpZc4mVfWUif9CRoHRKKcmhu1nx2xktxBo",
+   "tag": null,
+   "main": "X7YenJqxv3L66CwhBSfd3N8RzGXxYqPopMGMsCcpho79rex",
+   "test": "T77wVQzA8ntj9wvCTNiQpNYLT5hmhRsFyXDoMLqYC4BzQtV"
+  },
+  {
+   "classic": "rpZc4mVfWUif9CRoHRKKcmhu1nx2xktxBo",
+   "tag": 58,
+   "main": "X7YenJqxv3L66CwhBSfd3N8RzGXxYqV56ZkTCa9UCzgaao1",
+   "test": "T77wVQzA8ntj9wvCTNiQpNYLT5hmhR9kej6uxm4jGcQD7rZ"
+  },
+  {
+   "classic": "rsA2LpzuawewSBQXkiju3YQTMzW13pAAdW",
+   "tag": 23480,
+   "main": "X7d3eHCXzwBeWrZec1yT24iZerQjYL8m8zCJ16ACxu1BrBY",
+   "test": "T7YChPFWifjCAXLEtg5N74c7fSAYsvSokwcmBPBUZWhxH5P"
+  },
+  {
+   "classic": "rsA2LpzuawewSBQXkiju3YQTMzW13pAAdW",
+   "tag": 11747,
+   "main": "X7d3eHCXzwBeWrZec1yT24iZerQjYLo2CJf8oVC5CMWey5m",
+   "test": "T7YChPFWifjCAXLEtg5N74c7fSAYsvTcc7nEfwuEEvn5Q4w"
+  },
+  {
+   "classic": "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+   "tag": null,
+   "main": "XVLhHMPHU98es4dbozjVtdWzVrDjtV5fdx1mHp98tDMoQXb",
+   "test": "TVE26TYGhfLC7tQDno7G8dGtxSkYQn49b3qD26PK7FcGSKE"
+  },
+  {
+   "classic": "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+   "tag": 0,
+   "main": "XVLhHMPHU98es4dbozjVtdWzVrDjtV8AqEL4xcZj5whKbmc",
+   "test": "TVE26TYGhfLC7tQDno7G8dGtxSkYQnSy8RHqGHoGJ59spi2"
+  },
+  {
+   "classic": "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+   "tag": 1,
+   "main": "XVLhHMPHU98es4dbozjVtdWzVrDjtV8xvjGQTYPiAx6gwDC",
+   "test": "TVE26TYGhfLC7tQDno7G8dGtxSkYQnSz1uDimDdPYXzSpyw"
+  },
+  {
+   "classic": "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+   "tag": 2,
+   "main": "XVLhHMPHU98es4dbozjVtdWzVrDjtV8zpDURx7DzBCkrQE7",
+   "test": "TVE26TYGhfLC7tQDno7G8dGtxSkYQnTryP9tG9TW8GeMBmd"
+  },
+  {
+   "classic": "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+   "tag": 32,
+   "main": "XVLhHMPHU98es4dbozjVtdWzVrDjtVoYiC9UvKfjKar4LJe",
+   "test": "TVE26TYGhfLC7tQDno7G8dGtxSkYQnT2oqaCDzMEuCDAj1j"
+  },
+  {
+   "classic": "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+   "tag": 276,
+   "main": "XVLhHMPHU98es4dbozjVtdWzVrDjtVoKj3MnFGMXEFMnvJV",
+   "test": "TVE26TYGhfLC7tQDno7G8dGtxSkYQnTMgJJYfAbsiPsc6Zg"
+  },
+  {
+   "classic": "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+   "tag": 65591,
+   "main": "XVLhHMPHU98es4dbozjVtdWzVrDjtVozpjdhPQVdt3ghaWw",
+   "test": "TVE26TYGhfLC7tQDno7G8dGtxSkYQn7ryu2W6njw7mT1jmS"
+  },
+  {
+   "classic": "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+   "tag": 16781933,
+   "main": "XVLhHMPHU98es4dbozjVtdWzVrDjtVqrDUk2vDpkTjPsY73",
+   "test": "TVE26TYGhfLC7tQDno7G8dGtxSkYQnVsw45sDtGHhLi27Qa"
+  },
+  {
+   "classic": "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+   "tag": 4294967294,
+   "main": "XVLhHMPHU98es4dbozjVtdWzVrDjtV1kAsixQTdMjbWi39u",
+   "test": "TVE26TYGhfLC7tQDno7G8dGtxSkYQnX8tDFQ53itLNqs6vU"
+  },
+  {
+   "classic": "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+   "tag": 4294967295,
+   "main": "XVLhHMPHU98es4dbozjVtdWzVrDjtV18pX8yuPT7y4xaEHi",
+   "test": "TVE26TYGhfLC7tQDno7G8dGtxSkYQnXoy6kSDh6rZzApc69"
+  },
+  {
+   "classic": "rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY",
+   "tag": null,
+   "main": "XV5sbjUmgPpvXv4ixFWZ5ptAYZ6PD2gYsjNFQLKYW33DzBm",
+   "test": "TVd2rqMkYL2AyS97NdELcpeiprNBjwLZzuUG5rZnaewsahi"
+  },
+  {
+   "classic": "rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY",
+   "tag": 0,
+   "main": "XV5sbjUmgPpvXv4ixFWZ5ptAYZ6PD2m4Er6SnvjVLpMWPjR",
+   "test": "TVd2rqMkYL2AyS97NdELcpeiprNBjwRQUBetPbyrvXSTuxU"
+  },
+  {
+   "classic": "rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY",
+   "tag": 13371337,
+   "main": "XV5sbjUmgPpvXv4ixFWZ5ptAYZ6PD2qwGkhgc48zzcx6Gkr",
+   "test": "TVd2rqMkYL2AyS97NdELcpeiprNBjwVUDvp3vhpXbNhLwJi"
+  }
+ ],
+ "seeds": [
+  {
+   "entropy": "CF2DE378FBDD7E2EE87D486DFB5A7BFF",
+   "type": "secp256k1",
+   "seed": "sn259rEFXrQrWyx3Q7XneWcwV6dfL"
+  },
+  {
+   "entropy": "00000000000000000000000000000000",
+   "type": "secp256k1",
+   "seed": "sp6JS7f14BuwFY8Mw6bTtLKWauoUs"
+  },
+  {
+   "entropy": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+   "type": "secp256k1",
+   "seed": "saGwBRReqUNKuWNLpUAq8i8NkXEPN"
+  },
+  {
+   "entropy": "4C3A1D213FBDFB14C7C28D609469B341",
+   "type": "ed25519",
+   "seed": "sEdTM1uX8pu2do5XvTnutH6HsouMaM2"
+  },
+  {
+   "entropy": "00000000000000000000000000000000",
+   "type": "ed25519",
+   "seed": "sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE"
+  },
+  {
+   "entropy": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+   "type": "ed25519",
+   "seed": "sEdV19BLfeQeKdEXyYA4NhjPJe6XBfG"
+  }
+ ],
+ "account_ids": [
+  {
+   "address": "rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN",
+   "account_id": "BA8E78626EE42C41B46D46C3048DF3A1C3C87072"
+  }
+ ],
+ "codec_payment": [
+  {
+   "binary": "1200002200000000240000003E6140000002540BE40068400000000000000A7321034AADB09CFF4A4804073701EC53C3510CDC95917C2BB0150FB742D0C66E6CEE9E74473045022022EB32AECEF7C644C891C19F87966DF9C62B1F34BABA6BE774325E4BB8E2DD62022100A51437898C28C2B297112DF8131F2BB39EA5FE613487DDD611525F17962646398114550FC62003E785DC231A1058A05E56E3F09CF4E68314D4CC8AB5B21D86A82C3E9E8D0ECF2404B77FECBA",
+   "json": {
+    "Account": "r3kmLJN5D28dHuH8vZNUZpMC43pEHpaocV",
+    "Destination": "rLQBHVhFnaC5gLEkgr6HgBJJ3bgeZHg9cj",
+    "TransactionType": "Payment",
+    "TxnSignature": "3045022022EB32AECEF7C644C891C19F87966DF9C62B1F34BABA6BE774325E4BB8E2DD62022100A51437898C28C2B297112DF8131F2BB39EA5FE613487DDD611525F1796264639",
+    "SigningPubKey": "034AADB09CFF4A4804073701EC53C3510CDC95917C2BB0150FB742D0C66E6CEE9E",
+    "Amount": "10000000000",
+    "Fee": "10",
+    "Flags": 0,
+    "Sequence": 62
+   }
+  }
+ ],
+ "whole_objects": [
+  {
+   "tx_json": {
+    "Account": "rHXUjUtk5eiPFYpg27izxHeZ1t4x835Ecn",
+    "Destination": "r45dBj4S3VvMMYXxr9vHX4Z4Ma6ifPMCkK",
+    "TransactionType": "Payment",
+    "Amount": {
+     "currency": "CNY",
+     "value": "5000",
+     "issuer": "r45dBj4S3VvMMYXxr9vHX4Z4Ma6ifPMCkK"
+    },
+    "Fee": "12",
+    "SendMax": {
+     "currency": "CNY",
+     "value": "5050",
+     "issuer": "rHXUjUtk5eiPFYpg27izxHeZ1t4x835Ecn"
+    },
+    "Flags": 0,
+    "Sequence": 6,
+    "Paths": [
+     [
+      {
+       "account": "razqQKzJRdB4UxFPWf5NEpEG3WMkmwgcXA"
+      }
+     ]
+    ],
+    "DestinationTag": 736049272
+   },
+   "blob_with_no_signing": "120000220000000024000000062E2BDF387861D551C37937E08000000000000000000000000000434E590000000000EE39E6D05CFD6A90DAB700A1D70149ECEE29DFEC68400000000000000C69D551F0F2C01DA000000000000000000000000000434E590000000000B53847FA45E828BF9A52E38F7FB39E363493CE8B8114B53847FA45E828BF9A52E38F7FB39E363493CE8B8314EE39E6D05CFD6A90DAB700A1D70149ECEE29DFEC01120141C8BE2C0A6AA17471B9F6D0AF92AAB1C94D5A2500"
+  },
+  {
+   "tx_json": {
+    "Account": "rP2jdgJhtY1pwDJQEMLfCixesg4cw8HcrW",
+    "Destination": "rHoUTGMxWKbrTTF8tpAjysjpu8PWrbt1Wx",
+    "TransactionType": "Payment",
+    "Amount": {
+     "currency": "RDD",
+     "value": "1150.848",
+     "issuer": "ra9eZxMbJrUcgV8ui7aPc161FgrqWScQxV"
+    },
+    "Fee": "10",
+    "SendMax": {
+     "currency": "RDD",
+     "value": "1152",
+     "issuer": "ra9eZxMbJrUcgV8ui7aPc161FgrqWScQxV"
+    },
+    "Flags": 2147483648,
+    "Sequence": 21703
+   },
+   "blob_with_no_signing": "120000228000000024000054C761D54416B0AE3B00000000000000000000000000005244440000000000387B5123A1C93417271BA6DBBBD087E68E7445B268400000000000000A69D54417BCE6C800000000000000000000000000005244440000000000387B5123A1C93417271BA6DBBBD087E68E7445B28114F7B414E9D25EE050553D8A0BB27202F4249AD3288314B83EB506BBE5BCF3E89C638FDB185B1DEAC96584"
+  },
+  {
+   "tx_json": {
+    "Account": "r9TeThyi5xiuUUrFjtPKZiHcDxs7K9H6Rb",
+    "Destination": "r4BPgS7DHebQiU31xWELvZawwSG2fSPJ7C",
+    "TransactionType": "Payment",
+    "Amount": "25000000",
+    "Fee": "10",
+    "Flags": 0,
+    "Sequence": 2
+   },
+   "blob_with_no_signing": "120000220000000024000000026140000000017D784068400000000000000A81145CCB151F6E9D603F394AE778ACF10D3BECE874F68314E851BBBE79E328E43D68F43445368133DF5FBA5A"
+  },
+  {
+   "tx_json": {
+    "Account": "rGWTUVmm1fB5QUjMYn8KfnyrFNgDiD9H9e",
+    "Destination": "rw71Qs1UYQrSQ9hSgRohqNNQcyjCCfffkQ",
+    "TransactionType": "Payment",
+    "Amount": "200000",
+    "Fee": "15",
+    "Flags": 0,
+    "Sequence": 144,
+    "LastLedgerSequence": 6220218
+   },
+   "blob_with_no_signing": "12000022000000002400000090201B005EE9BA614000000000030D4068400000000000000F8114AA1BD19D9E87BE8069FDBF6843653C43837C03C6831467FE6EC28E0464DD24FB2D62A492AAC697CFAD02"
+  },
+  {
+   "tx_json": {
+    "Account": "r4BPgS7DHebQiU31xWELvZawwSG2fSPJ7C",
+    "Destination": "rBqSFEFg2B6GBMobtxnU1eLA1zbNC9NDGM",
+    "TransactionType": "Payment",
+    "Amount": "25000000",
+    "Fee": "12",
+    "Flags": 0,
+    "Sequence": 1,
+    "DestinationTag": 4146942154
+   },
+   "blob_with_no_signing": "120000220000000024000000012EF72D50CA6140000000017D784068400000000000000C8114E851BBBE79E328E43D68F43445368133DF5FBA5A831476DAC5E814CD4AA74142C3AB45E69A900E637AA2"
+  },
+  {
+   "tx_json": {
+    "Account": "rFLiPGytDEwC5heoqFcFAZoqPPmKBzX1o",
+    "Destination": "rBsbetvMYuMkEeHZYizPMkpveCVH8EVQYd",
+    "TransactionType": "Payment",
+    "Amount": "500000",
+    "Fee": "20",
+    "SourceTag": 668920,
+    "Sequence": 34954
+   },
+   "blob_with_no_signing": "12000023000A34F8240000888A61400000000007A120684000000000000014811408F41F116A1F60D60296B16907F0A041BF10619783146E2F0455C46CF5DF61A1E58419A89D45459045EA"
+  },
+  {
+   "tx_json": {
+    "Account": "r3ZDv3hLmTKwkgAqcXtX2yaMfnhRD3Grjc",
+    "Destination": "rMwjYedjc7qqtKYVLiAccJSmCwih4LnE2q",
+    "TransactionType": "Payment",
+    "Amount": {
+     "currency": "BTC",
+     "value": "0.04",
+     "issuer": "rMwjYedjc7qqtKYVLiAccJSmCwih4LnE2q"
+    },
+    "Fee": "106",
+    "SendMax": "3267350000",
+    "Flags": 0,
+    "Sequence": 10,
+    "Paths": [
+     [
+      {
+       "currency": "BTC",
+       "issuer": "rMwjYedjc7qqtKYVLiAccJSmCwih4LnE2q"
+      }
+     ]
+    ],
+    "InvoiceID": "342B8D16BEE494D169034AFF0908FDE35874A38E548D4CEC8DFC5C49E9A33B76",
+    "DestinationTag": 1403334172
+   },
+   "blob_with_no_signing": "1200002200000000240000000A2E53A52E1C5011342B8D16BEE494D169034AFF0908FDE35874A38E548D4CEC8DFC5C49E9A33B7661D40E35FA931A00000000000000000000000000004254430000000000DD39C650A96EDA48334E70CC4A85B8B2E8502CD368400000000000006A6940000000C2BFCDF0811452E0F910686FB449A23BC78C3D4CE564C988C6C08314DD39C650A96EDA48334E70CC4A85B8B2E8502CD30112300000000000000000000000004254430000000000DD39C650A96EDA48334E70CC4A85B8B2E8502CD300"
+  },
+  {
+   "tx_json": {
+    "Account": "rJMiz2rCMjZzEMijXNH1exNBryTQEjFd9S",
+    "TransactionType": "TrustSet",
+    "LimitAmount": {
+     "currency": "WCG",
+     "value": "10000000",
+     "issuer": "rUx4xgE7bNWCCgGcXv1CCoQyTcCeZ275YG"
+    },
+    "Fee": "12",
+    "Flags": 131072,
+    "Sequence": 44
+   },
+   "blob_with_no_signing": "1200142200020000240000002C63D6438D7EA4C680000000000000000000000000005743470000000000832297BEF589D59F9C03A84F920F8D9128CC1CE468400000000000000C8114BE6C30732AE33CF2AF3344CE8172A6B9300183E3"
+  },
+  {
+   "tx_json": {
+    "Account": "rUyPiNcSFFj6uMR2gEaD8jUerQ59G1qvwN",
+    "TransactionType": "TrustSet",
+    "LimitAmount": {
+     "currency": "BTC",
+     "value": "1",
+     "issuer": "rMwjYedjc7qqtKYVLiAccJSmCwih4LnE2q"
+    },
+    "Fee": "12",
+    "Flags": 2147614720,
+    "Sequence": 43,
+    "LastLedgerSequence": 6220463
+   },
+   "blob_with_no_signing": "1200142280020000240000002B201B005EEAAF63D4838D7EA4C680000000000000000000000000004254430000000000DD39C650A96EDA48334E70CC4A85B8B2E8502CD368400000000000000C81148353C031DF5AA061A23535E6ABCEEEA23F152B1E"
+  },
+  {
+   "tx_json": {
+    "Account": "rpP2GdsQwenNnFPefbXFgiTvEgJWQpq8Rw",
+    "TransactionType": "AccountSet",
+    "Fee": "10",
+    "Flags": 0,
+    "Sequence": 10598
+   },
+   "blob_with_no_signing": "1200032200000000240000296668400000000000000A81140F3D0C7D2CFAB2EC8295451F0B3CA038E8E9CDCD"
+  },
+  {
+   "tx_json": {
+    "Account": "rGCnJuD31Kx4QGZJ2dX7xoje6T4Zr5s9EB",
+    "TransactionType": "AccountSet",
+    "Fee": "15",
+    "Flags": 0,
+    "Sequence": 290,
+    "LastLedgerSequence": 6221014
+   },
+   "blob_with_no_signing": "12000322000000002400000122201B005EECD668400000000000000F8114ABBD4A3AF95FDFD6D072F11421D8F107CAEA1852"
+  }
+ ],
+ "amounts": [
+  {
+   "test_json": "0",
+   "expected_hex": "4000000000000000"
+  },
+  {
+   "test_json": "1",
+   "expected_hex": "4000000000000001"
+  },
+  {
+   "test_json": "-1",
+   "error": "Value is negative"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "-1",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "94838D7EA4C6800000000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "1",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D4838D7EA4C6800000000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "0",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "800000000000000000000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "-1.0",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "94838D7EA4C6800000000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "1.0",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D4838D7EA4C6800000000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "0.0",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "800000000000000000000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "0.000000000000000000000000000000000000000000000000000000000000000000000000001",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "C1C38D7EA4C6800000000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "100000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "E7C38D7EA4C6800000000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "1.111111111111111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D483F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "11.11111111111111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D4C3F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "111.1111111111111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D503F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "1111.111111111111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D543F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "11111.11111111111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D583F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "111111.1111111111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D5C3F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "1111111.111111111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D603F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "11111111.11111111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D643F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "111111111.1111111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D683F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "1111111111.111111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D6C3F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "11111111111.11111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D703F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "111111111111.1111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D743F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "1111111111111.111",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D783F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "11111111111111.11",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D7C3F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "111111111111111.1",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D803F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "1111111111111111.0",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D843F28CB71571C700000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "1111111111111111.1",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "error": "value precision of 17 is greater than maximum iou precision of 16"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "9999999999999999000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "error": "exponent is too large"
+  },
+  {
+   "test_json": {
+    "currency": "USD",
+    "value": "11111000.00000001",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "expected_hex": "D643F28A20CF580100000000000000000000000055534400000000000000000000000000000000000000000000000001"
+  },
+  {
+   "test_json": "1000000000000000000",
+   "error": "1000000000000 absolute XRP is bigger than max native value 100000000000.0"
+  },
+  {
+   "test_json": "-10000000000000000000000000",
+   "error": "10000000000000000000 absolute XRP is bigger than max native value 100000000000.0"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "9223372036854775808"
+   },
+   "error": "Value is too large"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "18446744073709551615"
+   },
+   "error": "Value is too large"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "-1"
+   },
+   "error": "Value is negative"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "10.1"
+   },
+   "error": "Value has decimal point"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "10",
+    "value": "10"
+   },
+   "error": "mpt_issuance_id has invalid hash length"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "10",
+    "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji"
+   },
+   "error": "Issuer not valid for MPT"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "10",
+    "currency": "USD"
+   },
+   "error": "Currency not valid for MPT"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "a"
+   },
+   "error": "Value has incorrect hex format"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "0xy"
+   },
+   "error": "Value has bad hex character"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "/"
+   },
+   "error": "Value has bad character"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "0x8000000000000000"
+   },
+   "error": "Hex value out of range"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "0xFFFFFFFFFFFFFFFF"
+   },
+   "error": "Hex value out of range"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "9223372036854775807"
+   },
+   "expected_hex": "607FFFFFFFFFFFFFFF00002403C84A0A28E0190E208E982C352BBD5006600555CF"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "0"
+   },
+   "expected_hex": "60000000000000000000002403C84A0A28E0190E208E982C352BBD5006600555CF"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "-0"
+   },
+   "expected_hex": "60000000000000000000002403C84A0A28E0190E208E982C352BBD5006600555CF"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "100"
+   },
+   "expected_hex": "60000000000000006400002403C84A0A28E0190E208E982C352BBD5006600555CF"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "0xa"
+   },
+   "expected_hex": "60000000000000000A00002403C84A0A28E0190E208E982C352BBD5006600555CF"
+  },
+  {
+   "test_json": {
+    "mpt_issuance_id": "00002403C84A0A28E0190E208E982C352BBD5006600555CF",
+    "value": "0x7FFFFFFFFFFFFFFF"
+   },
+   "expected_hex": "607FFFFFFFFFFFFFFF00002403C84A0A28E0190E208E982C352BBD5006600555CF"
+  }
+ ],
+ "mainnet": [
+  {
+   "hash": "243AA3EC87D19500E66B52BB2920DC57FE7EAC940450EE9F6DF50DFFD7E07272",
+   "tx_blob": "12001422800000002406569BCD63D8038D7EA4C6800053432B313346410000000000000000000000000028159DCC3A676C191591D74835B10FBEDDF734EE68400000000000000C7321EDBBBFBF7DCF096E00E002B5A8B9A2E840C58BA3E7F98CA672BD59B948CA515FCD7440A4AC48F29F88C82140FC2B07ACE19DD671BF30D8435668DE26CB10E767AF1CA3786BAE22D820BC57905A1B010D005A0D70C1857F94AA44369512CC16E059730B81142E72F9E6F54E4177891BD98680F0034CB3759941",
+   "tx_json": {
+    "Account": "rnNbFWYwXe3ugjrxLKZ92wPb8Y95AN5eKa",
+    "Fee": "12",
+    "Flags": 2147483648,
+    "LimitAmount": {
+     "currency": "53432B3133464100000000000000000000000000",
+     "issuer": "rheAvcUSD775zjxux4YRrrusfbCLnkH52u",
+     "value": "1000000000000000e-1"
+    },
+    "Sequence": 106339277,
+    "SigningPubKey": "EDBBBFBF7DCF096E00E002B5A8B9A2E840C58BA3E7F98CA672BD59B948CA515FCD",
+    "TransactionType": "TrustSet",
+    "TxnSignature": "A4AC48F29F88C82140FC2B07ACE19DD671BF30D8435668DE26CB10E767AF1CA3786BAE22D820BC57905A1B010D005A0D70C1857F94AA44369512CC16E059730B"
+   }
+  },
+  {
+   "hash": "2922038971C985CD5BDDBFC52F2B6BE78BF8FC4604A1B5848B8D340FC9188EA8",
+   "tx_blob": "1200002406610210201B067E54596140000000017D784068400000000000000A7321EDF1D53BE4B3F5EC11E15FF16D94DFDB0AEB282C8B4B7DA1F95A30E5A40C4424B674406EEFFA0C614201FEB688F307B8410AA8E4FC27BD76F6CED3EF95710C0083D6ECA815E36EB316C021BF3FA75D8BF28165C907FE01DAB931F30127936B5328F2068114587A3E67067D56858EC7914B2C2723C120B2C6BA8314CFCDE072D7F9E7A0EFB5858A7192FD008F9638D3F9EA7D20486F757365206167656E7420616476616E6365207265706169642023313630307E0A746578742F706C61696EE1F1",
+   "tx_json": {
+    "Account": "r9hFuXX863MW6bUqtwcuR93DiNWaELwrFA",
+    "Amount": "25000000",
+    "DeliverMax": "25000000",
+    "Destination": "rKAmWHpuP35UGJtjrLRSWj19RiC2DTRCuf",
+    "Fee": "10",
+    "LastLedgerSequence": 108942425,
+    "Memos": [
+     {
+      "Memo": {
+       "MemoData": "486F757365206167656E7420616476616E636520726570616964202331363030",
+       "MemoFormat": "746578742F706C61696E"
+      }
+     }
+    ],
+    "Sequence": 107020816,
+    "SigningPubKey": "EDF1D53BE4B3F5EC11E15FF16D94DFDB0AEB282C8B4B7DA1F95A30E5A40C4424B6",
+    "TransactionType": "Payment",
+    "TxnSignature": "6EEFFA0C614201FEB688F307B8410AA8E4FC27BD76F6CED3EF95710C0083D6ECA815E36EB316C021BF3FA75D8BF28165C907FE01DAB931F30127936B5328F206"
+   }
+  },
+  {
+   "hash": "8CA4F60D811293055AA0540707DA1097E789369B190280BCB2C980631F8EDDDB",
+   "tx_blob": "120000220000000023074792B52405C6B5F5201B067E546361D589F21B90EEBE000000000000000000000000004C48540000000000B075CF4DD05CF61BF49D0B3A8EB2F5948DF4934D68400000000000000C69D58A7169BE9447800000000000000000000000004C48540000000000B075CF4DD05CF61BF49D0B3A8EB2F5948DF4934D732103786F3BDF77193AE1C37F2890CA8846C358F9755E0D9E90D53EA99975FF8309CA74473045022100A2C758DE0A1E7F3D863E3D96644B0FC75C2672FED0E87AD5AE7ED775C719D752022058A29E987B784DB4338A583A5D986BC83FD6394B308380E3A8E98393C7532E8281148E062F6991AD8AE06427C489BBCCE017C7A3B12F8314D7E900BDBDC12BBF18817AB2422AFD7B27FE9F60F9EA7D2F4C75636B794861736820536F6C616E612052656C69637320536C6F74732057696E3A2032373939342E3735204C4854E1F1",
+   "tx_json": {
+    "Account": "rDAxMzjmaD3meLcg9yDQEKGJyYCGcb2YkG",
+    "Amount": {
+     "currency": "LHT",
+     "issuer": "rHashLabsu2H6hXDSunL8AcVDmTyE17Z35",
+     "value": "27994.75"
+    },
+    "DeliverMax": {
+     "currency": "LHT",
+     "issuer": "rHashLabsu2H6hXDSunL8AcVDmTyE17Z35",
+     "value": "27994.75"
+    },
+    "Destination": "rLgdQZyV5DhH2R4wtxSY9T69gJTwB5dMRC",
+    "Fee": "12",
+    "Flags": 0,
+    "LastLedgerSequence": 108942435,
+    "Memos": [
+     {
+      "Memo": {
+       "MemoData": "4C75636B794861736820536F6C616E612052656C69637320536C6F74732057696E3A2032373939342E3735204C4854"
+      }
+     }
+    ],
+    "SendMax": {
+     "currency": "LHT",
+     "issuer": "rHashLabsu2H6hXDSunL8AcVDmTyE17Z35",
+     "value": "29394.4875"
+    },
+    "Sequence": 96908789,
+    "SigningPubKey": "03786F3BDF77193AE1C37F2890CA8846C358F9755E0D9E90D53EA99975FF8309CA",
+    "SourceTag": 122131125,
+    "TransactionType": "Payment",
+    "TxnSignature": "3045022100A2C758DE0A1E7F3D863E3D96644B0FC75C2672FED0E87AD5AE7ED775C719D752022058A29E987B784DB4338A583A5D986BC83FD6394B308380E3A8E98393C7532E82"
+   }
+  }
+ ]
+}

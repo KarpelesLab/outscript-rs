@@ -24,7 +24,7 @@ name = "outscript"
 # Chains are opt-in: each chain feature enables its modules, formats and
 # address codecs, and pulls in only the curve arithmetic it needs. The default
 # enables every chain.
-default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "monero", "zano", "bcur", "bbqr", "bip39", "bip32"]
+default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "monero", "zano", "xrp", "bcur", "bbqr", "bip39", "bip32"]
 # `std` forwards to the optional crates only when something else enables them.
 std = [
     "alloc",
@@ -84,6 +84,13 @@ monero = ["cryptonote"]
 # Zano: the `zano` module (addresses, keys and transactions), built on the
 # shared `cryptonote` primitives.
 zano = ["cryptonote"]
+# XRP Ledger: classic and X-addresses, family seeds and their secp256k1 and
+# Ed25519 keys, amounts (XRP, issued currencies, MPTs) and (with `alloc`)
+# `XrpTx` (Payment, TrustSet and AccountSet in the canonical binary form,
+# signing and multi-signing; with `serde`, the `tx_json` form). Both curves:
+# accounts may hold either kind of key. SHA-512Half and RIPEMD-160 come with
+# purecrypto's `hash`.
+xrp = ["secp256k1", "ed25519"]
 
 # --- shared chain foundations (enabled by the chains above) ---
 # The `cryptonote` module, common to the CryptoNote family (Monero, Zano):

@@ -4,7 +4,7 @@
 //! (P2PKH, P2SH, P2WPKH, P2WSH, P2PK, P2TR, etc.), EVM-based networks (Ethereum
 //! and compatible chains), and other blockchains such as Litecoin, Dogecoin,
 //! Namecoin, Monacoin, Electraproto, Dash, Bitcoin Cash, Zcash, Tron, Massa,
-//! Solana and Cardano.
+//! Solana, Cardano and the XRP Ledger.
 //!
 //! This is a Rust port of the Go library `github.com/KarpelesLab/outscript`. All
 //! cryptography is provided by the `purecrypto` crate.
@@ -81,6 +81,12 @@
 //! - `zano`: the `zano` module — addresses, wallet keys, output scanning,
 //!   and (with `alloc`) transaction serialization, range/asset proofs and
 //!   offline signing of unsigned transactions. Implies `cryptonote`.
+//! - `xrp`: the `xrp` module — XRP Ledger classic (`r...`) and X-addresses,
+//!   family seeds with their secp256k1 and Ed25519 keys, signing, amounts
+//!   (XRP, issued currencies, MPTs), and (with `alloc`) `XrpTx`: `Payment`,
+//!   `TrustSet` and `AccountSet` in the canonical binary form, signing and
+//!   multi-signing, transaction ids, and (with `serde`) the `tx_json` form.
+//!   Implies `secp256k1` and `ed25519`.
 //! - `cryptonote`: what the CryptoNote family shares (the `cryptonote`
 //!   module) — Keccak hashing to scalars and points, one-time key derivation,
 //!   key images, the varint, the block-wise base58 and the address framing.
@@ -251,6 +257,8 @@ pub mod taproot;
 pub mod tron;
 #[cfg(feature = "tron")]
 pub mod trontx;
+#[cfg(feature = "xrp")]
+pub mod xrp;
 #[cfg(feature = "zano")]
 pub mod zano;
 #[cfg(feature = "zcash")]
