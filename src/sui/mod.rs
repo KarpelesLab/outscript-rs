@@ -69,6 +69,8 @@ pub mod multisig;
 mod p256;
 #[cfg(feature = "alloc")]
 pub mod tx;
+#[cfg(feature = "alloc")]
+pub mod zklogin;
 
 #[cfg(test)]
 mod tests;

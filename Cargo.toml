@@ -117,12 +117,16 @@ cosmos = ["secp256k1"]
 # SLIP-10 derivation, intent signing of transactions and personal messages,
 # and with `alloc` BCS `TransactionData` with programmable transactions).
 # Ed25519 keys sign; secp256k1 keys sign too when `secp256k1` is on.
-sui = ["ed25519"]
+# zkLogin proofs verify on purecrypto's BN254 pairing (with Poseidon), and
+# ML-DSA-65 signatures with its FIPS 204 code.
+sui = ["ed25519", "purecrypto/bn254", "purecrypto/mldsa"]
 # Aptos: the `aptos` module (AIP-40 addresses, ed25519 keys, their SLIP-10
 # derivation and AIP-80 strings, transaction signing messages and hashes,
 # and with `alloc` BCS `RawTransaction`/`SignedTransaction` with entry
-# function payloads).
-aptos = ["ed25519"]
+# function payloads). Keyless proofs verify on purecrypto's BN254 pairing
+# (with Poseidon), the JWT signatures of zkless keyless ones with its RSA,
+# and SLH-DSA-SHA2-128s signatures with its FIPS 205 code.
+aptos = ["ed25519", "purecrypto/bn254", "purecrypto/slhdsa", "purecrypto/rsa"]
 # TON: the `ton` module (raw and user-friendly addresses and TON mnemonics
 # without a heap; with `alloc`, cells, bags of cells, messages with the
 # TEP-467 normalized hash, jetton transfers and the v4r2 and v5r1 wallets:

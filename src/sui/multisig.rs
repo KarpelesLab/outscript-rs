@@ -17,13 +17,22 @@
 //!   [`MultisigSignature::combine`] builds one from the members'
 //!   signatures, and [`MultisigSignature::verify_digest`] checks it.
 //! - A zkLogin signature carries a Groth16 proof over an OpenID token and
-//!   an ephemeral key's signature: it decodes, and its
+//!   an ephemeral key's signature: it decodes, its
 //!   [`address`](ZkLoginAuthenticator::address) (from the issuer and the
-//!   address seed) is computed, but the proof does not verify here (the
-//!   validators check it against the providers' keys).
+//!   address seed) is computed, and it verifies against the provider's RSA
+//!   key (see [`zklogin`](super::zklogin)) with
+//!   [`GenericSignature::verify_digest_with_jwks`].
 //!   [`ZkLoginPublicIdentifier`] holds the issuer and address seed.
 //! - A passkey signature is a WebAuthn assertion by a secp256r1 key, whose
 //!   client data challenge is the intent digest: it verifies.
+//! - An ML-DSA-65 signature (FIPS 204, empty context) of the intent digest
+//!   verifies; its address is the BLAKE2b-256 of `0x07` and the key, as
+//!   for the other simple keys (sui-types' `From<&PublicKey> for
+//!   SuiAddress`). A transaction's sender may still differ from it: Sui
+//!   accepts the signature of any of an address's aliases
+//!   (`verify_sender_signed_data_message_signatures`).
+//! - The legacy multisig format, [`MultisigLegacySignature`] (a roaring
+//!   bitmap, and the keys as base64 strings), decodes and verifies too.
 //!
 #![cfg_attr(all(feature = "alloc", feature = "secp256k1"), doc = "```")]
 #![cfg_attr(not(all(feature = "alloc", feature = "secp256k1")), doc = "```ignore")]
@@ -83,6 +92,22 @@ const MLDSA65_SIGNATURE_LEN: usize = 3309;
 fn read_vec_sized(r: &mut Reader<'_>, n: usize) -> Result<Vec<u8>, Error> {
     Ok(r.take(n)?.to_vec())
 }
+
+/// Verifies an ML-DSA-65 signature of a 32-byte intent digest (FIPS 204,
+/// empty context, as fastcrypto-pq signs).
+fn verify_mldsa65(public_key: &[u8], signature: &[u8], digest: &[u8; 32]) -> Result<(), Error> {
+    let pk = purecrypto::mldsa::MlDsa65PublicKey::from_bytes(public_key)
+        .map_err(|_| Error::InvalidKey)?;
+    if signature.len() == MLDSA65_SIGNATURE_LEN && pk.verify(signature, digest, b"") {
+        Ok(())
+    } else {
+        Err(Error::InvalidSignature)
+    }
+}
+
+/// The provider keys and verifying key zkLogin signatures are checked
+/// against, if any.
+type ZkContext<'a> = Option<(&'a [super::zklogin::RsaJwk], super::zklogin::ZkLoginEnv)>;
 
 // --- zkLogin ---
 
@@ -451,7 +476,7 @@ impl PasskeyAuthenticator {
 
 /// The value of a `"key":"..."` string member of a JSON object, without
 /// escapes.
-fn json_string<'a>(json: &'a [u8], key: &[u8]) -> Option<&'a str> {
+pub(crate) fn json_string<'a>(json: &'a [u8], key: &[u8]) -> Option<&'a str> {
     let mut i = 0;
     while i < json.len() {
         if json[i] != b'"' {
@@ -796,8 +821,7 @@ impl MultisigSignature {
     /// Combines members' signatures (in any order) into a multisig
     /// signature. Fails with [`Error::KeyNotInvolved`] for a signature by a
     /// key that is no member, [`Error::DuplicateKey`] for two by the same
-    /// member, and [`Error::UnsupportedKeyType`] for a nested multisig or
-    /// an ML-DSA-65 signature.
+    /// member, and [`Error::UnsupportedKeyType`] for a nested multisig.
     pub fn combine(
         public_key: &MultisigPublicKey,
         signatures: &[GenericSignature],
@@ -829,6 +853,13 @@ impl MultisigSignature {
                     MultisigMemberPublicKey::Passkey(p.public_key()?),
                     MultisigMemberSignature::Passkey(p.clone()),
                 ),
+                GenericSignature::MlDsa65(body) => {
+                    let (sig, pk) = body.split_at(MLDSA65_SIGNATURE_LEN);
+                    (
+                        MultisigMemberPublicKey::MlDsa65(pk.to_vec()),
+                        MultisigMemberSignature::MlDsa65(sig.to_vec()),
+                    )
+                }
                 _ => return Err(Error::UnsupportedKeyType),
             };
             let i = public_key
@@ -869,9 +900,26 @@ impl MultisigSignature {
     /// validators do: a valid committee, a signature per bitmap bit, each
     /// verifying under its member's key, weights reaching the threshold.
     /// Fails with [`Error::InvalidSignature`], or with
-    /// [`Error::UnsupportedScheme`] for a zkLogin or ML-DSA-65 member's
-    /// signature (and a secp256k1 one without the `secp256k1` feature).
+    /// [`Error::UnsupportedScheme`] for a zkLogin member's signature (see
+    /// [`verify_digest_with_jwks`](Self::verify_digest_with_jwks)) and a
+    /// secp256k1 one without the `secp256k1` feature.
     pub fn verify_digest(&self, digest: &[u8; 32]) -> Result<(), Error> {
+        self.verify_digest_ctx(digest, None)
+    }
+
+    /// [`verify_digest`](Self::verify_digest), with zkLogin members'
+    /// signatures checked against the providers' keys (see
+    /// [`ZkLoginAuthenticator::verify_digest`]).
+    pub fn verify_digest_with_jwks(
+        &self,
+        digest: &[u8; 32],
+        jwks: &[super::zklogin::RsaJwk],
+        env: super::zklogin::ZkLoginEnv,
+    ) -> Result<(), Error> {
+        self.verify_digest_ctx(digest, Some((jwks, env)))
+    }
+
+    fn verify_digest_ctx(&self, digest: &[u8; 32], zk: ZkContext<'_>) -> Result<(), Error> {
         let pk = &self.public_key;
         if !pk.is_valid()
             || self.signatures.len() != self.bitmap.count_ones() as usize
@@ -883,7 +931,7 @@ impl MultisigSignature {
         let indices = (0..16).filter(|i| self.bitmap & (1 << i) != 0);
         for (i, sig) in indices.zip(&self.signatures) {
             let member = pk.members.get(i).ok_or(Error::InvalidSignature)?;
-            verify_member(&member.public_key, sig, digest)?;
+            verify_member(&member.public_key, sig, digest, zk)?;
             weight += u32::from(member.weight);
         }
         if weight >= u32::from(pk.threshold) {
@@ -905,6 +953,7 @@ fn verify_member(
     key: &MultisigMemberPublicKey,
     sig: &MultisigMemberSignature,
     digest: &[u8; 32],
+    zk: ZkContext<'_>,
 ) -> Result<(), Error> {
     let simple = |scheme, pk: &[u8], s: &[u8; 64]| {
         let ok = Signature::new(scheme, *s, pk)
@@ -938,10 +987,13 @@ fn verify_member(
             if z.public_identifier()? != *id {
                 return Err(Error::InvalidSignature);
             }
-            Err(Error::UnsupportedScheme)
+            match zk {
+                Some((jwks, env)) => z.verify_digest(digest, jwks, env),
+                None => Err(Error::UnsupportedScheme),
+            }
         }
-        (MultisigMemberPublicKey::MlDsa65(_), MultisigMemberSignature::MlDsa65(_)) => {
-            Err(Error::UnsupportedScheme)
+        (MultisigMemberPublicKey::MlDsa65(pk), MultisigMemberSignature::MlDsa65(s)) => {
+            verify_mldsa65(pk, s, digest)
         }
         _ => Err(Error::InvalidSignature),
     }
@@ -959,6 +1011,243 @@ impl Bcs for MultisigSignature {
             signatures: Vec::decode(r)?,
             bitmap: r.u16()?,
             public_key: MultisigPublicKey::decode(r)?,
+        })
+    }
+}
+
+// --- legacy multisig ---
+
+/// The roaring bitmap cookie of a bitmap without run containers.
+const ROARING_NO_RUNS: u32 = 12346;
+/// The roaring bitmap cookie (low 16 bits) of a bitmap with run containers.
+const ROARING_RUNS: u32 = 12347;
+
+/// Reads a portable roaring bitmap (the RoaringFormatSpec layout roaring-rs
+/// writes) of member indices into a plain bitmap. Fails with
+/// [`Error::InvalidData`] for a malformed bitmap, an unsorted or repeated
+/// value, or a value of [`MAX_MULTISIG_MEMBERS`] or more (sui-types'
+/// `bitmap_to_u16`).
+pub(crate) fn roaring_to_bitmap(bytes: &[u8]) -> Result<u16, Error> {
+    let bad = || Error::InvalidData;
+    let u16_at = |i: usize| -> Result<u32, Error> {
+        let b = bytes.get(i..i + 2).ok_or_else(bad)?;
+        Ok(u32::from(u16::from_le_bytes([b[0], b[1]])))
+    };
+    let u32_at = |i: usize| -> Result<u32, Error> {
+        let b = bytes.get(i..i + 4).ok_or_else(bad)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let cookie = u32_at(0)?;
+    let (n, runs_at, mut pos, offsets) = if cookie == ROARING_NO_RUNS {
+        (u32_at(4)? as usize, None, 8, true)
+    } else if cookie & 0xffff == ROARING_RUNS {
+        let n = (cookie >> 16) as usize + 1;
+        (n, Some(4), 4 + n.div_ceil(8), n >= 4)
+    } else {
+        return Err(bad());
+    };
+    if n > 1 << 16 {
+        return Err(bad());
+    }
+    let header = pos;
+    pos += 4 * n + if offsets { 4 * n } else { 0 };
+    let mut out = 0u16;
+    let mut last: Option<u32> = None;
+    let mut push = |v: u32| -> Result<(), Error> {
+        if last.is_some_and(|l| v <= l) || v >= MAX_MULTISIG_MEMBERS as u32 {
+            return Err(Error::InvalidData);
+        }
+        last = Some(v);
+        out |= 1 << v;
+        Ok(())
+    };
+    for i in 0..n {
+        let key = u16_at(header + 4 * i)? << 16;
+        let card = u16_at(header + 4 * i + 2)? as usize + 1;
+        let is_run =
+            runs_at.is_some_and(|at| bytes.get(at + i / 8).is_some_and(|b| b >> (i % 8) & 1 == 1));
+        if is_run {
+            let nruns = u16_at(pos)? as usize;
+            pos += 2;
+            for r in 0..nruns {
+                let start = u16_at(pos + 4 * r)?;
+                let len = u16_at(pos + 4 * r + 2)?;
+                for v in start..=start + len {
+                    push(key | v)?;
+                }
+            }
+            pos += 4 * nruns;
+        } else if card > 4096 {
+            for w in 0..1024 {
+                let b = bytes.get(pos + 8 * w..pos + 8 * w + 8).ok_or_else(bad)?;
+                let word = u64::from_le_bytes(b.try_into().expect("8"));
+                for bit in 0..64 {
+                    if word >> bit & 1 == 1 {
+                        push(key | (w as u32 * 64 + bit))?;
+                    }
+                }
+            }
+            pos += 8192;
+        } else {
+            for k in 0..card {
+                push(key | u16_at(pos + 2 * k)?)?;
+            }
+            pos += 2 * card;
+        }
+    }
+    Ok(out)
+}
+
+/// The portable roaring bitmap of a plain bitmap: one array container, as
+/// roaring-rs serializes a bitmap of a few small values.
+fn bitmap_to_roaring(bitmap: u16) -> Vec<u8> {
+    let values: Vec<u16> = (0..16).filter(|i| bitmap & (1 << i) != 0).collect();
+    let mut v = Vec::with_capacity(16 + 2 * values.len());
+    v.extend_from_slice(&ROARING_NO_RUNS.to_le_bytes());
+    if values.is_empty() {
+        v.extend_from_slice(&0u32.to_le_bytes());
+        return v;
+    }
+    v.extend_from_slice(&1u32.to_le_bytes());
+    v.extend_from_slice(&0u16.to_le_bytes());
+    v.extend_from_slice(&(values.len() as u16 - 1).to_le_bytes());
+    v.extend_from_slice(&16u32.to_le_bytes());
+    for x in values {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    v
+}
+
+/// The base64 of `flag || key` a legacy multisig writes for a member.
+fn legacy_key_string(key: &MultisigMemberPublicKey) -> String {
+    let mut b = vec![key.flag()];
+    b.extend_from_slice(key.as_bytes());
+    crate::base64::encode(&b)
+}
+
+/// Reads a legacy member key: the base64 of `flag || key`.
+fn legacy_key_from_string(s: &str) -> Result<MultisigMemberPublicKey, Error> {
+    let b = crate::base64::decode(s)?;
+    let (&flag, key) = b.split_first().ok_or(Error::InvalidLength)?;
+    let fixed =
+        |k: &[u8]| -> Result<[u8; 33], Error> { k.try_into().map_err(|_| Error::InvalidLength) };
+    Ok(match flag {
+        0 => MultisigMemberPublicKey::Ed25519(key.try_into().map_err(|_| Error::InvalidLength)?),
+        1 => MultisigMemberPublicKey::Secp256k1(fixed(key)?),
+        2 => MultisigMemberPublicKey::Secp256r1(fixed(key)?),
+        ZKLOGIN_FLAG => MultisigMemberPublicKey::ZkLogin(ZkLoginPublicIdentifier::from_bytes(key)?),
+        PASSKEY_FLAG => MultisigMemberPublicKey::Passkey(fixed(key)?),
+        MLDSA65_FLAG => {
+            if key.len() != MLDSA65_PUBLIC_KEY_LEN {
+                return Err(Error::InvalidLength);
+            }
+            MultisigMemberPublicKey::MlDsa65(key.to_vec())
+        }
+        _ => return Err(Error::UnsupportedKeyType),
+    })
+}
+
+/// A multisig signature in the legacy format (sui-types'
+/// `MultiSigLegacy`, at commit `f372accfe1522f463d66a76d0bceb1cbcdb951a2`):
+/// the members' signatures, a portable roaring bitmap of the members who
+/// signed, and the public key with each member key written as the base64
+/// of `flag || key`. It is serialized as `0x03` and its BCS, like the
+/// current format, and verifies as the [`MultisigSignature`] it converts
+/// to.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct MultisigLegacySignature {
+    signatures: Vec<MultisigMemberSignature>,
+    roaring: Vec<u8>,
+    bitmap: u16,
+    public_key: MultisigPublicKey,
+}
+
+impl MultisigLegacySignature {
+    /// A legacy multisig from the current form (its bitmap as a one-array
+    /// roaring bitmap).
+    pub fn from_multisig(m: &MultisigSignature) -> Self {
+        MultisigLegacySignature {
+            signatures: m.signatures.clone(),
+            roaring: bitmap_to_roaring(m.bitmap),
+            bitmap: m.bitmap,
+            public_key: m.public_key.clone(),
+        }
+    }
+
+    /// The current form, as sui-types converts it to verify.
+    pub fn to_multisig(&self) -> Result<MultisigSignature, Error> {
+        Ok(MultisigSignature {
+            signatures: self.signatures.clone(),
+            bitmap: self.bitmap,
+            public_key: self.public_key.clone(),
+        })
+    }
+
+    /// The members' signatures, in member order.
+    pub fn signatures(&self) -> &[MultisigMemberSignature] {
+        &self.signatures
+    }
+
+    /// The bitmap of the members who signed (decoded from the roaring
+    /// bitmap).
+    pub fn bitmap(&self) -> u16 {
+        self.bitmap
+    }
+
+    /// The serialized roaring bitmap.
+    pub fn roaring_bitmap(&self) -> &[u8] {
+        &self.roaring
+    }
+
+    /// The public key.
+    pub fn public_key(&self) -> &MultisigPublicKey {
+        &self.public_key
+    }
+
+    /// The serialized signature: `0x03` and the BCS.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut v = vec![MULTISIG_FLAG];
+        self.signatures.encode(&mut v);
+        v.put_bytes(&self.roaring);
+        v.put_len(self.public_key.members.len());
+        for m in &self.public_key.members {
+            v.put_str(&legacy_key_string(&m.public_key));
+            v.put_u8(m.weight);
+        }
+        v.put_u16(self.public_key.threshold);
+        v
+    }
+
+    /// Parses the serialized signature, checking it as sui-types does: a
+    /// bitmap of members below [`MAX_MULTISIG_MEMBERS`], one to as many
+    /// signatures as members, and a valid committee ([`Error::InvalidData`]
+    /// otherwise).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        let (&flag, body) = bytes.split_first().ok_or(Error::InvalidLength)?;
+        if flag != MULTISIG_FLAG {
+            return Err(Error::UnsupportedKeyType);
+        }
+        let mut r = Reader::new(body);
+        let signatures: Vec<MultisigMemberSignature> = Vec::decode(&mut r)?;
+        let roaring = r.bytes()?.to_vec();
+        let members = r.vec(|r| {
+            Ok(MultisigMember::new(
+                legacy_key_from_string(r.str()?)?,
+                r.u8()?,
+            ))
+        })?;
+        let threshold = r.u16()?;
+        r.finish()?;
+        let bitmap = roaring_to_bitmap(&roaring)?;
+        let public_key = MultisigPublicKey::new(members, threshold)?;
+        if signatures.is_empty() || signatures.len() > public_key.members.len() {
+            return Err(Error::InvalidData);
+        }
+        Ok(MultisigLegacySignature {
+            signatures,
+            roaring,
+            bitmap,
+            public_key,
         })
     }
 }
@@ -981,6 +1270,8 @@ pub enum GenericSignature {
     /// An ML-DSA-65 signature (flag 7): the signature and the public key,
     /// after the flag.
     MlDsa65(Vec<u8>),
+    /// A multisig in the legacy format (flag 3).
+    MultisigLegacy(MultisigLegacySignature),
 }
 
 impl From<Signature> for GenericSignature {
@@ -1002,17 +1293,26 @@ impl GenericSignature {
                 v.extend_from_slice(body);
                 v
             }
+            GenericSignature::MultisigLegacy(m) => m.to_bytes(),
         }
     }
 
     /// Parses the serialized form; fails with
     /// [`Error::UnsupportedKeyType`] for an unknown flag (or BLS, flag 4,
     /// which users do not sign with), and as the decoders of each kind do.
+    /// A multisig that does not decode is tried in the legacy format.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         let (&flag, body) = bytes.split_first().ok_or(Error::InvalidLength)?;
         Ok(match flag {
             0..=2 => GenericSignature::Simple(Signature::from_bytes(bytes)?),
-            MULTISIG_FLAG => GenericSignature::Multisig(MultisigSignature::from_bcs(body)?),
+            MULTISIG_FLAG => match MultisigSignature::from_bcs(body) {
+                Ok(m) => GenericSignature::Multisig(m),
+                // sui-types falls back to the legacy format
+                Err(e) => match MultisigLegacySignature::from_bytes(bytes) {
+                    Ok(m) => GenericSignature::MultisigLegacy(m),
+                    Err(_) => return Err(e),
+                },
+            },
             ZKLOGIN_FLAG => GenericSignature::ZkLogin(ZkLoginAuthenticator::from_bytes(bytes)?),
             PASSKEY_FLAG => GenericSignature::Passkey(PasskeyAuthenticator::from_bytes(bytes)?),
             MLDSA65_FLAG => {
@@ -1039,13 +1339,44 @@ impl GenericSignature {
                 h.update(&body[MLDSA65_SIGNATURE_LEN..]);
                 Ok(Address(h.finalize()))
             }
+            GenericSignature::MultisigLegacy(m) => Ok(m.public_key.address()),
         }
     }
 
     /// Verifies the signature of a 32-byte intent digest. Fails with
     /// [`Error::InvalidSignature`] if it does not verify, and with
-    /// [`Error::UnsupportedScheme`] for zkLogin and ML-DSA-65 signatures.
+    /// [`Error::UnsupportedScheme`] for zkLogin signatures, which need the
+    /// providers' keys ([`verify_digest_with_jwks`](Self::verify_digest_with_jwks)).
     pub fn verify_digest(&self, digest: &[u8; 32]) -> Result<(), Error> {
+        self.verify_digest_ctx(digest, None)
+    }
+
+    /// Verifies the signature of a 32-byte intent digest, zkLogin ones (on
+    /// their own or in a multisig) against the OpenID providers' RSA keys
+    /// and the verifying key of `env` (see
+    /// [`ZkLoginAuthenticator::verify_digest`]; the max epoch is the
+    /// caller's to check).
+    pub fn verify_digest_with_jwks(
+        &self,
+        digest: &[u8; 32],
+        jwks: &[super::zklogin::RsaJwk],
+        env: super::zklogin::ZkLoginEnv,
+    ) -> Result<(), Error> {
+        self.verify_digest_ctx(digest, Some((jwks, env)))
+    }
+
+    /// [`verify_digest_with_jwks`](Self::verify_digest_with_jwks) for a
+    /// transaction, given its BCS.
+    pub fn verify_transaction_with_jwks(
+        &self,
+        tx_bcs: &[u8],
+        jwks: &[super::zklogin::RsaJwk],
+        env: super::zklogin::ZkLoginEnv,
+    ) -> Result<(), Error> {
+        self.verify_digest_with_jwks(&super::transaction_signing_digest(tx_bcs), jwks, env)
+    }
+
+    fn verify_digest_ctx(&self, digest: &[u8; 32], zk: ZkContext<'_>) -> Result<(), Error> {
         match self {
             GenericSignature::Simple(s) => {
                 if s.verify_digest(digest) {
@@ -1056,10 +1387,16 @@ impl GenericSignature {
                     Err(Error::InvalidSignature)
                 }
             }
-            GenericSignature::Multisig(m) => m.verify_digest(digest),
+            GenericSignature::Multisig(m) => m.verify_digest_ctx(digest, zk),
+            GenericSignature::MultisigLegacy(m) => m.to_multisig()?.verify_digest_ctx(digest, zk),
             GenericSignature::Passkey(p) => p.verify_digest(digest),
-            GenericSignature::ZkLogin(_) | GenericSignature::MlDsa65(_) => {
-                Err(Error::UnsupportedScheme)
+            GenericSignature::ZkLogin(z) => match zk {
+                Some((jwks, env)) => z.verify_digest(digest, jwks, env),
+                None => Err(Error::UnsupportedScheme),
+            },
+            GenericSignature::MlDsa65(body) => {
+                let (sig, pk) = body.split_at(MLDSA65_SIGNATURE_LEN);
+                verify_mldsa65(pk, sig, digest)
             }
         }
     }

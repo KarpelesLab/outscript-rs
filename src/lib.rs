@@ -353,6 +353,8 @@ pub mod zcash;
 pub mod zcash_builder;
 #[cfg(feature = "zcash")]
 pub mod zcashtx;
+#[cfg(all(feature = "alloc", any(feature = "sui", feature = "aptos")))]
+mod zkp;
 
 #[cfg(all(feature = "alloc", feature = "bitcoin"))]
 pub mod btcscript;

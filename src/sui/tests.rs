@@ -656,6 +656,70 @@ mod multisigs {
     }
 
     #[test]
+    fn legacy_multisig() {
+        // built with independent implementations run locally: pyroaring
+        // 1.2.0 (CRoaring) for the roaring bitmaps, pyca/cryptography for
+        // the ed25519 keys (seeds of ones, twos and threes) and signatures,
+        // over the transaction bytes 0..40; the three keys weigh 1 each,
+        // threshold 2; members 0 and 2 sign
+        let tx: Vec<u8> = (0..40).collect();
+        let sig = hex::decode("030200fbdb7aa0ca31201cdcc6f84e49a5d761242fc3bad2aaa6932d09f3243b9706ecc5ad57a65b1b3548d74bb09ede834f7c2282490b6dab0f07ced69302d1053804007abf6dff90c3851f3c191123efe99128723fe01da86b1045e71adc39e2886fd4d6312ba106d732dda9ec74b751d5f61e4ec310e37de538e19877c40e830d3a04143a30000001000000000001001000000000000200032c4149714934393130436647562f564c624c54793658584c4b5a776d2f485a5153472f4e306941473044323963012c414945356477366f6652646656714e555a734e4d66737a4c6a597152744f34336f6c33324431755079624f55012c414f314a4b4d596f30634c4736756b444f4a425a6c57457057536336584750354e6a624252685373687a6652010200").unwrap();
+        let g = GenericSignature::from_bytes(&sig).unwrap();
+        let GenericSignature::MultisigLegacy(m) = &g else {
+            panic!("legacy")
+        };
+        assert_eq!(m.bitmap(), 0b101);
+        assert_eq!(
+            m.roaring_bitmap(),
+            hex::decode("3a30000001000000000001001000000000000200").unwrap()
+        );
+        assert_eq!(g.to_bytes(), sig);
+        // the same committee in the current format, and its address
+        let keys: Vec<_> = (1..=3u8)
+            .map(|i| MultisigMember::from_key(&PrivateKey::ed25519([i; 32]), 1).unwrap())
+            .collect();
+        let pk = MultisigPublicKey::new(keys, 2).unwrap();
+        assert_eq!(m.public_key(), &pk);
+        assert_eq!(g.address().unwrap(), pk.address());
+        g.verify_transaction(&tx).unwrap();
+        assert_eq!(g.verify_transaction(&tx[1..]), Err(Error::InvalidSignature));
+        // converting both ways
+        let current = m.to_multisig().unwrap();
+        assert_eq!(MultisigLegacySignature::from_multisig(&current), *m);
+        GenericSignature::Multisig(current)
+            .verify_transaction(&tx)
+            .unwrap();
+        // all three sign, the bitmap in a run container (pyroaring's
+        // `run_optimize` on 0..10 and on 1, 3..=8), the empty bitmap, and
+        // a value out of range
+        let sig = hex::decode("030300fbdb7aa0ca31201cdcc6f84e49a5d761242fc3bad2aaa6932d09f3243b9706ecc5ad57a65b1b3548d74bb09ede834f7c2282490b6dab0f07ced69302d105380400ee715f51b7f94379aeeceb3c50fc4570150063aba29ef1a7536ad811170d9c1dce1d3dbc172c4f2f3519a1e53a4c7a33c021b6b55aca4b7ac63c39064b78ab0c007abf6dff90c3851f3c191123efe99128723fe01da86b1045e71adc39e2886fd4d6312ba106d732dda9ec74b751d5f61e4ec310e37de538e19877c40e830d3a04163a300000010000000000020010000000000001000200032c4149714934393130436647562f564c624c54793658584c4b5a776d2f485a5153472f4e306941473044323963012c414945356477366f6652646656714e555a734e4d66737a4c6a597152744f34336f6c33324431755079624f55012c414f314a4b4d596f30634c4736756b444f4a425a6c57457057536336584750354e6a624252685373687a6652010200").unwrap();
+        let g = GenericSignature::from_bytes(&sig).unwrap();
+        g.verify_transaction(&tx).unwrap();
+        assert_eq!(g.to_bytes(), sig);
+        let roaring = |h: &str| super::super::multisig::roaring_to_bitmap(&hex::decode(h).unwrap());
+        assert_eq!(roaring("3b3000000100000900010000000900"), Ok(0x3ff));
+        assert_eq!(
+            roaring("3b300000010000060002000100000003000500"),
+            Ok(0b1_1111_1010)
+        );
+        assert_eq!(roaring("3a30000000000000"), Ok(0));
+        assert_eq!(
+            roaring("3a300000020000000000000001000000180000001a00000000007011"),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(roaring("3a3000"), Err(Error::InvalidData));
+        // a repeated value, an unsorted array
+        assert_eq!(
+            roaring("3a30000001000000000001001000000000000000"),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(
+            roaring("3a30000001000000000001001000000002000000"),
+            Err(Error::InvalidData)
+        );
+    }
+
+    #[test]
     fn multisig_with_zklogin() {
         // multisig.test.ts: zkLogin identifiers in a multisig
         let pk4 =
@@ -714,11 +778,39 @@ mod multisigs {
         let expected = "AwIAcAEsWrZtlsE3AdGUKJAPag8Tu6HPfMW7gEemeneO9fmNGiJP/rDZu/tL75lr8A22eFDx9K2G1DL4v8XlmuTtCgOaBwUDTTE3MzE4MDg5MTI1OTUyNDIxNzM2MzQyMjYzNzE3OTMyNzE5NDM3NzE3ODQ0MjgyNDEwMTg3OTU3OTg0NzUxOTM5OTQyODk4MjUxMjUwTTExMzczOTY2NjQ1NDY5MTIyNTgyMDc0MDgyMjk1OTg1Mzg4MjU4ODQwNjgxNjE4MjY4NTkzOTc2Njk3MzI1ODkyMjgwOTE1NjgxMjA3ATEDAkw1OTM5ODcxMTQ3MzQ4ODM0OTk3MzYxNzIwMTIyMjM4OTgwMTc3MTUyMzAzMjc0MzExMDQ3MjQ5OTA1OTQyMzg0OTE1NzY4NjkwODk1TDQ1MzM1NjgyNzExMzQ3ODUyNzg3MzEyMzQ1NzAzNjE0ODI2NTE5OTY3NDA3OTE4ODgyODU4NjQ5NjY4ODQwMzI3MTcwNDk4MTE3MDgCTTEwNTY0Mzg3Mjg1MDcxNTU1NDY5NzUzOTkwNjYxNDEwODQwMTE4NjM1OTI1NDY2NTk3MDM3MDE4MDU4NzcwMDQxMzQ3NTE4NDYxMzY4TTEyNTk3MzIzNTQ3Mjc3NTc5MTQ0Njk4NDk2MzcyMjQyNjE1MzY4MDg1ODAxMzEzMzQzMTU1NzM1NTExMzMwMDAzODg0NzY3OTU3ODU0AgExATADTTE1NzkxNTg5NDcyNTU2ODI2MjYzMjMxNjQ0NzI4ODczMzM3NjI5MDE1MjY5OTg0Njk5NDA0MDczNjIzNjAzMzUyNTM3Njc4ODEzMTcxTDQ1NDc4NjY0OTkyNDg4ODE0NDk2NzYxNjExNTgwMjQ3NDgwNjA0ODUzNzMyNTAwMjk0MjM5MDQxMTMwMTc0MjI1MzkwMzcxNjI1MjcBMTF3aWFYTnpJam9pYUhSMGNITTZMeTlwWkM1MGQybDBZMmd1ZEhZdmIyRjFkR2d5SWl3AjJleUpoYkdjaU9pSlNVekkxTmlJc0luUjVjQ0k2SWtwWFZDSXNJbXRwWkNJNklqRWlmUU0yMDc5NDc4ODU1OTYyMDY2OTU5NjIwNjQ1NzAyMjk2NjE3Njk4NjY4ODcyNzg3NjEyODIyMzYyODExMzkxNjM4MDkyNzUwMjczNzkxMQoAAAAAAAAAYQAR6ZEOSb8am6giraofTNFOXN6N5etgegC1TsTKup7HNMtyZWPBn9WaDwPe+naJustyRgVE7K8umsX6h3Fa7UQMucbuFjDvPnERRKZI2wa7sihPcnTPvuU//O5QPMGkkgADAAIADX2rNYyNrapO+gBJp1sHQ2VVsQo2ghm7aA9wVxNJ13UBAzwbaHR0cHM6Ly9pZC50d2l0Y2gudHYvb2F1dGgyLflu6Eag/zG3tLd5CtZRYx9p1t34RovVSn/+uHFiYfcBAQA=";
         assert_eq!(combined.to_string(), expected);
         assert_eq!(expected.parse::<GenericSignature>().unwrap(), combined);
-        // the zkLogin member's proof does not verify here
+        // the zkLogin member's proof needs the provider's key
         assert_eq!(
             combined.verify_transaction(&tx),
             Err(Error::UnsupportedScheme)
         );
+        // with Twitch's key `1` (fastcrypto-zkp's `zk_login_tests.rs`
+        // `TWITCH_JWK_BYTES`, at a7e883038d2d92f0aacb49cff33f3cd140cd6e85),
+        // the fixture's proof verifies under the development key
+        {
+            use crate::sui::zklogin::{RsaJwk, ZkLoginEnv};
+            let jwk = RsaJwk::new(
+                "https://id.twitch.tv/oauth2",
+                "1",
+                "RS256",
+                "6lq9MQ-q6hcxr7kOUp-tHlHtdcDsVLwVIw13iXUCvuDOeCi0VSuxCCUY6UmMjy53dX00ih2E4Y4UvlrmmurK0eG26b-HMNNAvCGsVXHU3RcRhVoHDaOwHwU72j7bpHn9XbP3Q3jebX6KIfNbei2MiR0Wyb8RZHE-aZhRYO8_-k9G2GycTpvc-2GBsP8VHLUKKfAs2B6sW3q3ymU6M0L-cFXkZ9fHkn9ejs-sqZPhMJxtBPBxoUIUQFTgv4VXTSv914f_YkNw-EjuwbgwXMvpyr06EyfImxHoxsZkFYB-qBYHtaMxTnFsZBr6fn8Ha2JqT1hoP7Z5r5wxDu3GQhKkHw",
+                "AQAB",
+            )
+            .unwrap();
+            let jwks = [jwk];
+            combined
+                .verify_transaction_with_jwks(&tx, &jwks, ZkLoginEnv::Test)
+                .unwrap();
+            zk.verify_transaction_with_jwks(&tx, &jwks, ZkLoginEnv::Test)
+                .unwrap();
+            assert_eq!(
+                zk.verify_transaction_with_jwks(&tx, &jwks, ZkLoginEnv::Prod),
+                Err(Error::InvalidSignature)
+            );
+            assert_eq!(
+                combined.verify_transaction_with_jwks(&tx[1..], &jwks, ZkLoginEnv::Test),
+                Err(Error::InvalidSignature)
+            );
+        }
         // the ed25519 member alone reaches the threshold
         let alone = MultisigSignature::combine(&pk, &[s6.into()]).unwrap();
         GenericSignature::Multisig(alone)
@@ -837,6 +929,7 @@ mod mainnet_signatures {
     use super::super::multisig::*;
     use super::super::tx::TransactionData;
     use super::*;
+    use crate::bcs::Bcs;
 
     fn check(text: &str) -> (GenericSignature, Address) {
         let mut l = text.lines();
@@ -871,10 +964,45 @@ mod mainnet_signatures {
     #[test]
     fn mldsa65() {
         // the sender is not the key's own address (BLAKE2b-256 of 0x07 and
-        // the key); presumably an address alias, not checked here
-        let (g, sender) = check(include_str!("testdata/mainnet-mldsa65"));
+        // the key, sui-types' `From<&PublicKey> for SuiAddress` at
+        // f372accfe1522f463d66a76d0bceb1cbcdb951a2): Sui accepts the
+        // signature of one of the sender's address aliases
+        // (`verify_sender_signed_data_message_signatures`)
+        let text = include_str!("testdata/mainnet-mldsa65");
+        let (g, sender) = check(text);
         assert!(matches!(g, GenericSignature::MlDsa65(_)));
         assert_ne!(g.address().unwrap(), sender);
-        assert_eq!(g.verify_transaction(&[]), Err(Error::UnsupportedScheme));
+        let tx = TransactionData::from_base64(text.lines().nth(2).unwrap())
+            .unwrap()
+            .to_bcs();
+        g.verify_transaction(&tx).unwrap();
+        assert_eq!(g.verify_transaction(&tx[1..]), Err(Error::InvalidSignature));
+        let mut bad = g.to_bytes();
+        bad[10] ^= 1;
+        assert_eq!(
+            GenericSignature::from_bytes(&bad)
+                .unwrap()
+                .verify_transaction(&tx),
+            Err(Error::InvalidSignature)
+        );
+        // in a multisig, alone or with an ed25519 key
+        let GenericSignature::MlDsa65(body) = &g else {
+            unreachable!()
+        };
+        let member = MultisigMemberPublicKey::MlDsa65(body[3309..].to_vec());
+        let k = PrivateKey::ed25519([7; 32]);
+        let pk = MultisigPublicKey::new(
+            vec![
+                MultisigMember::new(member, 1),
+                MultisigMember::from_key(&k, 1).unwrap(),
+            ],
+            2,
+        )
+        .unwrap();
+        let s = k.sign_transaction(&tx).unwrap();
+        let m = MultisigSignature::combine(&pk, &[g.clone(), s.into()]).unwrap();
+        let m = GenericSignature::Multisig(m);
+        m.verify_transaction(&tx).unwrap();
+        assert_eq!(m.verify_transaction(&tx[1..]), Err(Error::InvalidSignature));
     }
 }
