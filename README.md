@@ -1066,6 +1066,7 @@ let hash = signed.hash();
 
 Scripts, multisig and orderless payloads, and multi-agent, fee-payer and
 multi-key authenticators fail to decode with an error.
+
 ### TON
 
 `ton::Address` reads and writes TON addresses in both forms, the raw
