@@ -28,8 +28,11 @@
 //!   `SignedTransaction`, encoded and decoded byte for byte; and `auth`:
 //!   every transaction and account authenticator (ed25519, multi-ed25519,
 //!   single-key, multi-key, multi-agent, fee payer, account abstraction),
-//!   verified as the chain does for ed25519, secp256k1 and WebAuthn keys;
-//!   keyless and SLH-DSA ones are decoded but not verified.
+//!   verified as the chain does for ed25519, secp256k1, WebAuthn and
+//!   SLH-DSA-SHA2-128s keys; and `keyless`: keyless (OpenID) keys and
+//!   signatures, verified against the chain's keyless state (the
+//!   providers' RSA keys, the Groth16 verifying key, the configuration),
+//!   which the caller supplies.
 //!
 #![cfg_attr(feature = "alloc", doc = "```")]
 #![cfg_attr(not(feature = "alloc"), doc = "```ignore")]

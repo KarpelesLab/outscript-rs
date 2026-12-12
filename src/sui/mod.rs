@@ -15,9 +15,11 @@
 //!   transaction [`Digest`] (its id) is the BLAKE2b-256 of
 //!   `"TransactionData::" || bcs`, written in base58.
 //! - With `alloc`, `multisig`: multisig signatures (their addresses,
-//!   combining and verifying), zkLogin signatures (decoded, with their
-//!   addresses, not verified) and passkey signatures (verified), in a
-//!   `GenericSignature` of any user signature.
+//!   combining and verifying, in the current and the legacy format),
+//!   zkLogin, passkey and ML-DSA-65 signatures, all verified, in a
+//!   `GenericSignature` of any user signature; and `zklogin`: zkLogin
+//!   addresses from OpenID claims, and the proofs' verification against
+//!   the providers' RSA keys, which the caller supplies.
 //! - With `alloc`, `tx`: `TransactionData` V1, a programmable transaction
 //!   (pure and object inputs; `SplitCoins`, `TransferObjects`,
 //!   `MergeCoins`, `MoveCall`, `Publish`, `MakeMoveVec` and `Upgrade`),
