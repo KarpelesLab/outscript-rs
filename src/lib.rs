@@ -210,6 +210,8 @@ pub mod btcraw;
 pub mod cardano;
 #[cfg(feature = "cardano")]
 pub mod cardano_derive;
+#[cfg(feature = "bitcoin")]
+pub mod cashtoken;
 pub mod crypto;
 #[cfg(feature = "cryptonote")]
 pub mod cryptonote;

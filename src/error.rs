@@ -227,6 +227,10 @@ pub enum Error {
     Base64(crate::base64::Error),
     /// A bech32 or CashAddr error.
     Bech32(crate::bech32::Error),
+    /// An invalid Bitcoin Cash token prefix (see
+    /// [`cashtoken`](crate::cashtoken)).
+    #[cfg(feature = "bitcoin")]
+    CashToken(crate::cashtoken::Error),
     /// A UR or bytewords error.
     #[cfg(feature = "bcur")]
     Bcur(crate::bcur::Error),
@@ -387,6 +391,8 @@ impl core::fmt::Display for Error {
             Error::Base58(e) => e.fmt(f),
             Error::Base64(e) => e.fmt(f),
             Error::Bech32(e) => e.fmt(f),
+            #[cfg(feature = "bitcoin")]
+            Error::CashToken(e) => e.fmt(f),
             #[cfg(feature = "bcur")]
             Error::Bcur(e) => e.fmt(f),
             #[cfg(feature = "bbqr")]
@@ -444,6 +450,16 @@ impl From<crate::bech32::Error> for Error {
         match e {
             crate::bech32::Error::BufferTooSmall => Error::BufferTooSmall,
             e => Error::Bech32(e),
+        }
+    }
+}
+
+#[cfg(feature = "bitcoin")]
+impl From<crate::cashtoken::Error> for Error {
+    fn from(e: crate::cashtoken::Error) -> Self {
+        match e {
+            crate::cashtoken::Error::BufferTooSmall => Error::BufferTooSmall,
+            e => Error::CashToken(e),
         }
     }
 }
