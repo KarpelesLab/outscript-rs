@@ -24,7 +24,7 @@ name = "outscript"
 # Chains are opt-in: each chain feature enables its modules, formats and
 # address codecs, and pulls in only the curve arithmetic it needs. The default
 # enables every chain.
-default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "stellar", "monero", "zano", "xrp", "bcur", "bbqr", "bip39", "bip32"]
+default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "stellar", "monero", "zano", "xrp", "kaspa", "bcur", "bbqr", "bip39", "bip32"]
 # `std` forwards to the optional crates only when something else enables them.
 std = [
     "alloc",
@@ -94,6 +94,11 @@ zano = ["cryptonote"]
 # accounts may hold either kind of key. SHA-512Half and RIPEMD-160 come with
 # purecrypto's `hash`.
 xrp = ["secp256k1", "ed25519"]
+# Kaspa: the `kaspa` module (`kaspa:` addresses and their scripts, Schnorr
+# and ECDSA keys, transaction ids, hashes and signature hashes, P2PK
+# signing, and with `alloc` `KaspaTx`; with `serde`, its RPC JSON form).
+# BLAKE2b and BLAKE3 keyed hashing come with purecrypto's `hash`.
+kaspa = ["secp256k1"]
 
 # --- shared chain foundations (enabled by the chains above) ---
 # The `cryptonote` module, common to the CryptoNote family (Monero, Zano):

@@ -1,0 +1,609 @@
+{
+ "_source": "Kaspa mainnet. `rpc`: the transaction as kaspad's RPC returns it (protowire JSON form), copied verbatim from https://api.kaspa.org/blocks?lowHash=59138606341c555a1b1987ff57d4f4238ca656efbbd985a386d8f469abc231ac&includeBlocks=true&includeTransactions=true (fetched 2026-12-13); `verboseData.transactionId` and `verboseData.hash` are the node's. `utxos`: the spent outputs, from https://api.kaspa.org/transactions/{id}?inputs=true&outputs=true&resolve_previous_outpoints=full (`previous_outpoint_resolved`: amount and script; that API omits the script version, which is 0 for these standard scripts).",
+ "transactions": [
+  {
+   "id": "cf08efdfd6f75d58f7decbe4e02a0f7a3b58dcd09c8e9696fa0e2367b46b56c7",
+   "rpc": {
+    "inputs": [
+     {
+      "previousOutpoint": {
+       "transactionId": "d8a57f4f63d28787dbed82a39b1701251f1026056b1ccdf69dfedc4888c0e666",
+       "index": 1
+      },
+      "signatureScript": "410ac98e0d1aeb4a503ee2e625d3c1a55f6a2df859f61e827dca3aebbc6d6ac5846bae096582108fe54e4dc3f7a10a7131f3f96c5b52fa75aca49d30dd97e750dc01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "a39a7cb8e0d8b34711fdec64c51c877b5c4245c106e0c25339e650f38f5e31ec",
+       "index": 0
+      },
+      "signatureScript": "418ff38bc652d492a63b13f1bc55fc26b662b4523be9b87629495b53b7f4b9e51863a5ae5687d1a6bdb7a04a151b2c81c851c5f40c1aed0d06d7e3b0bb175de96501",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "6a3e65bdbf8c7add3302bbd41883d9d5586d6bd23e25ad71cb9d3f7e25e505dc",
+       "index": 0
+      },
+      "signatureScript": "415dab24048eb6ab9ff87425f81f07ab41630729fb48decfb342c5caef716aa6300527735742e7a4986b0f1e86827c434cf216f4ab69ae1cb316860215570d3f7001",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "2b763ee7e4f88aeddf1cd78b5eceec097867e3dde195253df0652de69abafbfe",
+       "index": 0
+      },
+      "signatureScript": "411e64187d57c359039a5937ce7518577a42ea631f90669d7a31aa7b1752aa6c974560e048fad2bb648974d61596f717ebf928e864dde7432db6c0a33497476f0a01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "c7c1377f863c40069e162937a72ac71f402ea3768423ea4621e76049af499c68",
+       "index": 0
+      },
+      "signatureScript": "410cfdc064c789d91e53d1a14329f54c0690d4122ee84f2a3324b347968f5ef55e1ba5bfc4212d7a805a32b46c334fab75e6ffa0138f7da1ea8e563be397ec7a2f01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "b71f66e4f3b1a8be1a3cdfff67f3da7c2ebefe6e77fc078f80f014f7ca43925d",
+       "index": 0
+      },
+      "signatureScript": "41afbab690d80cb8b20b8370058d5fd2d8c804a196440f0444b47e098e5db7b32dd5de1032d341945c77d201c414a46f52d87cab5bcfac6884ce9c0f7dc8771eef01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "3197e486acfc9316199b57e3abc07e8c7d0deb266aa44639cc48b58d31c33fbf",
+       "index": 0
+      },
+      "signatureScript": "415b87836f83b4c69b261a90e2f1f42e13d298646432a97f12c7580a663548ccde2b0f87af087ee72d9c82f35a1ce7c6b0a1a800d23702643325703a0a9592920e01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "5d3f40c937987fd417964cc81790976b61a5791253ba3851e7e44cbec3626d26",
+       "index": 0
+      },
+      "signatureScript": "41550a03f22387cf339b72973b564e64d98691070c5c5a21f21759b207ca6ca91e0d229d20df81fa9d872366551d69d0e38a3083f2c62395fd6e12bf1277f27be601",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "89d1e798a4f410f6652e35daca0a2591108e9a0159578b32f55acc9d998865ed",
+       "index": 0
+      },
+      "signatureScript": "41cc24a592b8491908212ae5b113932476a9f841526ad7bbd70eb949727ea614d346a0d19161d74da2c215138018f137a738f47be26daf271a3c2c7a7c2e4bb11201",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "c81cdcd649e5d206b1ce75fb23aaea75c536b5797121e62df05245b8af3af5e0",
+       "index": 0
+      },
+      "signatureScript": "4198646e6bd354a475208a5d159b196b0c752e9610429934471db230636ae563966d23d304356451de3acbd98e84f4429fbb7665f69d6110f222bc6f0777cfdc9d01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "5ee780685ede9f85ab7fce6937b87f6ee6a19c8bbafe4aeffd6dbc1b751b29e0",
+       "index": 0
+      },
+      "signatureScript": "4165be7891c27d292ac02489451d902c3b927fb549aff1aec19f33ea1f12c283e784852ea97242841c282a926dd03bb19fa3dafcf45256053b4551423739528da701",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "4446297cb03f8a8bc893b03a2a31f877d11d7bb0c745df864aa6ba1b1980d6a2",
+       "index": 0
+      },
+      "signatureScript": "41e1ed35162205a78318550a64de60297627bd251f092533cb266d80c847e9bf76554579a7f94f74b844cdd54d857aab7bae8f5ce915005449c829d6d90efd811001",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "c67c2ac1bb1d5360c1be43debf7c58a6966b2a3ed92a51a88d86909a5bfe6119",
+       "index": 0
+      },
+      "signatureScript": "413944d34e1d6e3430cd98bbc9509ba608c6472e6ceebf590597fe4962b39d54a63d3e44d048366918703bd187ca1a67522163fdfee8e36181fd3601d5070ebd7601",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "9762bd4ea7698e5ac6a0af0336218f85cccd870ae0b06869fc4bcb350e661f82",
+       "index": 0
+      },
+      "signatureScript": "41485365180dfa5766218b80f67a52a8d3b22cc45497d0266572c9c1af2943cd482797ca6b6467e01d7cf11abf9098d271d992e8ed00458ece65ad20999b67478001",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "00b77a4e34869928436b826c9d9639936d8d50ec154c7092eb6b3bc0f78bb2ba",
+       "index": 0
+      },
+      "signatureScript": "41ba15d74bb7184c7daecb0de33d8bcfc39c740abbe1e0695860114c4657f5fa55cda364dabd8f8e627c7f86f4584b2d5006ec3762c6d331af5e657a41ab05fe7401",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "0eef1e9c76a339db75368d3ee96dfe97d62247c483e32f1d42c0d14a108dd991",
+       "index": 0
+      },
+      "signatureScript": "4194d372ceebdf74d04f329fdfc958027d3bcd6a29ad3f406ceb8cfe0960b73f0beb0f95d8ff1bddf16a691cc5056d12db5abb32c7cd32a7d6bb7128825d43c0b601",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "d0a9373d25fb3df29e8e1122f50c781a0570727a248b67bc43ba3732d523ef2a",
+       "index": 0
+      },
+      "signatureScript": "415ad443fc5a18facd28b79352fdbab32ead6b72965cdc72b69923d78968ff2fbe89d451e473d72264f6676554ebad21d5f7846ae511d1ee975d0c8a46d016c95c01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "3810fc2c0ae78ca6b7840dd90d62db27866be8b14d7cd888469ca6d495535ff6",
+       "index": 0
+      },
+      "signatureScript": "41e57741df62d77f58b37007d25786beec379fffe491ded37a4df81331066bd6870dd0342491ffac491beecb94cd79f105cf11f1d3bab2c49f9443cff186e0dd2d01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "cf40bc48fcb6a87bb2fd88962e30d3d710be6cf4159d4e2f50c1054557e8631e",
+       "index": 0
+      },
+      "signatureScript": "41da26ff1aa8f9d2344506a94b1a6cfd317d1db9b5097a610dde1468b5beb8d79fa115350a6569fee4231dfaf43c895adf44ebf7b7366debb1c464f054f18b9c9d01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "e67dc63ff936298efbdfc21d05be11fa1de914058b9cefd6d42e5224eef6b8ca",
+       "index": 0
+      },
+      "signatureScript": "41dabebf7403834b01631cc4644c32102208e31a0dfeddf86dfa67111743f8cd60280f66d1874c3347645f7adfd788a59a34828df8a9bb56d6b1ce717d693c88ac01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "79f7da698809d2d0bae0a5a4dc982a148ebf1a307d3be44f646eb3f641b90438",
+       "index": 0
+      },
+      "signatureScript": "413fd0f812a83b88e3ec82afc6ac0322b048f8e59b819d7c249e2df822a6577769be12a80b66a575005ecc165f51db8cc036b09339f99042ce1d49ad4d07a1aee501",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "9d0cc7005ab3d63cd23d4b641e6ea6c8f910af6e731afdc3a3b117ce68bc5f1b",
+       "index": 0
+      },
+      "signatureScript": "418f364b9cb6a3140618276ab706deeeb19df5d8ab168d18aef12f7d7b85e5ed1e415141a61bccdd9361a9cdfd0a9e880023e41e192476a22100d99e3b8a97194301",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "ea48b2eaff107cc14dd06846004dade5fb5e5e8c3ee12b0a6085f381c902e3ab",
+       "index": 0
+      },
+      "signatureScript": "41465020e36fc972a7bb2baab6ed20a5b93ed15260f226757f6a783cb3e4d700c4d8ecbfb18a452bbe300ffe045c87e3d84ea09360fc271b0929f57d611281913601",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "aa99d8716dabb46c951ea8688e605e926d829603aba90dc2a4577843b70441db",
+       "index": 0
+      },
+      "signatureScript": "418c1406ea29b5fad003f88ce0b9138aa85b1eb1efd28affb12693f8e2f5c8840e0bf82082778541ccfeb932bbb4989ce67041423550efaef70511271a720bdd6c01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "cfc912d6076ae7e4b8a47618e61ee595308fcb42a33f331d9f607307841720c2",
+       "index": 0
+      },
+      "signatureScript": "41c8a1a773591e34a7a9045c903acfa69db5e7bd296881b817176a66aa378d07c5f99ec30c03e027f0920f893f5e911dc7b69f63d8115b9facc6c82e91652ca2ac01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "2cf9e9227c6a4cfcf8550e884f86a0033843c5d87b7f43b59050221f5941cb56",
+       "index": 0
+      },
+      "signatureScript": "41abad01175393cd41e815d26ef60fdb5205c524e5237d43fe11ba9100851facfea33a47906d629a9f0dafbbb8901822f2b397f8b8f5a3276bdb9f900081d9871601",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "2171083f025ca0bbfdebdac2091ef8403e3f11791476659aa91d5e0e18694e48",
+       "index": 0
+      },
+      "signatureScript": "41a7fa6b050ca9dde604aa4b7720478cb9642c902b0eba9839b5c05ad758a36a09e1e85519e9c302d77fc9e2fc1d7039acc3de5b3b4db492bcae88ac31f33ad2e701",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "790fda42f17c92ea4523c09129375e9a0b23c512992c71c85b0dd3b17506866b",
+       "index": 0
+      },
+      "signatureScript": "4124816fe98f9bab9414331b3dcc0f33a7fe02cce0490439db2c03b9f397800f56206ca3430d45117d6118f1247b7b4f7ae1997049690187c28b51fa2a01eb4c7901",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "b9ef5b7a86ac6c096a532602310eeaac1575fbe76cd6948f24f41b913579c993",
+       "index": 0
+      },
+      "signatureScript": "4151c9787b76bcd2f19b9f128b7aaaa16a29fe35bbf1e729f93cca9b396fe524c5dd1d51b4d8360f038b9a27d1c4bf0b8d778c04e66e6f6312cdd06b6d47cba25b01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     }
+    ],
+    "outputs": [
+     {
+      "amount": 19895495599699,
+      "scriptPublicKey": {
+       "scriptPublicKey": "20927c93822a85b7fd571578fc024a220b6c01bd9fbbb93e3e37c0aa3203700268ac",
+       "version": 0
+      },
+      "verboseData": {
+       "scriptPublicKeyType": "pubkey",
+       "scriptPublicKeyAddress": "kaspa:qzf8eyuz92zm0l2hz4u0cqj2yg9kcqdan7amj037xlq25vsrwqpxsawtyd3je"
+      },
+      "covenant": null
+     }
+    ],
+    "subnetworkId": "0000000000000000000000000000000000000000",
+    "payload": "",
+    "verboseData": {
+     "transactionId": "cf08efdfd6f75d58f7decbe4e02a0f7a3b58dcd09c8e9696fa0e2367b46b56c7",
+     "hash": "5b475b2729f4da77ffab0ef15e9e9f6f4b9ee98fa5858ec417846ae446d68645",
+     "computeMass": 32928,
+     "blockHash": "b7da7d641e0fb340e998f91bb68b3b1faf833140ac18da37d30ae13ffee0fcf1",
+     "blockTime": 1797097947910
+    },
+    "lockTime": 0,
+    "gas": 0,
+    "mass": 0,
+    "version": 0
+   },
+   "utxos": [
+    {
+     "transaction_id": "d8a57f4f63d28787dbed82a39b1701251f1026056b1ccdf69dfedc4888c0e666",
+     "index": 1,
+     "amount": 4803341443928,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "a39a7cb8e0d8b34711fdec64c51c877b5c4245c106e0c25339e650f38f5e31ec",
+     "index": 0,
+     "amount": 1325138151849,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "6a3e65bdbf8c7add3302bbd41883d9d5586d6bd23e25ad71cb9d3f7e25e505dc",
+     "index": 0,
+     "amount": 1314968906491,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "2b763ee7e4f88aeddf1cd78b5eceec097867e3dde195253df0652de69abafbfe",
+     "index": 0,
+     "amount": 990593700000,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "c7c1377f863c40069e162937a72ac71f402ea3768423ea4621e76049af499c68",
+     "index": 0,
+     "amount": 907529200000,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "b71f66e4f3b1a8be1a3cdfff67f3da7c2ebefe6e77fc078f80f014f7ca43925d",
+     "index": 0,
+     "amount": 813054134041,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "3197e486acfc9316199b57e3abc07e8c7d0deb266aa44639cc48b58d31c33fbf",
+     "index": 0,
+     "amount": 700967909897,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "5d3f40c937987fd417964cc81790976b61a5791253ba3851e7e44cbec3626d26",
+     "index": 0,
+     "amount": 673498562129,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "89d1e798a4f410f6652e35daca0a2591108e9a0159578b32f55acc9d998865ed",
+     "index": 0,
+     "amount": 672220522931,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "c81cdcd649e5d206b1ce75fb23aaea75c536b5797121e62df05245b8af3af5e0",
+     "index": 0,
+     "amount": 669267172953,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "5ee780685ede9f85ab7fce6937b87f6ee6a19c8bbafe4aeffd6dbc1b751b29e0",
+     "index": 0,
+     "amount": 655700700000,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "4446297cb03f8a8bc893b03a2a31f877d11d7bb0c745df864aa6ba1b1980d6a2",
+     "index": 0,
+     "amount": 599252391389,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "c67c2ac1bb1d5360c1be43debf7c58a6966b2a3ed92a51a88d86909a5bfe6119",
+     "index": 0,
+     "amount": 593840867384,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "9762bd4ea7698e5ac6a0af0336218f85cccd870ae0b06869fc4bcb350e661f82",
+     "index": 0,
+     "amount": 559588200000,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "00b77a4e34869928436b826c9d9639936d8d50ec154c7092eb6b3bc0f78bb2ba",
+     "index": 0,
+     "amount": 523096700000,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "0eef1e9c76a339db75368d3ee96dfe97d62247c483e32f1d42c0d14a108dd991",
+     "index": 0,
+     "amount": 506713274047,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "d0a9373d25fb3df29e8e1122f50c781a0570727a248b67bc43ba3732d523ef2a",
+     "index": 0,
+     "amount": 463021928177,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "3810fc2c0ae78ca6b7840dd90d62db27866be8b14d7cd888469ca6d495535ff6",
+     "index": 0,
+     "amount": 434906338113,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "cf40bc48fcb6a87bb2fd88962e30d3d710be6cf4159d4e2f50c1054557e8631e",
+     "index": 0,
+     "amount": 362420535724,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "e67dc63ff936298efbdfc21d05be11fa1de914058b9cefd6d42e5224eef6b8ca",
+     "index": 0,
+     "amount": 359647200895,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "79f7da698809d2d0bae0a5a4dc982a148ebf1a307d3be44f646eb3f641b90438",
+     "index": 0,
+     "amount": 334438707814,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "9d0cc7005ab3d63cd23d4b641e6ea6c8f910af6e731afdc3a3b117ce68bc5f1b",
+     "index": 0,
+     "amount": 333510200000,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "ea48b2eaff107cc14dd06846004dade5fb5e5e8c3ee12b0a6085f381c902e3ab",
+     "index": 0,
+     "amount": 324888959403,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "aa99d8716dabb46c951ea8688e605e926d829603aba90dc2a4577843b70441db",
+     "index": 0,
+     "amount": 240326615919,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "cfc912d6076ae7e4b8a47618e61ee595308fcb42a33f331d9f607307841720c2",
+     "index": 0,
+     "amount": 222030200000,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "2cf9e9227c6a4cfcf8550e884f86a0033843c5d87b7f43b59050221f5941cb56",
+     "index": 0,
+     "amount": 196453000000,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "2171083f025ca0bbfdebdac2091ef8403e3f11791476659aa91d5e0e18694e48",
+     "index": 0,
+     "amount": 161681000000,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "790fda42f17c92ea4523c09129375e9a0b23c512992c71c85b0dd3b17506866b",
+     "index": 0,
+     "amount": 147066137506,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    },
+    {
+     "transaction_id": "b9ef5b7a86ac6c096a532602310eeaac1575fbe76cd6948f24f41b913579c993",
+     "index": 0,
+     "amount": 6336274209,
+     "script_public_key": "20d263d5649814a2508d10a37c69fc656fcd2aad7030feed5f7ed257cb86029c55ac"
+    }
+   ]
+  },
+  {
+   "id": "61d4541282fd53e85547c63c7ac7511385979b33ef7ddd118b4e5bfa47ded8eb",
+   "rpc": {
+    "inputs": [
+     {
+      "previousOutpoint": {
+       "transactionId": "b9c80a7a1eca44c37de6dd7538b73d89fbcd742ce8043fa442106b5bc799faf7",
+       "index": 1
+      },
+      "signatureScript": "41558d8f7ebc68fd0427d1690ed86c7d927345033e288b15dd34576f562de18b19bf3eba68b9de81a99867720607ee7527e2d8e45ca092ab6023395ecc05991bbd01",
+      "sigOpCount": 1,
+      "sequence": 0,
+      "computeBudget": 0
+     }
+    ],
+    "outputs": [
+     {
+      "amount": 30000000,
+      "scriptPublicKey": {
+       "scriptPublicKey": "aa200edb73637cce39a2be03b73fc44159105c3f4f4c4875aea0b1abbb7ff705e52087",
+       "version": 0
+      },
+      "verboseData": {
+       "scriptPublicKeyType": "scripthash",
+       "scriptPublicKeyAddress": "kaspa:pq8dkumr0n8rng47qwmnl3zptyg9c060f3y8tt4qkx4mkllhqhjjqpwxzewh0"
+      },
+      "covenant": null
+     }
+    ],
+    "subnetworkId": "0000000000000000000000000000000000000000",
+    "payload": "",
+    "verboseData": {
+     "transactionId": "61d4541282fd53e85547c63c7ac7511385979b33ef7ddd118b4e5bfa47ded8eb",
+     "hash": "3b356228b012a23c3163cbaa820916777d5606ed9f4570cdd1ed6a2cb4973151",
+     "computeMass": 1635,
+     "blockHash": "f82e63a4cfed76c7d61d0d52bca08cd755a7b558a16f241994d66324a4f1fd99",
+     "blockTime": 1797097946424
+    },
+    "lockTime": 0,
+    "gas": 0,
+    "mass": 3030,
+    "version": 0
+   },
+   "utxos": [
+    {
+     "transaction_id": "b9c80a7a1eca44c37de6dd7538b73d89fbcd742ce8043fa442106b5bc799faf7",
+     "index": 1,
+     "amount": 33000000,
+     "script_public_key": "201731a1213b4101162e3c916f87e78d4d081ca28150f815daeb5aedce68b49259ac"
+    }
+   ]
+  },
+  {
+   "id": "97b148f5a89010832ee384a42a0b141c1932b875b5df5c219a6c84f6fb823294",
+   "rpc": {
+    "inputs": [
+     {
+      "previousOutpoint": {
+       "transactionId": "97b13e2a60b97faa9526d6a4ce663a374fd9eb42d5bf4c37fe312599e4b3fde0",
+       "index": 0
+      },
+      "signatureScript": "41aee7ef25a04b824e1a545c5e94741cb9e648f648c286a49f246d3f1b5a506cedd5421acb8dc52ae646065e0eda80b6350a965f60327bf1cce5c1990b7999bfa701",
+      "sigOpCount": 0,
+      "sequence": 0,
+      "computeBudget": 10
+     }
+    ],
+    "outputs": [
+     {
+      "amount": 2755269063,
+      "scriptPublicKey": {
+       "scriptPublicKey": "201650b6cb9f4ad124fc50c5a94c0c0e1bd3ccc11e7a69c0207ee979f370db013eac",
+       "version": 0
+      },
+      "verboseData": {
+       "scriptPublicKeyType": "pubkey",
+       "scriptPublicKeyAddress": "kaspa:qqt9pdktna9dzf8u2rz6jnqvpcda8nxpreaxnspq0m5hnumsmvqnu6nxxclec"
+      },
+      "covenant": null
+     }
+    ],
+    "subnetworkId": "97b1000000000000000000000000000000000000",
+    "payload": "95789c8dcd5928c3011cc0f1ff7f9108c318b91afeca1e5ce5c86df280dc4db9ff9ba316c6629829f79d859059c6181eb464b9afb96d39f2324756ec41b394fc5d5b9b8779f0fe9fefc3efe5f3ebf7c3e8301b6d63e2767332be532d9fb301fe66bb094c1c394cd15ac776872d6af672d2e46e2bc5be5f433d2d9b98f86b7187955c96000ac44d54258dc9758faa37933a31898844544c087c6280a5b60de557496c68ee15ce3ce98e021d635f7685fdf0f8377754601960cacbbe51012881551016cda123e80640cfc2882bd119a4a03b40aa86d8c2981ac50641e61bf751c2f7767a64780cd28763ee876f495a8e729992a8f081b754d9775f08133a85b0912e6b6cad7dcab9ed534478d9b1bad515f87f44f94527abef5339d4aa6a5cbf2550655e912cb47d9083b133729262c4493a1a63663257f341a5b7711f10a627fd715bda2c9aae521ff07ef279f6fa22bce5aa6ba543ed1279c05001e29b1d960dc1877508a89fc0f925bdf67abb1879b0df2208c0e5a763f90a138d6467219ddf35ab16a6563f3bef4e711c81b33caee45d5018924306a0e888b4f37911cc2acf407052e74afface4f1025ae84ed0e5db2faac4aac30000d626",
+    "verboseData": {
+     "transactionId": "97b148f5a89010832ee384a42a0b141c1932b875b5df5c219a6c84f6fb823294",
+     "hash": "77445c3641f53b885d7b1dc3fc4bc43b6b6c2613e89d4c5dd18e1d8ad33e9e68",
+     "computeMass": 2067,
+     "blockHash": "6f6ddf37898f1e853ac081c1cf0a1bae1a05457b3742d683138d4070106ad0e3",
+     "blockTime": 1797097937073
+    },
+    "lockTime": 0,
+    "gas": 0,
+    "mass": 0,
+    "version": 1
+   },
+   "utxos": [
+    {
+     "transaction_id": "97b13e2a60b97faa9526d6a4ce663a374fd9eb42d5bf4c37fe312599e4b3fde0",
+     "index": 0,
+     "amount": 2755520763,
+     "script_public_key": "201650b6cb9f4ad124fc50c5a94c0c0e1bd3ccc11e7a69c0207ee979f370db013eac"
+    }
+   ]
+  }
+ ]
+}

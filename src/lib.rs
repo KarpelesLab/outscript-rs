@@ -4,7 +4,7 @@
 //! (P2PKH, P2SH, P2WPKH, P2WSH, P2PK, P2TR, etc.), EVM-based networks (Ethereum
 //! and compatible chains), and other blockchains such as Litecoin, Dogecoin,
 //! Namecoin, Monacoin, Electraproto, Dash, Bitcoin Cash, Zcash, Tron, Massa,
-//! Solana, Cardano, Stellar and the XRP Ledger.
+//! Solana, Cardano, Stellar, the XRP Ledger and Kaspa.
 //!
 //! This is a Rust port of the Go library `github.com/KarpelesLab/outscript`. All
 //! cryptography is provided by the `purecrypto` crate.
@@ -92,6 +92,12 @@
 //!   `TrustSet` and `AccountSet` in the canonical binary form, signing and
 //!   multi-signing, transaction ids, and (with `serde`) the `tx_json` form.
 //!   Implies `secp256k1` and `ed25519`.
+//! - `kaspa`: the `kaspa` module — `kaspa:` addresses (and the testnet,
+//!   simnet and devnet prefixes) with their scripts, Schnorr and ECDSA
+//!   keys, version 0 and 1 transactions with their ids, hashes and
+//!   signature hashes (every hash type), P2PK signing and verification,
+//!   and (with `alloc`) `KaspaTx`, its hashing serialization and (with
+//!   `serde`) its RPC JSON form. Implies `secp256k1`.
 //! - `cryptonote`: what the CryptoNote family shares (the `cryptonote`
 //!   module) — Keccak hashing to scalars and points, one-time key derivation,
 //!   key images, the varint, the block-wise base58 and the address framing.
@@ -241,6 +247,8 @@ pub mod evmmessage;
 pub mod evmraw;
 pub mod hash;
 pub mod inline;
+#[cfg(feature = "kaspa")]
+pub mod kaspa;
 #[cfg(feature = "massa")]
 pub mod massa;
 #[cfg(feature = "monero")]
