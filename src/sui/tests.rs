@@ -8,6 +8,11 @@
 //!   e0130f12015041c2ae15cd57443fbee141d789e9,
 //!   `crates/sui-sdk-types/src/transaction/serialization.rs` and
 //!   `fixtures/wormhole-pyth-transaction`: transactions that must round-trip.
+//! - The same SDK's `multisig.test.ts`, `multisig.publickey.test.ts`,
+//!   `secp256r1-keypair.test.ts`, `fixtures/zklogin-signature.ts` and
+//!   `zklogin/address.test.ts`: multisig addresses and signatures (with a
+//!   zkLogin member), secp256r1 keys and signatures, zkLogin addresses;
+//!   and sui-rust-sdk's `crates/sui-crypto/src/passkey.rs` fixture.
 //! - Sui mainnet: transactions fetched from the public GraphQL endpoint
 //!   (`https://graphql.mainnet.sui.io/graphql`, `transactionBcs` and
 //!   `signatures`; the JSON-RPC `sui_getTransactionBlock` is retired on the
@@ -418,5 +423,408 @@ mod transactions {
         );
         let objs = ProgrammableTransaction::transfer_objects(&[gas], recipient);
         assert_eq!(objs.inputs.len(), 2);
+    }
+}
+
+#[test]
+fn secp256r1_keys() {
+    // secp256r1-keypair.test.ts: VALID_SECP256R1_SECRET_KEY, its public key
+    // and the signature of "Hello, world!" (ECDSA over its SHA-256)
+    let secret = hex32("42258dcda14cf111c602b8971b8cc843e91e46ca905151c02744a6b017e69316");
+    let k3 = PrivateKey::new(SignatureScheme::Secp256r1, secret);
+    let pk = k3.public_key().unwrap();
+    assert_eq!(
+        pk.as_bytes(),
+        [
+            2, 39, 50, 43, 58, 137, 26, 10, 40, 13, 107, 193, 251, 44, 187, 35, 210, 143, 84, 144,
+            111, 214, 64, 127, 95, 116, 31, 109, 239, 87, 98, 96, 154
+        ]
+    );
+    assert_eq!(
+        hex::encode(p256::sign(&secret, b"Hello, world!").unwrap()),
+        "26d84720652d8bc4ddd1986434a10b3b7b69f0e35a17c6a5987e6d1cba69652f4384a342487642df5e44592d304bea0ceb0fae2e347fa3cec5ce1a8144cfbbb2"
+    );
+    // both points of an x decompress back
+    let full = p256::decompress(pk.as_bytes()).unwrap();
+    assert_eq!(full[0], 4);
+    let mut other = [0u8; 33];
+    other.copy_from_slice(pk.as_bytes());
+    other[0] ^= 1;
+    let other_full = p256::decompress(&other).unwrap();
+    assert_eq!(other_full[1..33], full[1..33]);
+    assert_ne!(other_full[33..], full[33..]);
+    // x = 0 is no point's abscissa... nor is p
+    let mut bad = [0xffu8; 33];
+    bad[0] = 2;
+    assert_eq!(p256::decompress(&bad), Err(Error::InvalidKey));
+
+    let data = [0u8, 0, 0, 5, 72, 101, 108, 108, 111];
+    let sig = k3.sign_transaction(&data).unwrap();
+    assert!(sig.verify_transaction(&data));
+    assert!(!sig.verify_personal_message(&data));
+    assert_eq!(sig.address(), k3.address().unwrap());
+    // a high s does not verify
+    let n_minus = |s: &[u8]| {
+        // n - s, for the P-256 order n
+        let n = hex32("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+        let mut out = [0u8; 32];
+        let mut borrow = 0i16;
+        for i in (0..32).rev() {
+            let v = i16::from(n[i]) - i16::from(s[i]) - borrow;
+            borrow = i16::from(v < 0);
+            out[i] = (v + 256 * borrow) as u8;
+        }
+        out
+    };
+    let mut high = *sig.signature();
+    let flipped = n_minus(&high[32..]);
+    high[32..].copy_from_slice(&flipped);
+    let high = Signature::new(SignatureScheme::Secp256r1, high, pk.as_bytes()).unwrap();
+    assert!(!high.verify_transaction(&data));
+}
+
+#[cfg(feature = "secp256k1")]
+#[test]
+fn secp256k1_hello_world() {
+    // secp256k1-keypair.test.ts: the signature of "Hello, world!"
+    let k = crate::crypto::secp256k1::SecpPrivateKey::from_bytes(&hex32(
+        "3b940b5586823dfd02ae3b461bb4336b5ecbaefd6627aa922efc048fec0c881c",
+    ))
+    .unwrap();
+    let (r, s, _) = k.sign_recoverable(&crate::hash::sha256_once(b"Hello, world!"));
+    assert_eq!(
+        hex::encode([r, s].concat()),
+        "25d450f191f6d844bf5760c5c7b94bc67acc88be76398129d7f43abdef32dc7f7f1a65b7d65991347650f3dd3fa3b3a7f9892a0608521cbcf811ded433b31f8b"
+    );
+}
+
+#[cfg(all(feature = "bip39", feature = "bip32"))]
+#[test]
+fn ecdsa_mnemonic_derivation() {
+    // secp256k1-keypair.test.ts and secp256r1-keypair.test.ts TEST_CASES
+    let cases = [
+        (
+            SignatureScheme::Secp256k1,
+            "film crazy soon outside stand loop subway crumble thrive popular green nuclear struggle pistol arm wife phrase warfare march wheat nephew ask sunny firm",
+            "suiprivkey1qyqr6yvxdqkh32ep4pk9caqvphmk9epn6rhkczcrhaeermsyvwsg783y9am",
+            "0x9e8f732575cc5386f8df3c784cd3ed1b53ce538da79926b2ad54dcc1197d2532",
+        ),
+        (
+            SignatureScheme::Secp256k1,
+            "require decline left thought grid priority false tiny gasp angle royal system attack beef setup reward aunt skill wasp tray vital bounce inflict level",
+            "suiprivkey1q8hexn5m2u36tx39ln5e22hfseadknp7d2qlkhe30ejy7fc6am5aqkqpqsj",
+            "0x9fd5a804ed6b46d36949ff7434247f0fd594673973ece24aede6b86a7b5dae01",
+        ),
+        (
+            SignatureScheme::Secp256k1,
+            "organ crash swim stick traffic remember army arctic mesh slice swear summer police vast chaos cradle squirrel hood useless evidence pet hub soap lake",
+            "suiprivkey1qxx6yf53jgxvsmccst8cuwnj0rx4k4uzvn9aalvag7ns0xf0g8j2x246jst",
+            "0x60287d7c38dee783c2ab1077216124011774be6b0764d62bd05f32c88979d5c5",
+        ),
+        (
+            SignatureScheme::Secp256r1,
+            "act wing dilemma glory episode region allow mad tourist humble muffin oblige",
+            "suiprivkey1qgj6vet4rstf2p00j860xctkg4fyqqq5hxgu4mm0eg60fq787ujnqs5wc8q",
+            "0x4a822457f1970468d38dae8e63fb60eefdaa497d74d781f581ea2d137ec36f3a",
+        ),
+        (
+            SignatureScheme::Secp256r1,
+            "flag rebel cabbage captain minimum purpose long already valley horn enrich salt",
+            "suiprivkey1qgmgr6dza8slgxn0rcxcy47xeas9l565cc5q440ngdzr575rc2356gzlq7a",
+            "0xcd43ecb9dd32249ff5748f5e4d51855b01c9b1b8bbe7f8638bb8ab4cb463b920",
+        ),
+        (
+            SignatureScheme::Secp256r1,
+            "area renew bar language pudding trial small host remind supreme cabbage era",
+            "suiprivkey1qt2gsye4dyn0lxey0ht6d5f2ada7ew9044a49y2f3mymy2uf0hr55jmfze3",
+            "0x0d9047b7e7b698cc09c955ea97b0c68c2be7fb3aebeb59edcc84b1fb87e0f28e",
+        ),
+    ];
+    for (scheme, mnemonic, privkey, address) in cases {
+        let seed = crate::bip39::mnemonic_to_seed(mnemonic, "");
+        let key = derive_ecdsa_key(&*seed, scheme, 0).unwrap();
+        assert_eq!(key.to_string(), privkey);
+        assert_eq!(key.address().unwrap().to_string(), address);
+        let parsed: PrivateKey = privkey.parse().unwrap();
+        assert_eq!(parsed.address().unwrap().to_string(), address);
+    }
+    assert_eq!(
+        ecdsa_derivation_path(SignatureScheme::Ed25519, 0),
+        Err(Error::UnsupportedKeyType)
+    );
+}
+
+#[cfg(feature = "alloc")]
+mod multisigs {
+    use super::super::multisig::*;
+    use super::*;
+    use crate::bcs::Bcs;
+
+    const ZKLOGIN_SIGNATURE: &str = "BQNNMTczMTgwODkxMjU5NTI0MjE3MzYzNDIyNjM3MTc5MzI3MTk0Mzc3MTc4NDQyODI0MTAxODc5NTc5ODQ3NTE5Mzk5NDI4OTgyNTEyNTBNMTEzNzM5NjY2NDU0NjkxMjI1ODIwNzQwODIyOTU5ODUzODgyNTg4NDA2ODE2MTgyNjg1OTM5NzY2OTczMjU4OTIyODA5MTU2ODEyMDcBMQMCTDU5Mzk4NzExNDczNDg4MzQ5OTczNjE3MjAxMjIyMzg5ODAxNzcxNTIzMDMyNzQzMTEwNDcyNDk5MDU5NDIzODQ5MTU3Njg2OTA4OTVMNDUzMzU2ODI3MTEzNDc4NTI3ODczMTIzNDU3MDM2MTQ4MjY1MTk5Njc0MDc5MTg4ODI4NTg2NDk2Njg4NDAzMjcxNzA0OTgxMTcwOAJNMTA1NjQzODcyODUwNzE1NTU0Njk3NTM5OTA2NjE0MTA4NDAxMTg2MzU5MjU0NjY1OTcwMzcwMTgwNTg3NzAwNDEzNDc1MTg0NjEzNjhNMTI1OTczMjM1NDcyNzc1NzkxNDQ2OTg0OTYzNzIyNDI2MTUzNjgwODU4MDEzMTMzNDMxNTU3MzU1MTEzMzAwMDM4ODQ3Njc5NTc4NTQCATEBMANNMTU3OTE1ODk0NzI1NTY4MjYyNjMyMzE2NDQ3Mjg4NzMzMzc2MjkwMTUyNjk5ODQ2OTk0MDQwNzM2MjM2MDMzNTI1Mzc2Nzg4MTMxNzFMNDU0Nzg2NjQ5OTI0ODg4MTQ0OTY3NjE2MTE1ODAyNDc0ODA2MDQ4NTM3MzI1MDAyOTQyMzkwNDExMzAxNzQyMjUzOTAzNzE2MjUyNwExMXdpYVhOeklqb2lhSFIwY0hNNkx5OXBaQzUwZDJsMFkyZ3VkSFl2YjJGMWRHZ3lJaXcCMmV5SmhiR2NpT2lKU1V6STFOaUlzSW5SNWNDSTZJa3BYVkNJc0ltdHBaQ0k2SWpFaWZRTTIwNzk0Nzg4NTU5NjIwNjY5NTk2MjA2NDU3MDIyOTY2MTc2OTg2Njg4NzI3ODc2MTI4MjIzNjI4MTEzOTE2MzgwOTI3NTAyNzM3OTExCgAAAAAAAABhABHpkQ5JvxqbqCKtqh9M0U5c3o3l62B6ALVOxMq6nsc0y3JlY8Gf1ZoPA976dom6y3JGBUTsry6axfqHcVrtRAy5xu4WMO8+cRFEpkjbBruyKE9ydM++5T/87lA8waSSAA==";
+
+    fn twitch(seed: &str) -> MultisigMemberPublicKey {
+        MultisigMemberPublicKey::ZkLogin(
+            ZkLoginPublicIdentifier::new(
+                "https://id.twitch.tv/oauth2",
+                &decimal_to_be32(seed).unwrap(),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn multisig_publickey_vectors() {
+        // multisig.publickey.test.ts: an ed25519, a secp256k1 and a
+        // secp256r1 key, weights 1, 2, 3, threshold 3
+        let secret = hex32("3b940b5586823dfd02ae3b461bb4336b5ecbaefd6627aa922efc048fec0c881c");
+        let k1 = PrivateKey::ed25519(secret);
+        let k3 = PrivateKey::new(
+            SignatureScheme::Secp256r1,
+            hex32("42258dcda14cf111c602b8971b8cc843e91e46ca905151c02744a6b017e69316"),
+        );
+        let pk2 = MultisigMemberPublicKey::Secp256k1(
+            hex::decode("021d152307c6b72b0ed0418b0e70cd80e7f5295b8d86f5722d3f5213fbd2394f36")
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        let pk = MultisigPublicKey::new(
+            vec![
+                MultisigMember::from_key(&k1, 1).unwrap(),
+                MultisigMember::new(pk2, 2),
+                MultisigMember::from_key(&k3, 3).unwrap(),
+            ],
+            3,
+        )
+        .unwrap();
+        assert_eq!(
+            pk.address().to_string(),
+            "0x8ee027fe556a3f6c0a23df64f090d2429fec0bb21f55594783476e81de2dec27"
+        );
+        let expected = "AwIANe9gJJmT5m1UvpV8Hj7nOyif76rS5Zgg1bi7VApts+KwtSc2Bg8WJ6LBfGnZKugrOqtQsk5d2Q+IMRLD4hYmBQFYlrlXc01/ZSdgwSD3eGEdm6kxwtOwAvTWdb2wNZP2Hnkgrh+indYN4s2Qd99iYCz+xsY6aT5lpOBsDZb2x9LyAwADAFriILSy9l6XfBLt5hV5/1FwtsIsAGFow3tefGGvAYCDAQECHRUjB8a3Kw7QQYsOcM2A5/UpW42G9XItP1IT+9I5TzYCAgInMis6iRoKKA1rwfssuyPSj1SQb9ZAf190H23vV2JgmgMDAA==";
+        let parsed: GenericSignature = expected.parse().unwrap();
+        assert_eq!(parsed.to_string(), expected);
+        let GenericSignature::Multisig(m) = &parsed else {
+            panic!("multisig")
+        };
+        assert_eq!(m.bitmap(), 3);
+        assert_eq!(m.public_key(), &pk);
+        assert_eq!(parsed.address().unwrap(), pk.address());
+        let data = [0u8, 0, 0, 5, 72, 101, 108, 108, 111];
+        #[cfg(feature = "secp256k1")]
+        {
+            // the personal-message signatures of k1 and k2: weight 3
+            let k2 = PrivateKey::new(SignatureScheme::Secp256k1, secret);
+            let s1 = k1.sign_personal_message(&data).unwrap();
+            let s2 = k2.sign_personal_message(&data).unwrap();
+            let combined = MultisigSignature::combine(&pk, &[s2.into(), s1.into()]).unwrap();
+            assert_eq!(GenericSignature::Multisig(combined).to_string(), expected);
+            parsed.verify_personal_message(&data).unwrap();
+            assert_eq!(
+                parsed.verify_transaction(&data),
+                Err(Error::InvalidSignature)
+            );
+            // k1 alone (weight 1) is under the threshold
+            let one = MultisigSignature::combine(&pk, &[s1.into()]).unwrap();
+            assert_eq!(
+                GenericSignature::Multisig(one).verify_personal_message(&data),
+                Err(Error::InvalidSignature)
+            );
+            assert_eq!(
+                MultisigSignature::combine(&pk, &[s1.into(), s1.into()]),
+                Err(Error::DuplicateKey)
+            );
+        }
+        // k3 alone (weight 3) reaches it
+        let s3 = k3.sign_personal_message(&data).unwrap();
+        let three =
+            GenericSignature::Multisig(MultisigSignature::combine(&pk, &[s3.into()]).unwrap());
+        three.verify_personal_message(&data).unwrap();
+        let other = PrivateKey::ed25519([9; 32])
+            .sign_personal_message(&data)
+            .unwrap();
+        assert_eq!(
+            MultisigSignature::combine(&pk, &[other.into()]),
+            Err(Error::KeyNotInvolved)
+        );
+        // invalid committees
+        let m = |w: u8| MultisigMember::from_key(&k1, w).unwrap();
+        assert!(MultisigPublicKey::new(vec![m(1)], 2).is_err());
+        assert!(MultisigPublicKey::new(vec![m(0)], 0).is_err());
+        assert!(MultisigPublicKey::new(vec![m(1), m(1)], 1).is_err());
+        assert!(MultisigPublicKey::new(vec![], 1).is_err());
+    }
+
+    #[test]
+    fn multisig_with_zklogin() {
+        // multisig.test.ts: zkLogin identifiers in a multisig
+        let pk4 =
+            twitch("20794788559620669596206457022966176986688727876128223628113916380927502737911");
+        let pk5 =
+            twitch("380704556853533152350240698167704405529973457670972223618755249929828551006");
+        let pk = MultisigPublicKey::new(
+            vec![
+                MultisigMember::new(pk4.clone(), 1),
+                MultisigMember::new(pk5, 1),
+            ],
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            pk.address().to_string(),
+            "0x77a9fbf3c695d78dd83449a81a9e70aa79a77dbfd6fb72037bf09201c12052cd"
+        );
+
+        // an ed25519 key and the zkLogin one, 1 of 2; both sign
+        let k6 = PrivateKey::ed25519(hex32(
+            "7e39c3ebf8c4694473a408dd64fa89a0f52bdca8fa49775f13f2646951725669",
+        ));
+        let pk = MultisigPublicKey::new(
+            vec![
+                MultisigMember::from_key(&k6, 1).unwrap(),
+                MultisigMember::new(pk4.clone(), 1),
+            ],
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            pk.address().to_string(),
+            "0xb9c0780a3943cde13a2409bf1a6f06ae60b0dff2b2f373260cf627aa4f43a588"
+        );
+        let tx = crate::base64::decode("AAABACACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgEBAQABAAC5wHgKOUPN4TokCb8abwauYLDf8rLzcyYM9ieqT0OliAGbB4FfBEl+LgXSLKw6oGFBCyCGjMYZFUxCocYb6ZAnFwEAAAAAAAAAIJZw7UpW1XHubORIOaY8d2+WyBNwoJ+FEAxlsa7h7JHrucB4CjlDzeE6JAm/Gm8GrmCw3/Ky83MmDPYnqk9DpYgBAAAAAAAAABAnAAAAAAAAAA==").unwrap();
+        let s6 = k6.sign_transaction(&tx).unwrap();
+        let zk: GenericSignature = ZKLOGIN_SIGNATURE.parse().unwrap();
+        assert_eq!(zk.to_string(), ZKLOGIN_SIGNATURE);
+        let GenericSignature::ZkLogin(z) = &zk else {
+            panic!("zkLogin")
+        };
+        assert_eq!(z.iss().unwrap(), "https://id.twitch.tv/oauth2");
+        assert_eq!(z.max_epoch, 10);
+        assert_eq!(
+            MultisigMemberPublicKey::ZkLogin(z.public_identifier().unwrap()),
+            pk4
+        );
+        assert_eq!(zk.address().unwrap(), pk4.address());
+        assert_eq!(
+            z.ephemeral_signature().unwrap().scheme(),
+            SignatureScheme::Ed25519
+        );
+        let combined = MultisigSignature::combine(&pk, &[s6.into(), zk.clone()]).unwrap();
+        let combined = GenericSignature::Multisig(combined);
+        let expected = "AwIAcAEsWrZtlsE3AdGUKJAPag8Tu6HPfMW7gEemeneO9fmNGiJP/rDZu/tL75lr8A22eFDx9K2G1DL4v8XlmuTtCgOaBwUDTTE3MzE4MDg5MTI1OTUyNDIxNzM2MzQyMjYzNzE3OTMyNzE5NDM3NzE3ODQ0MjgyNDEwMTg3OTU3OTg0NzUxOTM5OTQyODk4MjUxMjUwTTExMzczOTY2NjQ1NDY5MTIyNTgyMDc0MDgyMjk1OTg1Mzg4MjU4ODQwNjgxNjE4MjY4NTkzOTc2Njk3MzI1ODkyMjgwOTE1NjgxMjA3ATEDAkw1OTM5ODcxMTQ3MzQ4ODM0OTk3MzYxNzIwMTIyMjM4OTgwMTc3MTUyMzAzMjc0MzExMDQ3MjQ5OTA1OTQyMzg0OTE1NzY4NjkwODk1TDQ1MzM1NjgyNzExMzQ3ODUyNzg3MzEyMzQ1NzAzNjE0ODI2NTE5OTY3NDA3OTE4ODgyODU4NjQ5NjY4ODQwMzI3MTcwNDk4MTE3MDgCTTEwNTY0Mzg3Mjg1MDcxNTU1NDY5NzUzOTkwNjYxNDEwODQwMTE4NjM1OTI1NDY2NTk3MDM3MDE4MDU4NzcwMDQxMzQ3NTE4NDYxMzY4TTEyNTk3MzIzNTQ3Mjc3NTc5MTQ0Njk4NDk2MzcyMjQyNjE1MzY4MDg1ODAxMzEzMzQzMTU1NzM1NTExMzMwMDAzODg0NzY3OTU3ODU0AgExATADTTE1NzkxNTg5NDcyNTU2ODI2MjYzMjMxNjQ0NzI4ODczMzM3NjI5MDE1MjY5OTg0Njk5NDA0MDczNjIzNjAzMzUyNTM3Njc4ODEzMTcxTDQ1NDc4NjY0OTkyNDg4ODE0NDk2NzYxNjExNTgwMjQ3NDgwNjA0ODUzNzMyNTAwMjk0MjM5MDQxMTMwMTc0MjI1MzkwMzcxNjI1MjcBMTF3aWFYTnpJam9pYUhSMGNITTZMeTlwWkM1MGQybDBZMmd1ZEhZdmIyRjFkR2d5SWl3AjJleUpoYkdjaU9pSlNVekkxTmlJc0luUjVjQ0k2SWtwWFZDSXNJbXRwWkNJNklqRWlmUU0yMDc5NDc4ODU1OTYyMDY2OTU5NjIwNjQ1NzAyMjk2NjE3Njk4NjY4ODcyNzg3NjEyODIyMzYyODExMzkxNjM4MDkyNzUwMjczNzkxMQoAAAAAAAAAYQAR6ZEOSb8am6giraofTNFOXN6N5etgegC1TsTKup7HNMtyZWPBn9WaDwPe+naJustyRgVE7K8umsX6h3Fa7UQMucbuFjDvPnERRKZI2wa7sihPcnTPvuU//O5QPMGkkgADAAIADX2rNYyNrapO+gBJp1sHQ2VVsQo2ghm7aA9wVxNJ13UBAzwbaHR0cHM6Ly9pZC50d2l0Y2gudHYvb2F1dGgyLflu6Eag/zG3tLd5CtZRYx9p1t34RovVSn/+uHFiYfcBAQA=";
+        assert_eq!(combined.to_string(), expected);
+        assert_eq!(expected.parse::<GenericSignature>().unwrap(), combined);
+        // the zkLogin member's proof does not verify here
+        assert_eq!(
+            combined.verify_transaction(&tx),
+            Err(Error::UnsupportedScheme)
+        );
+        // the ed25519 member alone reaches the threshold
+        let alone = MultisigSignature::combine(&pk, &[s6.into()]).unwrap();
+        GenericSignature::Multisig(alone)
+            .verify_transaction(&tx)
+            .unwrap();
+    }
+
+    #[test]
+    fn zklogin_addresses() {
+        // zklogin/address.test.ts: the legacy form drops the seed's leading
+        // zero bytes
+        let google = |seed: &str| {
+            ZkLoginPublicIdentifier::new(
+                "https://accounts.google.com",
+                &decimal_to_be32(seed).unwrap(),
+            )
+            .unwrap()
+        };
+        let id =
+            google("13322897930163218532266430409510394316985274769125667290600321564259466511711");
+        assert_eq!(
+            id.legacy_address().to_string(),
+            "0xf7badc2b245c7f74d7509a4aa357ecf80a29e7713fb4c44b0e7541ec43885ee1"
+        );
+        assert_eq!(id.address(), id.legacy_address());
+        let id =
+            google("380704556853533152350240698167704405529973457670972223618755249929828551006");
+        assert_eq!(
+            id.legacy_address().to_string(),
+            "0xbd8b8ed42d90aebc71518385d8a899af14cef8b5a171c380434dd6f5bbfe7bf3"
+        );
+        assert_ne!(id.address(), id.legacy_address());
+        assert_eq!(
+            ZkLoginPublicIdentifier::from_bytes(id.as_bytes()).unwrap(),
+            id
+        );
+        assert_eq!(id.iss(), "https://accounts.google.com");
+        // 2^256 does not fit
+        assert!(
+            decimal_to_be32(
+                "115792089237316195423570985008687907853269984665640564039457584007913129639936"
+            )
+            .is_err()
+        );
+        assert_eq!(
+            decimal_to_be32(
+                "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+            )
+            .unwrap(),
+            [0xff; 32]
+        );
+    }
+
+    #[test]
+    fn passkey_fixture() {
+        // sui-rust-sdk crates/sui-crypto/src/passkey.rs
+        // `transaction_signing_fixture`
+        let tx = crate::base64::decode("AAAAACdZawPnpJRjmVcwDu6xrIumtq5NLO+6GHbs0iGdCoD7AQ0T0TolicYERdSvyCRjSSduDZLbSpBsZBoib+lF48EBcgAAAAAAAAAgpQr/Mudl9BdzyBdkbqTlqBw4/aJ21kAD/jpJKa05im4nWWsD56SUY5lXMA7usayLprauTSzvuhh27NIhnQqA++gDAAAAAAAAgIQeAAAAAAAA").unwrap();
+        let sig_b64 = "BiVJlg3liA6MaHQ0Fw9kdmBbj+SuuaKGMseZXPO6gx2XYx0AAAAAhgF7InR5cGUiOiJ3ZWJhdXRobi5nZXQiLCJjaGFsbGVuZ2UiOiJXellBZmVvbHcweU15bEFheDRvbzNjVC1rdEVaM0xmenZXcURqakxKZVRvIiwib3JpZ2luIjoiaHR0cDovL2xvY2FsaG9zdDo1MTczIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfWICfOgpQ38QYao9Gj0/bqmWYNkuxvbuN3lz4uzFcXeVMEVivX41eC9H+tk+UnvUvKzThtf+uMLFzerU0zZLi8le4QJJsAUcyjsP/1UPAesax8UOC14M62FjAqtqaR46wR7jCg==";
+        let sig: GenericSignature = sig_b64.parse().unwrap();
+        assert_eq!(sig.to_string(), sig_b64);
+        let GenericSignature::Passkey(p) = &sig else {
+            panic!("passkey")
+        };
+        assert_eq!(p.challenge().unwrap(), transaction_signing_digest(&tx));
+        sig.verify_transaction(&tx).unwrap();
+        assert_eq!(
+            sig.verify_personal_message(&tx),
+            Err(Error::InvalidSignature)
+        );
+        // the transaction is the passkey account's own
+        let data = super::super::tx::TransactionData::from_bcs(&tx).unwrap();
+        assert_eq!(data.sender, sig.address().unwrap());
+        // a tampered authenticator
+        let mut bad = p.clone();
+        bad.authenticator_data[0] ^= 1;
+        assert_eq!(
+            GenericSignature::Passkey(bad).verify_transaction(&tx),
+            Err(Error::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn generic_signature_errors() {
+        assert!("".parse::<GenericSignature>().is_err());
+        assert_eq!(
+            GenericSignature::from_bytes(&[4; 10]),
+            Err(Error::UnsupportedKeyType)
+        );
+        assert_eq!(
+            GenericSignature::from_bytes(&[7; 10]),
+            Err(Error::InvalidLength)
+        );
+        let s = PrivateKey::ed25519([1; 32]).sign_transaction(&[1]).unwrap();
+        let g = GenericSignature::from(s);
+        assert_eq!(GenericSignature::from_bytes(&g.to_bytes()).unwrap(), g);
+        g.verify_transaction(&[1]).unwrap();
+        assert_eq!(g.verify_transaction(&[2]), Err(Error::InvalidSignature));
+        // a multisig member with a trailing byte
+        let pk = MultisigPublicKey::new(
+            vec![MultisigMember::from_key(&PrivateKey::ed25519([1; 32]), 1).unwrap()],
+            1,
+        )
+        .unwrap();
+        let mut b = pk.to_bcs();
+        b.push(0);
+        assert_eq!(MultisigPublicKey::from_bcs(&b), Err(Error::TrailingData));
     }
 }

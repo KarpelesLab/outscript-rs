@@ -14,16 +14,21 @@
 //!   [`Signature`] is serialized as `flag || signature || public key`. The
 //!   transaction [`Digest`] (its id) is the BLAKE2b-256 of
 //!   `"TransactionData::" || bcs`, written in base58.
+//! - With `alloc`, `multisig`: multisig signatures (their addresses,
+//!   combining and verifying), zkLogin signatures (decoded, with their
+//!   addresses, not verified) and passkey signatures (verified), in a
+//!   `GenericSignature` of any user signature.
 //! - With `alloc`, `tx`: `TransactionData` V1, a programmable transaction
 //!   (pure and object inputs; `SplitCoins`, `TransferObjects`,
 //!   `MergeCoins`, `MoveCall`, `Publish`, `MakeMoveVec` and `Upgrade`),
 //!   with its gas data and expiration, encoded and decoded byte for byte.
 //!
 //! Ed25519 keys sign with [`crypto::ed25519`](crate::crypto::ed25519).
-//! Secp256k1 keys (ECDSA over the SHA-256 of the digest, low-S) sign and
-//! verify when the `secp256k1` feature is on (`bitcoin`, `evm`, `tron`,
-//! `xrp` and `zcash` enable it); secp256r1 keys only have their address
-//! and key encoding here.
+//! Secp256r1 keys sign and verify too (ECDSA over the SHA-256 of the
+//! digest, low-S), and secp256k1 ones when the `secp256k1` feature is on
+//! (`bitcoin`, `evm`, `tron`, `xrp` and `zcash` enable it); with `bip32`,
+//! `derive_ecdsa_key` derives them at `m/54'/784'/account'/0/0` and
+//! `m/74'/784'/account'/0/0`.
 //!
 #![cfg_attr(feature = "alloc", doc = "```")]
 #![cfg_attr(not(feature = "alloc"), doc = "```ignore")]
@@ -59,6 +64,9 @@ use crate::bcs::{Bcs, Encoder, HashEncoder, Reader};
 use crate::crypto::ed25519;
 use crate::slip10::Ed25519ExtendedKey;
 
+#[cfg(feature = "alloc")]
+pub mod multisig;
+mod p256;
 #[cfg(feature = "alloc")]
 pub mod tx;
 
@@ -353,9 +361,9 @@ impl PrivateKey {
     }
 
     /// The public key: 32 bytes for ed25519, 33 (compressed) for
-    /// secp256k1. Fails with [`Error::UnsupportedKeyType`] for secp256r1,
-    /// or for secp256k1 without the `secp256k1` feature, and with
-    /// [`Error::InvalidKey`] for an invalid secp256k1 scalar.
+    /// secp256k1 and secp256r1. Fails with [`Error::UnsupportedKeyType`]
+    /// for secp256k1 without the `secp256k1` feature, and with
+    /// [`Error::InvalidKey`] for an invalid ECDSA scalar.
     pub fn public_key(&self) -> Result<InlineBytes<33>, Error> {
         match self.scheme {
             SignatureScheme::Ed25519 => Ok(InlineBytes::from_slice(&ed25519::public_from_seed(
@@ -368,6 +376,10 @@ impl PrivateKey {
                     .map_err(|_| Error::InvalidKey)?;
                 Ok(InlineBytes::from_slice(&k.public_key().serialize_compressed()).expect("33"))
             }
+            SignatureScheme::Secp256r1 => {
+                Ok(InlineBytes::from_slice(&p256::public_key(&self.secret)?).expect("33"))
+            }
+            #[allow(unreachable_patterns)]
             _ => Err(Error::UnsupportedKeyType),
         }
     }
@@ -393,6 +405,8 @@ impl PrivateKey {
                 sig[32..].copy_from_slice(&s);
                 sig
             }
+            SignatureScheme::Secp256r1 => p256::sign(&self.secret, digest)?,
+            #[allow(unreachable_patterns)]
             _ => return Err(Error::UnsupportedKeyType),
         };
         Signature::new(self.scheme, signature, &public_key)
@@ -470,6 +484,54 @@ impl FromStr for PrivateKey {
     fn from_str(s: &str) -> Result<PrivateKey, Error> {
         PrivateKey::decode(s)
     }
+}
+
+/// Half the secp256k1 group order, rounded down: the largest low `s`.
+#[cfg(feature = "secp256k1")]
+const SECP256K1_HALF_N: [u8; 32] = [
+    0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d, 0xdf, 0xe9, 0x2f, 0x46, 0x68, 0x1b, 0x20, 0xa0,
+];
+
+/// The wallet derivation path of ECDSA keys: `m/54'/784'/account'/0/0`
+/// for secp256k1 and `m/74'/784'/account'/0/0` for secp256r1 (BIP-32, the
+/// last two levels not hardened). Fails with [`Error::Overflow`] if
+/// `account` is 2^31 or more and with [`Error::UnsupportedKeyType`] for
+/// ed25519 (see [`ed25519_derivation_path`]).
+pub fn ecdsa_derivation_path(scheme: SignatureScheme, account: u32) -> Result<[u32; 5], Error> {
+    let purpose = match scheme {
+        SignatureScheme::Secp256k1 => 54,
+        SignatureScheme::Secp256r1 => 74,
+        _ => return Err(Error::UnsupportedKeyType),
+    };
+    if account >= HARDENED {
+        return Err(Error::Overflow);
+    }
+    Ok([
+        purpose | HARDENED,
+        COIN_TYPE | HARDENED,
+        account | HARDENED,
+        0,
+        0,
+    ])
+}
+
+/// The secp256k1 or secp256r1 wallet key of `account`, as `sui keytool`
+/// and the Sui SDKs derive it: BIP-32 (over secp256k1, for both schemes)
+/// of [`ecdsa_derivation_path`] from a BIP-39 seed, the derived secret
+/// used as the key's scalar. Fails with [`Error::InvalidKey`] in the
+/// negligible case of a secp256k1 scalar that is no P-256 one.
+#[cfg(feature = "bip32")]
+pub fn derive_ecdsa_key(
+    bip39_seed: &[u8],
+    scheme: SignatureScheme,
+    account: u32,
+) -> Result<PrivateKey, Error> {
+    let path = ecdsa_derivation_path(scheme, account)?;
+    let xprv = crate::bip32::ExtendedPrivKey::from_seed(bip39_seed)?.derive_path(path)?;
+    let key = PrivateKey::new(scheme, *xprv.private_key().secret_bytes());
+    key.public_key()?;
+    Ok(key)
 }
 
 /// The wallet derivation path `m/44'/784'/account'/0'/0'` of ed25519 keys,
@@ -573,8 +635,9 @@ impl Signature {
         Signature::new(scheme, sig.try_into().expect("64"), pk)
     }
 
-    /// Whether this verifies for a 32-byte intent digest. Always `false`
-    /// for secp256r1, and for secp256k1 without the `secp256k1` feature.
+    /// Whether this verifies for a 32-byte intent digest (ECDSA signatures
+    /// sign its SHA-256, and must have a low `s`). Always `false` for
+    /// secp256k1 without the `secp256k1` feature.
     pub fn verify_digest(&self, digest: &[u8; 32]) -> bool {
         match self.scheme {
             SignatureScheme::Ed25519 => {
@@ -589,8 +652,10 @@ impl Signature {
                 };
                 let r: &[u8; 32] = self.signature[..32].try_into().expect("32");
                 let s: &[u8; 32] = self.signature[32..].try_into().expect("32");
-                pk.verify(&crate::hash::sha256_once(digest), r, s)
+                s <= &SECP256K1_HALF_N && pk.verify(&crate::hash::sha256_once(digest), r, s)
             }
+            SignatureScheme::Secp256r1 => p256::verify(self.public_key(), digest, &self.signature),
+            #[allow(unreachable_patterns)]
             _ => false,
         }
     }
