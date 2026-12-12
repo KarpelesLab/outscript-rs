@@ -5,7 +5,7 @@
 //! and compatible chains), and other blockchains such as Litecoin, Dogecoin,
 //! Namecoin, Monacoin, Electraproto, Dash, Bitcoin Cash, Zcash, Tron, Massa,
 //! Solana, Cardano, Stellar, the XRP Ledger, Kaspa, the Cosmos SDK chains,
-//! Sui, Aptos and TON.
+//! Sui, Aptos, TON and Polkadot (with Kusama and the Asset Hubs).
 //!
 //! This is a Rust port of the Go library `github.com/KarpelesLab/outscript`. All
 //! cryptography is provided by the `purecrypto` crate.
@@ -122,6 +122,13 @@
 //!   TEP-74 jetton transfers, the TEP-467 normalized hash) and the v4r2 and
 //!   v5r1 wallets: addresses from a public key, signed transfers and
 //!   deployment. Implies `ed25519`.
+//! - `polkadot`: the `polkadot` module — sr25519 (schnorrkel over
+//!   ristretto255, Merlin transcripts), hard and soft derivation and secret
+//!   URIs, keys from mnemonics the Substrate way (with `bip39`), SS58
+//!   addresses, and signed extrinsics (`Balances` and Asset Hub `Assets`
+//!   transfers, the signed extensions, sr25519, ed25519 and ECDSA signing,
+//!   encoding, decoding, hashes), all without a heap. Implies `ed25519`
+//!   and `secp256k1`.
 //! - `cryptonote`: what the CryptoNote family shares (the `cryptonote`
 //!   module) — Keccak hashing to scalars and points, one-time key derivation,
 //!   key images, the varint, the block-wise base58 and the address framing.
@@ -222,7 +229,9 @@
 //! - transports, a part at a time: `bcur` bytewords, UR parsing and
 //!   single-part URs; `bbqr` headers, parts and compression;
 //! - `bip39` mnemonics: entropy to words and back, validation and the seed;
-//! - `ton` addresses (raw and user-friendly) and TON mnemonics.
+//! - `ton` addresses (raw and user-friendly) and TON mnemonics;
+//! - `polkadot` sr25519 keys and signatures, SS58 addresses and signed
+//!   extrinsics.
 
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 
@@ -293,6 +302,8 @@ pub mod monero;
 pub mod musig2;
 #[cfg(feature = "zcash-orchard")]
 pub mod orchard;
+#[cfg(feature = "polkadot")]
+pub mod polkadot;
 #[cfg(feature = "bitcoin")]
 pub mod psbt;
 pub mod pubkey;

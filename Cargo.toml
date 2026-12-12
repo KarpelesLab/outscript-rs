@@ -24,7 +24,7 @@ name = "outscript"
 # Chains are opt-in: each chain feature enables its modules, formats and
 # address codecs, and pulls in only the curve arithmetic it needs. The default
 # enables every chain.
-default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "stellar", "monero", "zano", "xrp", "kaspa", "cosmos", "sui", "aptos", "ton", "bcur", "bbqr", "bip39", "bip32"]
+default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "stellar", "monero", "zano", "xrp", "kaspa", "cosmos", "sui", "aptos", "ton", "polkadot", "bcur", "bbqr", "bip39", "bip32"]
 # `std` forwards to the optional crates only when something else enables them.
 std = [
     "alloc",
@@ -122,6 +122,13 @@ aptos = ["ed25519"]
 # addresses, signing and deployment). With `bip39`, mnemonic validation
 # against the word list.
 ton = ["ed25519"]
+# Polkadot, Kusama and their Asset Hubs: the `polkadot` module (sr25519 on
+# purecrypto's ristretto255 with Merlin transcripts, hard and soft
+# derivation and secret URIs, SS58 addresses, and signed extrinsics:
+# `Balances` and `Assets` transfers, the signed extensions, signing with
+# sr25519, ed25519 or ECDSA keys, encoding, decoding and hashes, without a
+# heap). With `bip39`, keys from mnemonics the Substrate way.
+polkadot = ["ed25519", "secp256k1", "purecrypto/ristretto255"]
 
 # --- shared chain foundations (enabled by the chains above) ---
 # The `cryptonote` module, common to the CryptoNote family (Monero, Zano):

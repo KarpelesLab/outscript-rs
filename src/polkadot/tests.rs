@@ -1,0 +1,694 @@
+use super::derive::*;
+use super::extrinsic::*;
+use super::scale::{Reader, compact};
+use super::sr25519::*;
+use super::ss58::{self, AccountId32, Ss58Address};
+
+fn h32(s: &str) -> [u8; 32] {
+    hex::decode(s).unwrap().try_into().unwrap()
+}
+
+fn h64(s: &str) -> [u8; 64] {
+    hex::decode(s).unwrap().try_into().unwrap()
+}
+
+// paritytech/polkadot-sdk substrate/primitives/core/src/sr25519.rs tests
+// (`sr_test_vector_should_work`, `seeded_pair_should_work`), commit
+// c1fffe5c5d4e81bd0611a2ef428f6a09f18b24e2.
+#[test]
+fn sp_core_seed_vectors() {
+    let k = Sr25519Keypair::from_seed(&h32(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    ));
+    assert_eq!(
+        hex::encode(k.public_key().to_bytes()),
+        "44a996beb1eef7bdcab976ab6d2ca26104834164ecf28fb375600576fcc6eb0f"
+    );
+    let sig = k.sign(b"");
+    assert!(k.public_key().verify(b"", &sig));
+
+    let k = Sr25519Keypair::from_seed(b"12345678901234567890123456789012");
+    assert_eq!(
+        hex::encode(k.public_key().to_bytes()),
+        "741c08a06f41c596608f6774259bd9043304adfa5d3eea62760bd9be97634d63"
+    );
+    let msg = hex::decode("2f8c6129d816cf51c374bc7f08c3e63ed156cf78aefb4a6550d97b87997977ee00000000000000000200d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a4500000000000000").unwrap();
+    let sig = k.sign(&msg);
+    assert!(k.public_key().verify(&msg, &sig));
+    let mut bad = sig;
+    bad[0] ^= 0xff;
+    bad[2] ^= 0xff;
+    assert!(!k.public_key().verify(&msg, &bad));
+    assert!(!k.public_key().verify(b"Something unimportant", &sig));
+}
+
+// The same file, `verify_known_old_message_should_work` and
+// `verify_from_old_wasm_works`: pre-audit signatures without the
+// schnorrkel marker bit, which Substrate's `verify` refuses.
+#[test]
+fn sp_core_refuses_preaudit_signatures() {
+    let pk = Sr25519PublicKey::from_bytes(&h32(
+        "b4bfa1f7a5166695eb75299fd1c4c03ea212871c342f2c5dfea0902b2c246918",
+    ))
+    .unwrap();
+    let sig = h64(
+        "5a9755f069939f45d96aaf125cf5ce7ba1db998686f87f2fb3cbdea922078741a73891ba265f70c31436e18a9acd14d189d73c12317ab6c313285cd938453202",
+    );
+    let msg = b"Verifying that I am the owner of 5G9hQLdsKQswNPgB499DeA5PkFBbgkLPJWkkS6FAM6xGQ8xD. Hash: 221455a3\n";
+    assert!(!pk.verify(msg, &sig));
+
+    let k = Sr25519Keypair::from_seed(&[0u8; 32]);
+    let sig = h64(
+        "28a854d54903e056f89581c691c1f7d2ff39f8f896c9e9c22475e60902cc2b3547199e0e91fa32902028f2ca2355e8cdd16cfe19ba5e8b658c94aa80f3b81a00",
+    );
+    assert!(!k.public_key().verify(b"SUBSTRATE", &sig));
+}
+
+// w3f/schnorrkel src/keys.rs, the `SecretKey::from_ed25519_bytes` doctest,
+// commit 322b17595e7798485a1b5a9a83d9ca69bd41b2ed.
+#[test]
+fn schnorrkel_ed25519_bytes() {
+    let secret = h64(
+        "28b0ae221c6bb06856b287f60d7ea0d98552ea5a16db16956849aa371db3eb51fd190cce74df356432b410bd64682309d6dedb27c76845daf388557cbac3ca34",
+    );
+    let k = Sr25519Keypair::from_ed25519_bytes(&secret);
+    assert_eq!(
+        hex::encode(k.public_key().to_bytes()),
+        "46ebddef8cd9bb167dc30878d7113b7e168e6f0646beffd77d69d39bad76b47a"
+    );
+    assert_eq!(*k.to_ed25519_bytes(), secret);
+    let k2 = Sr25519Keypair::from_secret_bytes(&k.secret_bytes()).unwrap();
+    assert_eq!(k2.public_key(), k.public_key());
+}
+
+#[test]
+fn sign_verify_roundtrip_and_context() {
+    let k = Sr25519Keypair::from_seed(&[7u8; 32]);
+    let sig = k.sign_with_randomness(b"other", b"msg", &[9u8; 32]);
+    assert!(k.public_key().verify_with_context(b"other", b"msg", &sig));
+    assert!(!k.public_key().verify(b"msg", &sig));
+    assert_ne!(sig, k.sign_with_randomness(b"other", b"msg", &[8u8; 32]));
+    // the marker bit is required
+    let mut unmarked = sig;
+    unmarked[63] &= 0x7f;
+    assert!(
+        !k.public_key()
+            .verify_with_context(b"other", b"msg", &unmarked)
+    );
+}
+
+#[test]
+fn soft_derivation_public_matches_secret() {
+    let k = Sr25519Keypair::from_seed(&h32(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    ));
+    let j = DeriveJunction::from_index(1, false);
+    let d = k.derive(&[j]);
+    assert_eq!(d.public_key(), k.public_key().derive(&[j]).unwrap());
+    assert_ne!(
+        d.public_key(),
+        k.derive(&[DeriveJunction::from_index(2, false)])
+            .public_key()
+    );
+    assert!(
+        k.public_key()
+            .derive(&[DeriveJunction::from_index(1, true)])
+            .is_err()
+    );
+    let sig = d.sign(b"x");
+    assert!(d.public_key().verify(b"x", &sig));
+}
+
+#[test]
+fn junction_chain_codes() {
+    // sp-core `DeriveJunction::soft`: a SCALE-encoded string, zero-padded.
+    let j = DeriveJunction::parse("Alice", true);
+    let mut cc = [0u8; 32];
+    cc[0] = 5 << 2;
+    cc[1..6].copy_from_slice(b"Alice");
+    assert_eq!(j, DeriveJunction::Hard(cc));
+    let j = DeriveJunction::parse("42", false);
+    let mut cc = [0u8; 32];
+    cc[0] = 42;
+    assert_eq!(j, DeriveJunction::Soft(cc));
+    // longer than 32 bytes encoded: hashed
+    let long = "a".repeat(40);
+    let j = DeriveJunction::from_name(&long, false);
+    let mut enc = vec![40 << 2];
+    enc.extend_from_slice(long.as_bytes());
+    assert_eq!(*j.chain_code(), purecrypto::hash::blake2b256(&enc));
+
+    let uri = SecretUri::parse("0x00//a/b///pw").unwrap();
+    assert_eq!(uri.phrase, "0x00");
+    assert_eq!(uri.path, "//a/b");
+    assert_eq!(uri.password, Some("pw"));
+    let js: Vec<_> = uri.junctions().map(Result::unwrap).collect();
+    assert_eq!(
+        js,
+        [
+            DeriveJunction::parse("a", true),
+            DeriveJunction::parse("b", false)
+        ]
+    );
+    assert!(SecretUri::parse("x//a//").is_err());
+}
+
+#[test]
+fn compact_codec() {
+    for (v, e) in [
+        (0u128, "00"),
+        (1, "04"),
+        (63, "fc"),
+        (64, "0101"),
+        (16383, "fdff"),
+        (16384, "02000100"),
+        (1073741823, "feffffff"),
+        (1073741824, "0300000040"),
+        (u128::from(u64::MAX), "13ffffffffffffffff"),
+    ] {
+        assert_eq!(hex::encode(compact(v).as_bytes()), e, "{v}");
+        let bytes = hex::decode(e).unwrap();
+        let mut r = Reader::new(&bytes);
+        assert_eq!(r.compact().unwrap(), v);
+        assert!(r.remaining().is_empty());
+    }
+    assert!(Reader::new(&[0x01, 0x00]).compact().is_err());
+}
+
+// paritytech/polkadot-sdk substrate/primitives/runtime/src/generic/era.rs
+// tests, commit c1fffe5c5d4e81bd0611a2ef428f6a09f18b24e2.
+#[test]
+fn era_vectors() {
+    let e = Era::mortal(64, 42);
+    assert_eq!(
+        e,
+        Era::Mortal {
+            period: 64,
+            phase: 42
+        }
+    );
+    assert_eq!(e.encode().as_bytes(), [5 + 42 % 16 * 16, 42 / 16]);
+    assert_eq!(
+        Era::decode(&mut Reader::new(e.encode().as_bytes())).unwrap(),
+        e
+    );
+    let e = Era::mortal(32768, 20000);
+    assert_eq!(
+        e.encode().as_bytes(),
+        [(14 + 2500 % 16 * 16) as u8, (2500 / 16) as u8]
+    );
+    assert_eq!(
+        Era::decode(&mut Reader::new(e.encode().as_bytes())).unwrap(),
+        e
+    );
+    assert_eq!(
+        Era::mortal(200, 513),
+        Era::Mortal {
+            period: 256,
+            phase: 1
+        }
+    );
+    assert_eq!(
+        Era::mortal(2, 1),
+        Era::Mortal {
+            period: 4,
+            phase: 1
+        }
+    );
+    assert_eq!(
+        Era::mortal(4, 5),
+        Era::Mortal {
+            period: 4,
+            phase: 1
+        }
+    );
+    assert_eq!(
+        Era::mortal(1000000, 1000001),
+        Era::Mortal {
+            period: 65536,
+            phase: 1000001 % 65536 / 4 * 4
+        }
+    );
+    let e = Era::mortal(4, 6);
+    for i in 6..10 {
+        assert_eq!(e.birth(i), 6);
+        assert_eq!(e.death(i), 10);
+    }
+    assert_ne!(e.birth(10), 6);
+    assert_ne!(e.birth(5), 6);
+    Era::mortal(4, 3).birth(1);
+    assert_eq!(Era::Immortal.encode().as_bytes(), [0]);
+}
+
+#[test]
+fn ss58_roundtrip_and_errors() {
+    let acct = AccountId32([0x11; 32]);
+    for prefix in [0u16, 2, 42, 63, 64, 255, 1284, 16383] {
+        let a = acct.to_ss58(prefix).unwrap();
+        let s = a.to_string();
+        let b: Ss58Address = s.parse().unwrap();
+        assert_eq!(b, a);
+        assert_eq!(b.prefix(), prefix);
+    }
+    assert!(acct.to_ss58(16384).is_err());
+    let s = acct.to_ss58(0).unwrap().to_string();
+    let mut bad = s.into_bytes();
+    let last = bad.last_mut().unwrap();
+    *last = if *last == b'1' { b'2' } else { b'1' };
+    assert!(ss58::decode(core::str::from_utf8(&bad).unwrap()).is_err());
+}
+
+#[test]
+fn location_of_assets() {
+    let usdt = FeeAsset::asset_hub_asset(USDT_ASSET_ID);
+    assert_eq!(usdt.asset_hub_asset_id(), Some(1984));
+    assert_eq!(FeeAsset::from_encoded(usdt.as_bytes()).unwrap(), usdt);
+    assert!(FeeAsset::from_encoded(&[0, 2, 4, 50]).is_err());
+}
+
+#[test]
+fn sign_encode_decode_all_key_types() {
+    let sr = Sr25519Keypair::from_seed(&[1u8; 32]);
+    let ed = [2u8; 32];
+    let ec = crate::crypto::secp256k1::SecpPrivateKey::from_bytes(&[3u8; 32]).unwrap();
+    let dest = MultiAddress::Id(AccountId32([9; 32]));
+    let call = balances_transfer(POLKADOT_TRANSFER_KEEP_ALIVE, &dest, 12345678901234);
+    let extra = Extra::new(Era::mortal(64, 1000), 7, Payment::Native)
+        .with_tip(5)
+        .with_metadata_hash();
+    let add = Additional::new(1, 2, POLKADOT_GENESIS, [4; 32]).with_metadata_hash([5; 32]);
+    for signer in [
+        Signer::Sr25519(&sr),
+        Signer::Ed25519(&ed),
+        Signer::Ecdsa(&ec),
+    ] {
+        let tx = SignedExtrinsic::sign(call.as_bytes(), extra, &add, &signer).unwrap();
+        assert!(tx.verify(&add));
+        assert!(
+            !tx.verify(
+                &Additional::new(1, 3, POLKADOT_GENESIS, [4; 32]).with_metadata_hash([5; 32])
+            )
+        );
+        let mut buf = [0u8; 300];
+        let n = tx.encode_to_slice(&mut buf).unwrap();
+        assert_eq!(n, tx.encoded_len());
+        assert_eq!(tx.hash(), extrinsic_hash(&buf[..n]));
+        let back = SignedExtrinsic::decode(&buf[..n], PaymentKind::Native).unwrap();
+        assert_eq!(back, tx);
+        assert_eq!(back.address, MultiAddress::Id(signer.account()));
+    }
+    // mode enabled without a hash
+    let no_hash = Additional::new(1, 2, POLKADOT_GENESIS, [4; 32]);
+    assert!(SigningPayload::new(call.as_bytes(), &extra, &no_hash).is_err());
+}
+
+#[test]
+fn long_payload_is_hashed() {
+    let call = [7u8; 300];
+    let extra = Extra::new(Era::Immortal, 0, Payment::Native);
+    let add = Additional::new(1, 2, POLKADOT_GENESIS, POLKADOT_GENESIS);
+    let p = SigningPayload::new(&call, &extra, &add).unwrap();
+    let mut full = call.to_vec();
+    full.extend_from_slice(&[0, 0, 0, 0]); // era, nonce, tip, mode
+    full.extend_from_slice(&1u32.to_le_bytes());
+    full.extend_from_slice(&2u32.to_le_bytes());
+    full.extend_from_slice(&POLKADOT_GENESIS);
+    full.extend_from_slice(&POLKADOT_GENESIS);
+    full.push(0);
+    assert_eq!(p.as_bytes(), purecrypto::hash::blake2b256(&full));
+}
+
+/// A signed transfer from Polkadot Asset Hub (spec version 2007001,
+/// transaction version 15): the extrinsic hex of `chain_getBlock`, its
+/// hash, the hash of its era's birth block, and the call it must hold.
+struct MainnetTx {
+    hex: &'static str,
+    hash: &'static str,
+    checkpoint: &'static str,
+    call: fn() -> crate::InlineBytes<64>,
+}
+
+fn ss58_dest(s: &str) -> MultiAddress {
+    MultiAddress::Id(s.parse::<Ss58Address>().unwrap().account())
+}
+
+// Fetched 2026-12-13 from https://polkadot-asset-hub-rpc.polkadot.io
+// (`chain_getBlockHash`, `chain_getBlock`, `state_getRuntimeVersion`):
+// extrinsic 2 of blocks 24319064, 24318891, 24319005, 24318745, 24318544
+// and 24318602. The checkpoints are the hashes of their era birth blocks
+// 24319045, 24318872, 24318983, 24318724, 24318538 and 24318561; the
+// extrinsic hashes are those py-substrate-interface 1.9.0 reported.
+const MAINNET: &[MainnetTx] = &[
+    // sr25519, Balances.transfer_allow_death, era (64, 5)
+    MainnetTx {
+        hex: "51028400d673d9abda2acf230b3ea549f5f2fef33b4de1e09d05b9d72aafc98c60e0bb5b010ef7254a2d087d1f4f90aa665c7b3ed29e2119d261c78868f8e1a4915acd5015c3a9b8f4a5f040764be1707efdb5a14d1e979d03f2f695060f209d2a8544c6845500ad1e0000000a0000a7208d10c6622f3f7eca1551de8355fde9de577dbb308d38994ace561738a51f0b9706c741d406",
+        hash: "d94d6c26c8b323d3fc8b10e6ce3c2a3e4dc944013d1a75e21248fa042681db3a",
+        checkpoint: "3c8c7ac40943bc399a5a9a2956343645dbffdf9219c1cdcb6513d840bec1252e",
+        call: || {
+            balances_transfer(
+                ASSET_HUB_TRANSFER_ALLOW_DEATH,
+                &ss58_dest("14n8ferDrb3uorc5esxHgt2gePPFDTSn4qvxBywVEosejVFL"),
+                7508706395799,
+            )
+        },
+    },
+    // sr25519, Balances.transfer_keep_alive, era (1024, 920)
+    MainnetTx {
+        hex: "4d028400d89e47e24e8eb9616a007d27c4a8b9be88f3540bdaff3e539459119d5eddc376013e9114dc597e6575a0fc82f3517d131c5141e0c15524869f416a0c6f1c658b0b483adfbe66ee5457f08c81d42e6498217989fdb773fb2fb8d5cf7c6e42840e88893945ee0000000a0300c2c19049c9f88c3fe307dd69b0a85bf3726e0304bc728d9a5924669f3ffd0b480700d2a542a4",
+        hash: "b50819fc429fc2f5adc9b6cfdc5f7e7fcf46cd6a426b95c0b2d9af462825017d",
+        checkpoint: "35e287d97369e2970b22328f0763bb828c765f0675f608007f84790484747e32",
+        call: || {
+            balances_transfer(
+                ASSET_HUB_TRANSFER_KEEP_ALIVE,
+                &ss58_dest("15QMnphK71d6BWfqAjurLEUaC1VJM66FKWpM18FkXzrbME3x"),
+                705492800000,
+            )
+        },
+    },
+    // ed25519, Balances.transfer_allow_death with a tip of 10000000
+    MainnetTx {
+        hex: "5d0284007158d3d2bbd33fb5317126861210d8a426864145798f60655d97e2684f9c7ff300966243681d4690ca989cc42b7183de1255d42146b95d142c367d45b79854d8ec5daf8b69a60bdbda8a9d910edb34b6c3f3fe4a7701bafcf1257758b2d5c82f037900b101025a620200000a0000962b2d6f5e17d6fc87a3aa563953898d122282caf3f14290b3778b5b4a5ef9f80b0060736f374e",
+        hash: "70e6a0eb125c1446976aedd138f55c847f617986f27c9958984a1a7d0330c585",
+        checkpoint: "46b8b6b815a8a11cb57b4abb0b88fe4297d4a482dcc88afb5b2b46117ebeacdb",
+        call: || {
+            balances_transfer(
+                ASSET_HUB_TRANSFER_ALLOW_DEATH,
+                &ss58_dest("14Pu1XbrGuh4347sHFP2ifkraUDBZHQCUQPuZh9va7BemLVr"),
+                86000000000000,
+            )
+        },
+    },
+    // ECDSA, Balances.transfer_allow_death
+    MainnetTx {
+        hex: "59028400a7208d10c6622f3f7eca1551de8355fde9de577dbb308d38994ace561738a51f020c4e30f451e389c6daab849ff634476609bd0c5925eb1b0a1bb456f7aca2a6c94d9e2bd3fb09b7f51bedb258016f7f4844fe31e4bdc8b8fef6c7ada884eabe200045008ab801000000000a0000dc8eff2b36688889bccdfb5aa9c9de6304bb18171404fccb6ab621b7cf7c2dc607c8a31c8f06",
+        hash: "1be22300be375abbd94f8f79e5b2ba2e2f2f8f24ba62a02f46a1b5297f98af29",
+        checkpoint: "6191b89c8389daf0dc5fef01897d7cec217c0f5ffe8f43f6a2590a63bce1627b",
+        call: || {
+            balances_transfer(
+                ASSET_HUB_TRANSFER_ALLOW_DEATH,
+                &ss58_dest("15zC1nZWt5mww2mHoFPzUmGqooTwvTs5SaEqR2tok37Fjk4G"),
+                28170822600,
+            )
+        },
+    },
+    // sr25519, Assets.transfer of USDC (1337)
+    MainnetTx {
+        hex: "4d028400e6ae9de080e54efa391c582a3dfe9a40a7194b98ef008cd7e7690e02093c55380160b4133f0badb81569c611e998f2703b7e4a509038b080760d051033259ed457fee1d7bcfbb1b227ef89c481a5c9184a9ff741525e2598c24d9c518c6ed9d68ea40039140000003208e51400128616292d5995a2218f69e28c556482c95b7dedeeae8ad0a61388d46d28ed135a56b608",
+        hash: "86ec7aff3e2f5858662e07c7b5f2fb75f6aece8b54560efd2236484cb8467b51",
+        checkpoint: "85a41f621e93b48259be71c5d378978bbd1ac87f787d4baa91d25616e41e895d",
+        call: || {
+            assets_transfer(
+                ASSET_HUB_ASSETS_TRANSFER,
+                USDC_ASSET_ID,
+                &ss58_dest("1RHhFTuADhJJZKE6D8YcLKUiA9yrqTqASqT5i3W6QxYAvh6"),
+                36541846,
+            )
+        },
+    },
+    // ed25519, Assets.transfer of USDC
+    MainnetTx {
+        hex: "4d028400128616292d5995a2218f69e28c556482c95b7dedeeae8ad0a61388d46d28ed1300b83124704067f3cfb8217a519dc81f5b1657623b0d1bede85811eaf66bca97fe3df93632328a196b1b9f783765beb183eab14a84b2fb8cf1c817f25f2d35410a1926e1020000003208e51400def13599cffaec89ff066f008857330b8c2ff72c92bb85c01db5cfb7082f29795a56b608",
+        hash: "77d78953037713d17832aa41600dc226cbefa4837f7726104a17c076f1efe203",
+        checkpoint: "99f9c6200cdac62e074447b1bb494771ad074d0f0efc4dba6e5424a55dc5bac9",
+        call: || {
+            assets_transfer(
+                ASSET_HUB_ASSETS_TRANSFER,
+                USDC_ASSET_ID,
+                &ss58_dest("163KHWFRr1xcjkm43Nr7sL4RKXx3nSihQFqWRtWWF7JW2HBX"),
+                36541846,
+            )
+        },
+    },
+];
+
+#[test]
+fn mainnet_asset_hub_extrinsics() {
+    for (i, tx) in MAINNET.iter().enumerate() {
+        let bytes = hex::decode(tx.hex).unwrap();
+        let ext = SignedExtrinsic::decode(&bytes, PaymentKind::Asset).unwrap();
+        assert_eq!(ext.call, (tx.call)().as_bytes(), "call {i}");
+        let mut buf = [0u8; 256];
+        let n = ext.encode_to_slice(&mut buf).unwrap();
+        assert_eq!(buf[..n], bytes[..], "re-encoding {i}");
+        #[cfg(feature = "alloc")]
+        assert_eq!(ext.encode(), bytes);
+        assert_eq!(hex::encode(ext.hash()), tx.hash, "hash {i}");
+        assert_eq!(ext.extra.payment, Payment::Asset(None));
+        assert!(!ext.extra.metadata_hash);
+        let add = Additional::new(2007001, 15, POLKADOT_ASSET_HUB_GENESIS, h32(tx.checkpoint));
+        assert!(ext.verify(&add), "signature {i}");
+        let wrong = Additional::new(2007001, 14, POLKADOT_ASSET_HUB_GENESIS, h32(tx.checkpoint));
+        assert!(!ext.verify(&wrong));
+    }
+}
+
+// substrate/bin/utils/subkey/README.md of paritytech/polkadot-sdk, commit
+// c1fffe5c5d4e81bd0611a2ef428f6a09f18b24e2: `subkey generate`, `inspect`,
+// `sign`/`verify` and the vanity example.
+#[test]
+fn subkey_readme_vectors() {
+    let seed = h32("a05c75731970cc7868a2fb7cb577353cd5b31f62dccced92c441acd8fee0c92d");
+    let k = Sr25519Keypair::from_seed(&seed);
+    let pk = k.public_key();
+    assert_eq!(
+        hex::encode(pk.to_bytes()),
+        "fec70cfbf1977c6965b5af10a4534a6a35d548eb14580594d0bc543286892515"
+    );
+    let acct = AccountId32(pk.to_bytes());
+    for (prefix, addr) in [
+        (
+            ss58::SUBSTRATE,
+            "5Hpm9fq3W3dQgwWpAwDS2ZHKAdnk86QRCu7iX4GnmDxycrte",
+        ),
+        (
+            ss58::POLKADOT,
+            "16m4J167Mptt8UXL8aGSAi7U2FnPpPxZHPrCgMG9KJzVoFqM",
+        ),
+        (
+            ss58::KUSAMA,
+            "JLNozAv8QeLSbLFwe2UvWeKKE4yvmDbfGxTuiYkF2BUMx4M",
+        ),
+    ] {
+        assert_eq!(acct.to_ss58(prefix).unwrap().to_string(), addr);
+        assert_eq!(ss58::decode(addr).unwrap(), (prefix, acct));
+    }
+    let uri =
+        SecretUri::parse("0xa05c75731970cc7868a2fb7cb577353cd5b31f62dccced92c441acd8fee0c92d")
+            .unwrap();
+    assert_eq!(uri.sr25519(None).unwrap().public_key(), pk);
+
+    let sig = h64(
+        "9201af3788ad4f986b800853c79da47155f2e08fde2070d866be4c27ab060466fea0623dc2b51f4392f4c61f25381a62848dd66c5d8217fae3858e469ebd668c",
+    );
+    assert!(pk.verify(b"hello", &sig));
+    assert!(!pk.verify(b"hellO", &sig));
+
+    let k = Sr25519Keypair::from_seed(&h32(
+        "8c9a73097f235b84021a446bc2826a00c690ea0be3e0d81a84931cb4146d6691",
+    ));
+    assert_eq!(
+        hex::encode(k.public_key().to_bytes()),
+        "1a8b32e95c1f571118ea0b84801264c3c70f823e320d099e5de31b9b1f18f843"
+    );
+    assert_eq!(
+        AccountId32(k.public_key().to_bytes())
+            .to_ss58(ss58::POLKADOT)
+            .unwrap()
+            .to_string(),
+        "1bobYxBPjZWRPbVo35aSwci1u5Zmq8P6J2jpa4kkudBZMqE"
+    );
+}
+
+#[cfg(feature = "bip39")]
+#[test]
+fn subkey_readme_phrases() {
+    let k = MiniSecretKey::from_phrase(
+        "hotel forest jar hover kite book view eight stuff angle legend defense",
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        hex::encode(k.as_bytes()),
+        "a05c75731970cc7868a2fb7cb577353cd5b31f62dccced92c441acd8fee0c92d"
+    );
+    let phrase = "soup lyrics media market way crouch elevator put moon useful question wide";
+    let k = MiniSecretKey::from_phrase(phrase, "extra_secret").unwrap();
+    assert_eq!(
+        hex::encode(k.as_bytes()),
+        "e7cfd179d6537a676cb94bac3b5c5c9cb1550e846ac4541040d077dfbac2e7fd"
+    );
+    let pk = k.expand().public_key();
+    assert_eq!(
+        hex::encode(pk.to_bytes()),
+        "f6a233c3e1de1a2ae0486100b460b3ce3d7231ddfe9dadabbd35ab968c70905d"
+    );
+    let addr = |k: &Sr25519Keypair| {
+        AccountId32(k.public_key().to_bytes())
+            .to_ss58(ss58::SUBSTRATE)
+            .unwrap()
+            .to_string()
+    };
+    let uri = format!("{phrase}///extra_secret");
+    let k = SecretUri::parse(&uri).unwrap().sr25519(None).unwrap();
+    assert_eq!(addr(&k), "5He5pZpc7AJ8evPuab37vJF6KkFDqq9uDq2WXh877Qw6iaVC");
+    let k = SecretUri::parse(phrase).unwrap().sr25519(None).unwrap();
+    assert_eq!(addr(&k), "5Fe4sqj2K4fRuzEGvToi4KATqZfiDU7TqynjXG6PZE2dxwyh");
+    let k = SecretUri::parse(phrase)
+        .unwrap()
+        .sr25519(Some("extra_secret"))
+        .unwrap();
+    assert_eq!(addr(&k), "5He5pZpc7AJ8evPuab37vJF6KkFDqq9uDq2WXh877Qw6iaVC");
+}
+
+// sp-core crypto.rs (`DEV_PHRASE`, `DEV_ADDRESS`) and sr25519.rs tests
+// (`derive_hard_known_pair_should_work`, `derive_soft_known_pair_should_work`,
+// `default_phrase_should_be_used`), commit
+// c1fffe5c5d4e81bd0611a2ef428f6a09f18b24e2; the longer paths were checked
+// against py-substrate-interface 1.9.0 (`Keypair.create_from_uri`, on
+// py-sr25519-bindings 0.2.4).
+#[cfg(feature = "bip39")]
+#[test]
+fn dev_phrase_derivations() {
+    let sr = |s: &str| {
+        hex::encode(
+            SecretUri::parse(s)
+                .unwrap()
+                .sr25519(None)
+                .unwrap()
+                .public_key()
+                .to_bytes(),
+        )
+    };
+    let root = SecretUri::parse("").unwrap().sr25519(None).unwrap();
+    assert_eq!(
+        AccountId32(root.public_key().to_bytes())
+            .to_ss58(42)
+            .unwrap()
+            .to_string(),
+        "5DfhGyQdFobKM8NsWvEeAKk5EQQgYe9AydgJ7rMB6E1EqRzV"
+    );
+    assert_eq!(
+        sr(&format!("{DEV_PHRASE}//Alice")),
+        "d43593c715fdd31c61141abd04a99fd6822c8558854ccde39a5684e7a56da27d"
+    );
+    assert_eq!(sr("//Alice"), sr(&format!("{DEV_PHRASE}//Alice")));
+    assert_eq!(
+        sr("/Alice"),
+        "d6c71059dbbe9ad2b0ed3f289738b800836eb425544ce694825285b958ca755e"
+    );
+    assert_eq!(
+        sr("//Alice///password"),
+        hex::encode(
+            SecretUri::parse(&format!("{DEV_PHRASE}//Alice"))
+                .unwrap()
+                .sr25519(Some("password"))
+                .unwrap()
+                .public_key()
+                .to_bytes()
+        )
+    );
+    assert_ne!(sr("//Alice///password"), sr("//Alice"));
+    assert_eq!(
+        sr("//Alice//stash"),
+        "be5ddb1579b72e84524fc29e78609e3caf42e85aa118ebfe0b0ad404b5bdd25f"
+    );
+    assert_eq!(
+        sr("//polkadot//0/1/hello"),
+        "6ebae717132d558d191215123a8e9af9b13231da5165f98f9fd4939576c2a424"
+    );
+    assert_eq!(
+        sr("hotel forest jar hover kite book view eight stuff angle legend defense//hard/soft"),
+        "2812c08670819361e2e1f3e27070b9e0db084be0f81c7d42118520be48705715"
+    );
+    // soft derivation of the public key alone
+    let alice = SecretUri::parse("//Alice").unwrap().sr25519(None).unwrap();
+    let j = DeriveJunction::parse("soft", false);
+    assert_eq!(
+        alice.public_key().derive(&[j]).unwrap(),
+        alice.derive(&[j]).public_key()
+    );
+
+    // sp-keyring ed25519.rs: the public keys of `//Alice` and
+    // `//Alice//stash`.
+    let ed = |s: &str| {
+        let seed = SecretUri::parse(s).unwrap().ed25519(None).unwrap();
+        hex::encode(crate::crypto::ed25519::public_from_seed(&seed))
+    };
+    assert_eq!(
+        ed("//Alice"),
+        "88dc3417d5058ec4b4503e0c12ea1a0a89be200fe98922423d4334014fa6b0ee"
+    );
+    assert_eq!(
+        ed("//Alice//stash"),
+        "451781cd0c5504504f69ceec484cc66e4c22a2b6a9d20fb1a426d91ad074a2a8"
+    );
+    assert_eq!(
+        SecretUri::parse("//Alice/soft")
+            .unwrap()
+            .ed25519(None)
+            .err(),
+        Some(crate::Error::HardenedFromPublic)
+    );
+}
+
+// sp-core ed25519.rs and ecdsa.rs tests (`seed_and_derive_should_work`,
+// `test_vector_should_work`), commit c1fffe5c5d4e81bd0611a2ef428f6a09f18b24e2.
+#[test]
+fn ed25519_and_ecdsa_vectors() {
+    let seed = h32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+    assert_eq!(
+        hex::encode(*ed25519_derive_hard(&seed, &[0u8; 32])),
+        "ede3354e133f9c8e337ddd6ee5415ed4b4ffe5fc7d21e933f4930a3730e5b21c"
+    );
+    assert_eq!(
+        hex::encode(*ecdsa_derive_hard(&seed, &[0u8; 32])),
+        "b8eefc4937200a8382d00050e050ced2d4ab72cc2ef1b061477afb51564fdd61"
+    );
+    let ed = Signer::Ed25519(&seed);
+    assert_eq!(
+        hex::encode(ed.account().0),
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    );
+    assert_eq!(
+        ed.sign(b""),
+        MultiSignature::Ed25519(h64(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        ))
+    );
+
+    let ec = crate::crypto::secp256k1::SecpPrivateKey::from_bytes(&seed).unwrap();
+    assert_eq!(
+        hex::encode(&ec.public_key().serialize_uncompressed()[1..]),
+        "8db55b05db86c0b1786ca49f095d76344c9e6056b2f02701a7e7f3c20aabfd913ebbe148dd17c56551a52952371071a6c604b3f3abe8f2c8fa742158ea6dd7d4"
+    );
+    let signer = Signer::Ecdsa(&ec);
+    let sig = signer.sign(b"");
+    let MultiSignature::Ecdsa(raw) = sig else {
+        panic!()
+    };
+    assert_eq!(
+        hex::encode(raw),
+        "3dde91174bd9359027be59a428b8146513df80a2a3c7eda2194f64de04a69ab97b753169e94db6ffd50921a2668a48b94ca11e3d32c1ff19cfe88890aa7e8f3c00"
+    );
+    assert!(sig.verify(b"", &signer.account()));
+    assert!(!sig.verify(b"x", &signer.account()));
+}
+
+// One- and two-byte prefixes of the subkey README key, from
+// py-scalecodec 1.3.0 (`scalecodec.utils.ss58.ss58_encode`).
+#[test]
+fn ss58_two_byte_prefixes() {
+    let acct = AccountId32(h32(
+        "fec70cfbf1977c6965b5af10a4534a6a35d548eb14580594d0bc543286892515",
+    ));
+    for (prefix, addr) in [
+        (63u16, "7PMcaWCWa9zfyB1ZC7gvxUsEjpnvGwdMAekUSQn7VBTDXvUu"),
+        (64, "cEbLG45fCNJiNndhqWJvsXziABeSXqmUGSbXAeUQPwLgmYS6d"),
+        (255, "yGJVZmS9eNmq9zAvTAUdDPVeaX2Uzk4UnGKU9FbvssqFKmwBh"),
+        (1284, "VdwHamQG1UYcypXFp2XCnR8oXdp2rMviB3SyeEF2jG7LnFNZZ"),
+        (16383, "yNb683wG3b6vwpsQgE23iBGQMEbVXCc9a9aNR1fSr3hi3WNjg"),
+    ] {
+        assert_eq!(acct.to_ss58(prefix).unwrap().to_string(), addr);
+        assert_eq!(ss58::decode(addr).unwrap(), (prefix, acct));
+    }
+}
