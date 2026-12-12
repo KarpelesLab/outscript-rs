@@ -236,6 +236,8 @@ pub mod cardano;
 pub mod cardano_derive;
 #[cfg(feature = "bitcoin")]
 pub mod cashtoken;
+#[cfg(feature = "cosmos")]
+pub mod cosmos;
 pub mod crypto;
 #[cfg(feature = "cryptonote")]
 pub mod cryptonote;

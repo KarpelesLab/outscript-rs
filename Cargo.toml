@@ -24,7 +24,7 @@ name = "outscript"
 # Chains are opt-in: each chain feature enables its modules, formats and
 # address codecs, and pulls in only the curve arithmetic it needs. The default
 # enables every chain.
-default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "stellar", "monero", "zano", "xrp", "kaspa", "bcur", "bbqr", "bip39", "bip32"]
+default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "stellar", "monero", "zano", "xrp", "cosmos", "kaspa", "bcur", "bbqr", "bip39", "bip32"]
 # `std` forwards to the optional crates only when something else enables them.
 std = [
     "alloc",
@@ -99,6 +99,13 @@ xrp = ["secp256k1", "ed25519"]
 # signing, and with `alloc` `KaspaTx`; with `serde`, its RPC JSON form).
 # BLAKE2b and BLAKE3 keyed hashing come with purecrypto's `hash`.
 kaspa = ["secp256k1"]
+# Cosmos SDK chains (Cosmos Hub, Osmosis, Noble, Celestia, dYdX, Injective,
+# Ethermint chains, ...): the `cosmos` module (bech32 account and validator
+# addresses of secp256k1 and Ethermint keys, `SIGN_MODE_DIRECT` sign docs,
+# signing and transaction hashes, and with `alloc` protobuf transactions with
+# the bank, staking, distribution and IBC transfer messages, and the
+# `SIGN_MODE_LEGACY_AMINO_JSON` sign doc).
+cosmos = ["secp256k1"]
 
 # --- shared chain foundations (enabled by the chains above) ---
 # The `cryptonote` module, common to the CryptoNote family (Monero, Zano):
