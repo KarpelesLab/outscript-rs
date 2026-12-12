@@ -173,7 +173,8 @@
 //!
 //! Without a feature of their own: [`bip44`] (BIP-44/49/84/86 and CIP-1852
 //! paths, SLIP-44 coin types) is always built, and `slip10` (SLIP-10 Ed25519
-//! derivation, the Solana/Stellar/Sui/Aptos wallet keys) comes with `ed25519`.
+//! derivation, the Solana/Stellar/Sui/Aptos wallet keys, and curve25519 and
+//! NIST P-256) comes with `ed25519`.
 //!
 //! The runtime environment is selected separately:
 //!
