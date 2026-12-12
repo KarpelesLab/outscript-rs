@@ -91,6 +91,7 @@ pub(crate) fn poseidon(inputs: &[Fr]) -> Result<Fr, Error> {
 /// Poseidon hash of up to 16 elements, and of more the hash of the hashes
 /// of each run of 16, recursively. Fails with [`Error::InvalidLength`] for
 /// no input or more than 256 (Sui takes at most 64).
+#[cfg(any(feature = "sui", test))]
 pub(crate) fn poseidon_tree(inputs: &[Fr]) -> Result<Fr, Error> {
     if inputs.len() <= MAX_INPUTS {
         return poseidon(inputs);

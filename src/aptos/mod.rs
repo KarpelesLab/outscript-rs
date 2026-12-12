@@ -61,6 +61,8 @@ use crate::slip10::Ed25519ExtendedKey;
 #[cfg(feature = "alloc")]
 pub mod auth;
 #[cfg(feature = "alloc")]
+pub mod keyless;
+#[cfg(feature = "alloc")]
 pub mod tx;
 
 #[cfg(test)]

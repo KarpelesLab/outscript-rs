@@ -12,10 +12,12 @@
 //!
 //! Ed25519 signatures verify everywhere; secp256k1 ones (ECDSA over the
 //! SHA3-256 of the signing message, low-S only) when the `secp256k1`
-//! feature is on; WebAuthn (passkey) assertions with a secp256r1 key
-//! always. Keyless (OpenID) signatures and public keys, and the
-//! SLH-DSA-SHA2-128s ones, are kept as their BCS bytes, checked for their
-//! structure, and do not verify here ([`Error::UnsupportedScheme`]).
+//! feature is on; WebAuthn (passkey) assertions with a secp256r1 key and
+//! SLH-DSA-SHA2-128s signatures (FIPS 205, empty context) always. Keyless
+//! (OpenID) signatures and public keys are kept as their BCS bytes,
+//! checked for their structure; they verify against the chain's keyless
+//! state (see [`keyless`](super::keyless)) through the `verify_keyless`
+//! methods, and otherwise fail with [`Error::UnsupportedScheme`].
 //!
 //! [`SingleSender`]: TransactionAuthenticator::SingleSender
 //! [`MultiAgent`]: TransactionAuthenticator::MultiAgent
@@ -30,6 +32,7 @@ use crate::crypto::ed25519;
 use crate::prelude::*;
 
 use super::AccountAddress;
+use super::keyless::KeylessVerifier;
 pub use crate::Error;
 
 /// The most keys in a multi-ed25519 or multi-key account.
@@ -87,6 +90,15 @@ const P256_HALF_N: [u8; 32] = [
     0x7f, 0xff, 0xff, 0xff, 0x80, 0x00, 0x00, 0x00, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xde, 0x73, 0x7d, 0x56, 0xd3, 0x8b, 0xcf, 0x42, 0x79, 0xdc, 0xe5, 0x61, 0x7e, 0x31, 0x92, 0xa8,
 ];
+
+/// Verifies an SLH-DSA-SHA2-128s signature (FIPS 205, empty context, as
+/// aptos-crypto's `slh_dsa_sha2_128s` verifies with the `slh-dsa` crate).
+fn verify_slh_dsa(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), Error> {
+    use purecrypto::slhdsa::{ParamSet, PublicKey};
+    let pk =
+        PublicKey::from_bytes(ParamSet::Sha2_128s, public_key).map_err(|_| Error::InvalidKey)?;
+    check(pk.verify(signature, message, b""))
+}
 
 fn check(ok: bool) -> Result<(), Error> {
     if ok {
@@ -358,10 +370,32 @@ impl AnyPublicKey {
     /// Verifies a signature of `message` (a signing message). Fails with
     /// [`Error::InvalidSignature`] if it does not verify, with
     /// [`Error::UnsupportedKeyType`] for a signature of another kind than
-    /// the key, and with [`Error::UnsupportedScheme`] for keyless and
-    /// SLH-DSA signatures, and secp256k1 ones without the `secp256k1`
-    /// feature.
+    /// the key, and with [`Error::UnsupportedScheme`] for keyless
+    /// signatures (see [`verify_keyless`](Self::verify_keyless)), and
+    /// secp256k1 ones without the `secp256k1` feature.
     pub fn verify(&self, message: &[u8], signature: &AnySignature) -> Result<(), Error> {
+        self.verify_ctx(message, signature, None)
+    }
+
+    /// [`verify`](Self::verify), with keyless signatures verified against
+    /// the chain's keyless state (see [`KeylessSignature::verify`]).
+    ///
+    /// [`KeylessSignature::verify`]: super::keyless::KeylessSignature::verify
+    pub fn verify_keyless(
+        &self,
+        message: &[u8],
+        signature: &AnySignature,
+        keyless: &KeylessVerifier<'_>,
+    ) -> Result<(), Error> {
+        self.verify_ctx(message, signature, Some(keyless))
+    }
+
+    pub(crate) fn verify_ctx(
+        &self,
+        message: &[u8],
+        signature: &AnySignature,
+        keyless: Option<&KeylessVerifier<'_>>,
+    ) -> Result<(), Error> {
         match (self, signature) {
             (AnyPublicKey::Ed25519(pk), AnySignature::Ed25519(sig)) => {
                 check(ed25519::verify(pk, message, sig))
@@ -372,10 +406,13 @@ impl AnyPublicKey {
             (AnyPublicKey::Secp256r1Ecdsa(pk), AnySignature::WebAuthn(w)) => w.verify(pk, message),
             (
                 AnyPublicKey::Keyless(_) | AnyPublicKey::FederatedKeyless(_),
-                AnySignature::Keyless(_),
-            )
-            | (AnyPublicKey::SlhDsaSha2_128s(_), AnySignature::SlhDsaSha2_128s(_)) => {
-                Err(Error::UnsupportedScheme)
+                AnySignature::Keyless(sig),
+            ) => match keyless {
+                Some(v) => super::keyless::verify_any(self, sig, message, v),
+                None => Err(Error::UnsupportedScheme),
+            },
+            (AnyPublicKey::SlhDsaSha2_128s(pk), AnySignature::SlhDsaSha2_128s(sig)) => {
+                verify_slh_dsa(pk, message, sig)
             }
             _ => Err(Error::UnsupportedKeyType),
         }
@@ -772,6 +809,24 @@ impl MultiKeyAuthenticator {
     /// Verifies the signatures of `message`: each must verify under its
     /// key, and there must be at least the required number.
     pub fn verify(&self, message: &[u8]) -> Result<(), Error> {
+        self.verify_ctx(message, None)
+    }
+
+    /// [`verify`](Self::verify), with keyless signatures verified against
+    /// the chain's keyless state.
+    pub fn verify_keyless(
+        &self,
+        message: &[u8],
+        keyless: &KeylessVerifier<'_>,
+    ) -> Result<(), Error> {
+        self.verify_ctx(message, Some(keyless))
+    }
+
+    fn verify_ctx(
+        &self,
+        message: &[u8],
+        keyless: Option<&KeylessVerifier<'_>>,
+    ) -> Result<(), Error> {
         let mut n = 0usize;
         for (i, sig) in self.signer_indices().zip(&self.signatures) {
             let pk = self
@@ -779,7 +834,7 @@ impl MultiKeyAuthenticator {
                 .public_keys
                 .get(i)
                 .ok_or(Error::InvalidSignature)?;
-            pk.verify(message, sig)?;
+            pk.verify_ctx(message, sig, keyless)?;
             n += 1;
         }
         check(
@@ -955,6 +1010,34 @@ impl AccountAuthenticator {
     /// [`Error::UnsupportedScheme`] for account abstraction, which Move
     /// code checks.
     pub fn verify(&self, message: &[u8]) -> Result<(), Error> {
+        self.verify_ctx(message, None)
+    }
+
+    /// [`verify`](Self::verify), with keyless signatures verified against
+    /// the chain's keyless state.
+    pub fn verify_keyless(
+        &self,
+        message: &[u8],
+        keyless: &KeylessVerifier<'_>,
+    ) -> Result<(), Error> {
+        self.verify_ctx(message, Some(keyless))
+    }
+
+    /// The number of keyless signatures.
+    pub(crate) fn keyless_count(&self) -> usize {
+        let is = |s: &AnySignature| matches!(s, AnySignature::Keyless(_));
+        match self {
+            AccountAuthenticator::SingleKey { signature, .. } => usize::from(is(signature)),
+            AccountAuthenticator::MultiKey(m) => m.signatures.iter().filter(|s| is(s)).count(),
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn verify_ctx(
+        &self,
+        message: &[u8],
+        keyless: Option<&KeylessVerifier<'_>>,
+    ) -> Result<(), Error> {
         match self {
             AccountAuthenticator::Ed25519 {
                 public_key,
@@ -967,8 +1050,8 @@ impl AccountAuthenticator {
             AccountAuthenticator::SingleKey {
                 public_key,
                 signature,
-            } => public_key.verify(message, signature),
-            AccountAuthenticator::MultiKey(m) => m.verify(message),
+            } => public_key.verify_ctx(message, signature, keyless),
+            AccountAuthenticator::MultiKey(m) => m.verify_ctx(message, keyless),
             AccountAuthenticator::NoAccountAuthenticator => Err(Error::NoSignature),
             AccountAuthenticator::Abstract(_) => Err(Error::UnsupportedScheme),
         }
@@ -1109,6 +1192,39 @@ impl TransactionAuthenticator {
             TransactionAuthenticator::MultiAgent { sender, .. }
             | TransactionAuthenticator::FeePayer { sender, .. }
             | TransactionAuthenticator::SingleSender(sender) => sender.clone(),
+        }
+    }
+
+    /// The number of keyless signatures, of every signer.
+    pub(crate) fn keyless_count(&self) -> usize {
+        match self {
+            TransactionAuthenticator::Ed25519 { .. }
+            | TransactionAuthenticator::MultiEd25519 { .. } => 0,
+            TransactionAuthenticator::SingleSender(s) => s.keyless_count(),
+            TransactionAuthenticator::MultiAgent {
+                sender,
+                secondary_signers,
+                ..
+            } => {
+                sender.keyless_count()
+                    + secondary_signers
+                        .iter()
+                        .map(|s| s.keyless_count())
+                        .sum::<usize>()
+            }
+            TransactionAuthenticator::FeePayer {
+                sender,
+                secondary_signers,
+                fee_payer_signer,
+                ..
+            } => {
+                sender.keyless_count()
+                    + fee_payer_signer.keyless_count()
+                    + secondary_signers
+                        .iter()
+                        .map(|s| s.keyless_count())
+                        .sum::<usize>()
+            }
         }
     }
 

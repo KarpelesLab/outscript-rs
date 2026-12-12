@@ -1074,15 +1074,40 @@ impl SignedTransaction {
     /// Fails with [`Error::InvalidSignature`] for a bad signature, with
     /// [`Error::InvalidData`] if the secondary signers and their addresses
     /// differ in number, and otherwise as [`AccountAuthenticator::verify`]
-    /// does (keyless signatures, for one, do not verify here).
+    /// does (keyless signatures need the chain's keyless state:
+    /// [`verify_keyless`](Self::verify_keyless)).
     pub fn verify(&self) -> Result<(), Error> {
+        self.verify_ctx(None)
+    }
+
+    /// [`verify`](Self::verify), with keyless signatures verified against
+    /// the chain's keyless state (see
+    /// [`KeylessSignature::verify`](super::keyless::KeylessSignature::verify)),
+    /// and no more of them than the configuration allows
+    /// ([`Error::InvalidSignature`] otherwise).
+    pub fn verify_keyless(
+        &self,
+        keyless: &super::keyless::KeylessVerifier<'_>,
+    ) -> Result<(), Error> {
+        let count = self.authenticator.keyless_count();
+        if count > usize::from(keyless.config.max_signatures_per_txn) {
+            return Err(Error::InvalidSignature);
+        }
+        self.verify_ctx(Some(keyless))
+    }
+
+    fn verify_ctx(
+        &self,
+        keyless: Option<&super::keyless::KeylessVerifier<'_>>,
+    ) -> Result<(), Error> {
         let raw = &self.raw_txn;
         match &self.authenticator {
             TransactionAuthenticator::Ed25519 { .. }
             | TransactionAuthenticator::MultiEd25519 { .. }
-            | TransactionAuthenticator::SingleSender(_) => {
-                self.authenticator.sender().verify(&raw.signing_message())
-            }
+            | TransactionAuthenticator::SingleSender(_) => self
+                .authenticator
+                .sender()
+                .verify_ctx(&raw.signing_message(), keyless),
             TransactionAuthenticator::MultiAgent {
                 sender,
                 secondary_signer_addresses,
@@ -1096,10 +1121,10 @@ impl SignedTransaction {
                     secondary_signer_addresses: secondary_signer_addresses.clone(),
                 }
                 .signing_message();
-                sender.verify(&message)?;
+                sender.verify_ctx(&message, keyless)?;
                 secondary_signers
                     .iter()
-                    .try_for_each(|s| s.verify(&message))
+                    .try_for_each(|s| s.verify_ctx(&message, keyless))
             }
             TransactionAuthenticator::FeePayer {
                 sender,
@@ -1122,11 +1147,11 @@ impl SignedTransaction {
                 let with_zero = message(AccountAddress::ZERO);
                 let with_fee_payer = message(*fee_payer_address);
                 for s in core::iter::once(sender).chain(secondary_signers) {
-                    if s.verify(&with_zero).is_err() {
-                        s.verify(&with_fee_payer)?;
+                    if s.verify_ctx(&with_zero, keyless).is_err() {
+                        s.verify_ctx(&with_fee_payer, keyless)?;
                     }
                 }
-                fee_payer_signer.verify(&with_fee_payer)
+                fee_payer_signer.verify_ctx(&with_fee_payer, keyless)
             }
         }
     }

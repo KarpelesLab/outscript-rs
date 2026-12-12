@@ -685,8 +685,11 @@ mod authenticators {
                 signature: AnySignature::SlhDsaSha2_128s(_),
             }
         ));
-        // SLH-DSA does not verify here
-        assert_eq!(tx.verify(), Err(Error::UnsupportedScheme));
+        // SLH-DSA verifies (FIPS 205, empty context)
+        tx.verify().unwrap();
+        let mut bad = tx.clone();
+        bad.raw_txn.sequence_number += 1;
+        assert_eq!(bad.verify(), Err(Error::InvalidSignature));
 
         // a 2-of-2 multi-key of ed25519 and SLH-DSA
         let mk = MultiKey::from_bcs(&h("multi_key.multi_key_bcs_hex")).unwrap();
@@ -711,7 +714,7 @@ mod authenticators {
             m.signatures()[0],
             AnySignature::Ed25519(ed.sign(&tx.raw_txn.signing_message()))
         );
-        assert_eq!(tx.verify(), Err(Error::UnsupportedScheme));
+        tx.verify().unwrap();
     }
 
     #[test]

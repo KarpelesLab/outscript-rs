@@ -14,13 +14,17 @@ mod rsa_jwk;
 pub use purecrypto::bn254::Fr;
 #[cfg(feature = "alloc")]
 pub use rsa_jwk::RsaJwk;
+#[cfg(all(feature = "alloc", feature = "sui"))]
+pub(crate) use rsa_jwk::b64url_decode;
 #[cfg(feature = "alloc")]
-pub(crate) use rsa_jwk::{b64url_decode, b64url_encode};
+pub(crate) use rsa_jwk::b64url_encode;
 
+#[cfg(any(feature = "sui", test))]
 use crate::Error;
 
 /// A big-endian integer of at most 64 bytes, reduced modulo the group
 /// order.
+#[cfg(feature = "sui")]
 pub(crate) fn fr_from_be_bytes_mod(bytes: &[u8]) -> Fr {
     assert!(bytes.len() <= 64, "at most 64 bytes");
     let mut wide = [0u8; 64];
@@ -43,6 +47,7 @@ pub(crate) fn fr_from_le_bytes_mod(bytes: &[u8]) -> Fr {
 /// Parses a decimal number below 2^256 into 32 big-endian bytes; fails
 /// with [`Error::InvalidData`] for an empty string, a non-digit, a leading
 /// zero (other than `"0"` itself) or a value of 2^256 or more.
+#[cfg(any(feature = "sui", test))]
 pub(crate) fn decimal_to_be32(s: &str) -> Result<[u8; 32], Error> {
     if s.is_empty() || s.len() > 78 || (s.len() > 1 && s.starts_with('0')) {
         return Err(Error::InvalidData);
@@ -66,6 +71,7 @@ pub(crate) fn decimal_to_be32(s: &str) -> Result<[u8; 32], Error> {
 }
 
 /// A canonical decimal scalar (below the group order).
+#[cfg(any(feature = "sui", test))]
 pub(crate) fn fr_from_decimal(s: &str) -> Result<Fr, Error> {
     Fr::from_bytes(&decimal_to_be32(s)?).ok_or(Error::InvalidData)
 }
@@ -130,6 +136,7 @@ mod tests {
         let r1 = "21888242871839275222246405745257275088548364400416034343698204186575808495616";
         assert_eq!(fr_from_decimal(r1).unwrap(), Fr::ONE.neg());
         // reductions
+        #[cfg(feature = "sui")]
         assert_eq!(fr_from_be_bytes_mod(&decimal_to_be32(r).unwrap()), Fr::ZERO);
         #[cfg(feature = "aptos")]
         {

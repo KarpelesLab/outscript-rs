@@ -3,9 +3,13 @@
 //! two chains use: circom's decimal Jacobian coordinates (Sui) and
 //! arkworks' compressed little-endian form (Aptos).
 
-use purecrypto::bn254::{Fp, Fp2, Fr, G1, G2, pairing_check};
+#[cfg(feature = "sui")]
+use purecrypto::bn254::{Fp, Fp2};
+use purecrypto::bn254::{Fr, G1, G2, pairing_check};
 
+#[cfg(feature = "sui")]
 use super::decimal_to_be32;
+#[cfg(feature = "sui")]
 use crate::Error;
 
 /// A verifying key with one public input: `alpha` in G1, `beta`, `gamma`
@@ -42,16 +46,19 @@ pub(crate) fn verify(vk: &VerifyingKey, proof: &Proof, input: &Fr) -> bool {
 
 // --- circom (decimal, Jacobian) ---
 
+#[cfg(feature = "sui")]
 fn fp_from_decimal(s: &str) -> Result<Fp, Error> {
     Fp::from_bytes(&decimal_to_be32(s)?)
         .into_public_option()
         .ok_or(Error::InvalidPoint)
 }
 
+#[cfg(feature = "sui")]
 fn fp_is_one(f: &Fp) -> bool {
     *f == Fp::ONE
 }
 
+#[cfg(feature = "sui")]
 /// A G1 point from circom's decimal Jacobian coordinates `(x, y, z)`
 /// (`z = 1` for affine ones; the point is `(x/z², y/z³)`). Fails with
 /// [`Error::InvalidPoint`] for a non-canonical coordinate, the point at
@@ -72,6 +79,7 @@ pub(crate) fn g1_from_circom(x: &str, y: &str, z: &str) -> Result<G1, Error> {
     G1::from_affine(x, y).map_err(|_| Error::InvalidPoint)
 }
 
+#[cfg(feature = "sui")]
 /// A G2 point from circom's decimal Jacobian coordinates, each an `Fp2`
 /// written `[c0, c1]`. Fails as [`g1_from_circom`] does, and for a point
 /// outside the prime-order subgroup.
@@ -194,6 +202,7 @@ mod tests {
     #[test]
     fn arkworks_round_trip_shapes() {
         use super::arkworks::{FLAG_INFINITY, FLAG_LARGEST};
+        use crate::Error;
         // the generators, compressed the arkworks way by hand: G1 is (1, 2)
         let mut g1 = [0u8; 32];
         g1[0] = 1;
@@ -218,6 +227,7 @@ mod tests {
         assert!(p == G2::generator() || q == G2::generator());
     }
 
+    #[cfg(feature = "sui")]
     #[test]
     fn circom_jacobian() {
         let g = G1::generator();
