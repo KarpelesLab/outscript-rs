@@ -286,6 +286,42 @@ let smp = outscript::btcmessage::bip322::sign_simple(&key, "bc1p...", b"Trust no
 assert!(outscript::btcmessage::bip322::verify("bc1p...", &smp, b"Trust no one")?.is_valid());
 ```
 
+### Silent payments (BIP-352)
+
+`silentpayments` (with `bitcoin`) implements BIP-352 without a heap: `sp1`/
+`tsp1` addresses (bech32m, version 0 with forward-compatible reading of
+versions 1 to 30, up to 1023 characters) and labels (`m = 0` for change); the
+sender's side, summing the eligible inputs' private keys (odd-y taproot keys
+negated) and producing each recipient's taproot output key with the per-scan-
+key `k` counter and the `K_max` limit; and the receiver's, extracting each
+input's public key as the BIP prescribes (P2TR with the NUMS script-path
+exception, P2WPKH, P2SH-P2WPKH, P2PKH including malleated scriptSigs),
+computing the `input_hash·A` tweak data light clients scan with, and finding
+the outputs that pay the wallet with the private key tweak that spends them.
+With `bip32`, `SilentPaymentKeys::from_bip32` derives the scan and spend keys
+along `m/352'/coin'/account'/1'/0` and `.../0'/0`. It passes all of the BIP's
+`send_and_receive_test_vectors.json`.
+
+```rust
+use outscript::silentpayments::{self, SenderKey, SilentPaymentAddress};
+
+// sender: one output key per recipient
+let recipient = SilentPaymentAddress::decode_with_hrp("sp", "sp1q...")?;
+let outputs = silentpayments::create_outputs(
+    &[SenderKey { secret: &input_secret, is_taproot: false }],
+    &outpoints, // every input of the transaction
+    &[recipient],
+)?;
+
+// receiver: the transaction's tweak data, then its taproot outputs
+let tweak = silentpayments::tx_tweak_data(&inputs)?.expect("eligible");
+let labels = [keys.label(0)?]; // always scan for change
+let found = silentpayments::scan_outputs(
+    keys.scan_secret(), &keys.spend_key(), &tweak, &taproot_output_keys, &labels[..],
+)?;
+let secret = keys.output_secret(&found[0])?; // b_spend + tweak
+```
+
 ### Ethereum and Tron signed messages and typed data
 
 `evmmessage` implements EIP-191 `personal_sign` (and version `0x00`, data
@@ -772,7 +808,7 @@ from `purecrypto`. All chains are enabled by default.
 
 | Feature | Enables | Curve |
 |---------|---------|-------|
-| `bitcoin` | Bitcoin-family scripts and addresses, `btcraw`, `BtcTx`, PSBT, signed messages (`btcmessage`), script guessing, `BtcAmount`, block rewards | `secp256k1` |
+| `bitcoin` | Bitcoin-family scripts and addresses, `btcraw`, `BtcTx`, PSBT, signed messages (`btcmessage`), silent payments (`silentpayments`), script guessing, `BtcAmount`, block rewards | `secp256k1` |
 | `evm` | EIP-55 addresses, `evmraw`, ABI helpers, the 256-bit `U256`/`I256`, signed messages and typed data (`evmmessage`: EIP-191, EIP-712), and with `alloc` `EvmTx` and the dynamic ABI encoder (`AbiValue`, `AbiBuffer`, `evm_call`) | `secp256k1` |
 | `solana` | addresses, program-derived addresses, `SolanaTx` | `ed25519` |
 | `cardano` | Shelley addresses, BIP32-Ed25519 derivation, `CardanoTx` | `ed25519` |
