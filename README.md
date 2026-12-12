@@ -278,6 +278,30 @@ let smp = outscript::btcmessage::bip322::sign_simple(&key, "bc1p...", b"Trust no
 assert!(outscript::btcmessage::bip322::verify("bc1p...", &smp, b"Trust no one")?.is_valid());
 ```
 
+### Ethereum and Tron signed messages and typed data
+
+`evmmessage` implements EIP-191 `personal_sign` (and version `0x00`, data
+for an intended validator) and EIP-712 typed data, and their Tron versions:
+TIP-191 (TronWeb's `signMessageV2`, prefix `"\x19TRON Signed Message:\n"`)
+and TIP-712 (`T...` addresses, `trcToken`). Signatures are 65-byte
+`r || s || v` (`v` = 27/28; 0/1 accepted on input, as is a high `s`, like
+geth and ethers), shown in `0x` hex; verification recovers the signer's
+address. Messages, signatures, domain separators and struct hashes
+(`Eip712Domain`, `StructHasher`) need no heap; with `serde`, `TypedData`
+encodes the whole JSON form of `eth_signTypedData_v4`.
+
+```rust
+use outscript::evmmessage::{Dialect, TypedData, sign_message, verify_message, verify_tron_message};
+
+let sig = sign_message(&key, b"hello"); // Display: 0x...
+assert!(verify_message("0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf", &sig.to_string(), b"hello")?);
+assert!(verify_tron_message("TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC", tron_sig_hex, b"hello")?);
+
+let data = TypedData::from_json(json, Dialect::Eip712)?; // or Dialect::Tip712
+let digest = data.signing_hash()?;
+let sig = data.sign(&key)?;
+```
+
 ### BIP-32 HD keys
 
 The `bip32` module derives secp256k1 keys from a seed (usually a BIP-39 seed)
@@ -680,12 +704,12 @@ from `purecrypto`. All chains are enabled by default.
 | Feature | Enables | Curve |
 |---------|---------|-------|
 | `bitcoin` | Bitcoin-family scripts and addresses, `btcraw`, `BtcTx`, PSBT, signed messages (`btcmessage`), script guessing, `BtcAmount`, block rewards | `secp256k1` |
-| `evm` | EIP-55 addresses, `evmraw`, ABI helpers, the 256-bit `U256`/`I256`, and with `alloc` `EvmTx` and the dynamic ABI encoder (`AbiValue`, `AbiBuffer`, `evm_call`) | `secp256k1` |
+| `evm` | EIP-55 addresses, `evmraw`, ABI helpers, the 256-bit `U256`/`I256`, signed messages and typed data (`evmmessage`: EIP-191, EIP-712), and with `alloc` `EvmTx` and the dynamic ABI encoder (`AbiValue`, `AbiBuffer`, `evm_call`) | `secp256k1` |
 | `solana` | addresses, program-derived addresses, `SolanaTx` | `ed25519` |
 | `cardano` | Shelley addresses, BIP32-Ed25519 derivation, `CardanoTx` | `ed25519` |
 | `massa` | addresses | `ed25519` |
 | `zcash` | transparent addresses, `zcashtx` (v5 and v6 transactions, their ids and sighashes, signing, ZIP-317 fees), and with `alloc` `zcash_builder` (one builder for transparent, Sapling, Orchard and Ironwood parts; the shielded parts need the prover features) | `secp256k1` |
-| `tron` | addresses, `trontx` (protobuf transactions: TRX, TRC-10 and smart-contract calls, ids, signing, parsing) | `secp256k1` |
+| `tron` | addresses, `trontx` (protobuf transactions: TRX, TRC-10 and smart-contract calls, ids, signing, parsing), signed messages and typed data (`evmmessage`: TIP-191, TIP-712) | `secp256k1` |
 | `zcash-sapling` | `sapling`: Jubjub, ZIP-32 keys, `zs` addresses, notes, note encryption and scanning, RedJubjub, typed bundles | `zcash` |
 | `zcash-orchard` | `orchard`: Pallas/Vesta, Sinsemilla, Poseidon, ZIP-32 keys, unified addresses, notes, note encryption and scanning, RedPallas, typed bundles | `zcash` |
 | `zcash-shielded` | both shielded pools | `zcash-sapling`, `zcash-orchard` |
@@ -795,7 +819,8 @@ Without `alloc` you still get:
 - **Signed messages** — `btcmessage`: digests, signing, key recovery and
   verification of Bitcoin-family signed messages (BIP-137 headers), and the
   BIP-322 message hash and transaction ids (BIP-322 signing and verification
-  need `alloc`).
+  need `alloc`); `evmmessage`: EIP-191/TIP-191 messages and the EIP-712/TIP-712
+  domain separators, struct hashes and digests.
 - **Utilities** — Solana keys/PDAs/compact-u16, EVM ABI selectors and ERC-20
   calldata, `BtcAmount` parsing/formatting, script guessing, and base58,
   bech32/CashAddr, EIP-55, pushdata and varint codecs.
