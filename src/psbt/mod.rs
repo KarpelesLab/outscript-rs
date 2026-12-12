@@ -54,6 +54,9 @@ pub use musig2::{
 };
 pub use sign::{DEFAULT_SIGHASH_TYPES, PsbtSigner, SignerError};
 
+#[cfg(all(feature = "alloc", feature = "bip32"))]
+pub(crate) use finalize::{valid_ecdsa_sig, valid_schnorr_sig};
+
 #[cfg(feature = "alloc")]
 use crate::prelude::*;
 

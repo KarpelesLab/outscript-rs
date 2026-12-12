@@ -403,6 +403,124 @@ fn build_final<'a: 'b, 'b>(
     }))
 }
 
+/// Whether `sig` (DER and sighash byte) is a valid ECDSA signature of
+/// `pubkey` on input `index` with `script_code` (for satisfiers outside this
+/// module, which check signatures as the finalizer does).
+#[cfg(all(feature = "alloc", feature = "bip32"))]
+pub(crate) fn valid_ecdsa_sig(
+    psbt: &Psbt<'_>,
+    index: usize,
+    script_code: &[u8],
+    segwit: bool,
+    pubkey: &[u8],
+    sig: &[u8],
+) -> bool {
+    let Some(inp) = psbt.input(index) else {
+        return false;
+    };
+    let Ok(res) = resolve(psbt, index, &inp) else {
+        return false;
+    };
+    let mut ctx = SignCtx::new(psbt, &[]);
+    let mut chk = Checker {
+        ctx: &mut ctx,
+        index,
+        res,
+        declared: inp.sighash_type(),
+    };
+    chk.ecdsa(script_code, segwit, pubkey, sig)
+}
+
+/// Whether `sig` is a valid BIP-340 signature of the x-only `key` on
+/// input `index`, on the key path or for the leaf `leaf_hash`.
+#[cfg(all(feature = "alloc", feature = "bip32"))]
+pub(crate) fn valid_schnorr_sig(
+    psbt: &Psbt<'_>,
+    index: usize,
+    key: &[u8],
+    sig: &[u8],
+    leaf_hash: Option<[u8; 32]>,
+) -> bool {
+    let Some(inp) = psbt.input(index) else {
+        return false;
+    };
+    let Ok(res) = resolve(psbt, index, &inp) else {
+        return false;
+    };
+    let mut ctx = SignCtx::new(psbt, &[]);
+    let mut chk = Checker {
+        ctx: &mut ctx,
+        index,
+        res,
+        declared: inp.sighash_type(),
+    };
+    chk.schnorr(key, sig, leaf_hash.map(TapScriptPath::new))
+}
+
+/// A final witness given as its items.
+#[cfg(feature = "alloc")]
+struct WitnessItems<'a>(&'a [&'a [u8]]);
+
+#[cfg(feature = "alloc")]
+impl WriteValue for WitnessItems<'_> {
+    fn write_value(&self, s: &mut dyn Sink) {
+        put_varint(s, self.0.len());
+        for item in self.0 {
+            put_varint(s, item.len());
+            s.put(item);
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl Psbt<'_> {
+    /// Finalizes input `index` with a scriptSig and witness built elsewhere
+    /// (a miniscript satisfier, for instance), into a new vector: sets
+    /// `PSBT_IN_FINAL_SCRIPTSIG` (unless `script_sig` is empty) and
+    /// `PSBT_IN_FINAL_SCRIPTWITNESS` (unless `witness` is empty), and keeps,
+    /// as [`Psbt::finalize_to_slice`] does, only the UTXOs and unknown
+    /// fields. Nothing is verified.
+    pub fn set_final_input_to_vec(
+        &self,
+        index: usize,
+        script_sig: &[u8],
+        witness: &[&[u8]],
+    ) -> Result<Vec<u8>, Error> {
+        let wit = WitnessItems(witness);
+        let sig_rec = NewRecord {
+            key_tail: &[],
+            key: &[input::FINAL_SCRIPTSIG as u8],
+            value: &script_sig,
+        };
+        let wit_rec = NewRecord {
+            key_tail: &[],
+            key: &[input::FINAL_SCRIPTWITNESS as u8],
+            value: &wit,
+        };
+        let both = [sig_rec, wit_rec];
+        let added: &[NewRecord<'_>] = match (script_sig.is_empty(), witness.is_empty()) {
+            (false, false) => &both,
+            (false, true) => &both[..1],
+            (true, false) => &both[1..],
+            (true, true) => &[],
+        };
+        let keep = |r: &super::Record<'_>| !(0x02..=0x18).contains(&r.key_type());
+        let len =
+            self.len() + script_sig.len() + witness.iter().map(|w| w.len() + 9).sum::<usize>() + 30;
+        super::to_vec(len, |out| {
+            self.edit_map(
+                out,
+                MapLoc::Input(index),
+                MapEdit {
+                    keep: Some(&keep),
+                    added,
+                    ..MapEdit::none()
+                },
+            )
+        })
+    }
+}
+
 impl<'a> Psbt<'a> {
     fn write_finalized(&self, s: &mut dyn Sink, finalized: &mut usize) -> Result<(), Error> {
         let mut ctx = SignCtx::new(self, &[]);
