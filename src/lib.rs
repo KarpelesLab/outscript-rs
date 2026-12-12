@@ -253,6 +253,8 @@ pub mod btctxparse;
 pub mod cardanotx;
 #[cfg(feature = "alloc")]
 pub mod cbor;
+#[cfg(all(feature = "alloc", feature = "bitcoin", feature = "bip32"))]
+pub mod descriptor;
 #[cfg(all(feature = "alloc", feature = "evm"))]
 pub mod evmtx;
 #[cfg(feature = "alloc")]

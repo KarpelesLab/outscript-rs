@@ -1,0 +1,1521 @@
+//! Bitcoin output script descriptors: BIP-380 to BIP-387 and BIP-389.
+//!
+//! A descriptor such as
+//! `wpkh([d34db33f/84h/0h/0h]xpub.../<0;1>/*)#checksum` names a set of
+//! output scripts: the script type, the keys (with where they came from) and
+//! how child keys are derived. [`Descriptor::parse`] reads one,
+//! [`Display`](fmt::Display) writes it back in canonical form with its
+//! checksum, and [`Descriptor::derive`] produces the scripts (and, through
+//! [`DerivedScript::address`], the addresses) of one child index.
+//!
+//! # What is supported
+//!
+//! - BIP-380: the checksum ([`checksum`]), key expressions with origins
+//!   (`[fingerprint/path]`), hex public keys, WIF private keys, `xpub`/`xprv`
+//!   and `tpub`/`tprv` extended keys followed by a derivation path and an
+//!   optional final `/*` or `/*h` (`'` is accepted for `h`; `H` is not).
+//! - BIP-381 `pk()`, `pkh()`, `sh()`; BIP-382 `wpkh()`, `wsh()`; BIP-383
+//!   `multi()`, `sortedmulti()`; BIP-384 `combo()`; BIP-385 `raw()`,
+//!   `addr()`; BIP-386 `tr(KEY)` and `tr(KEY,TREE)` with `{A,B}` script
+//!   trees, whose leaves may be `pk()`, `pkh()` and BIP-387's `multi_a()` and
+//!   `sortedmulti_a()`.
+//! - BIP-389 multipath steps (`/<0;1>`): [`Descriptor::multipath_len`]
+//!   counts the branches, [`Descriptor::derive`] takes the branch to use and
+//!   [`Descriptor::single_descriptors`] expands them.
+//!
+//! **Miniscript is not supported.** Its fragments (`and_v`, `or_d`,
+//! `thresh`, `older`, wrappers such as `v:`...) are rejected with
+//! [`DescriptorError::Miniscript`], and anything else unknown (`rawtr`,
+//! `musig`, `sp`...) with [`DescriptorError::UnknownFragment`]. `pk()`,
+//! `pkh()` and `multi()` inside `wsh()` produce the scripts Bitcoin Core
+//! produces for them.
+//!
+//! # Canonical form
+//!
+//! Writing a descriptor uses `h` for hardened steps, lower-case hex, and
+//! appends `#` and the checksum. Keys are written as they were given (a
+//! private key stays private; [`Descriptor::to_public`] converts), except
+//! that keys inside `tr()` are written x-only (64 hex digits) as Bitcoin
+//! Core does, and `addr()` segwit addresses in lower case.
+//!
+//! # Example
+//!
+//! ```
+//! use outscript::descriptor::Descriptor;
+//!
+//! let d = Descriptor::parse(
+//!     "wpkh([ffffffff/13h]xpub69H7F5d8KSRgmmdJg2KhpAK8SR3DjMwAdkxj3ZuxV27CprR9LgpeyGmXUbC6wb7ERfvrnKZjXoUmmDznezpbZb7ap6r1D3tgFxHmwMkQTPH/1/2/*)",
+//! )
+//! .unwrap();
+//! assert!(d.is_range());
+//! // the first child's script and address (branch 0: there is no multipath)
+//! let out = &d.derive(0, 0).unwrap()[0];
+//! assert_eq!(out.script_pubkey[..2], [0x00, 0x14]);
+//! assert!(out.address("bitcoin").unwrap().starts_with("bc1q"));
+//! ```
+//!
+//! The module needs `alloc`, `bitcoin` and `bip32` (all in the default set):
+//! extended keys are a core part of descriptors, so the module is not split
+//! into a key-less subset.
+
+pub use crate::Error;
+
+use core::fmt;
+use core::fmt::Write as _;
+use core::str::FromStr;
+
+use purecrypto::zeroize::Zeroizing;
+
+use crate::base58;
+use crate::bip32::{
+    ExtendedKey, ExtendedPrivKey, ExtendedPubKey, HARDENED, TPRV, TPUB, XPRV, XPUB,
+};
+use crate::crypto::secp256k1::{SecpPrivateKey, SecpPublicKey};
+use crate::hash::{dsha256, hash160, sha256_once};
+use crate::hexstr;
+use crate::out::{Out, guess_out};
+use crate::prelude::*;
+use crate::pushbytes::push_bytes;
+use crate::taproot::{MAX_TAPROOT_DEPTH, TapLeaf, p2tr_script_pubkey, tap_tree_root};
+
+#[cfg(test)]
+mod tests;
+
+/// Why a descriptor was rejected, inside [`Error::Descriptor`].
+///
+/// Key and path errors use the crate's general variants instead
+/// ([`Error::InvalidKey`], [`Error::InvalidPath`], [`Error::Overflow`],
+/// [`Error::BadChecksum`] for a wrong checksum...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DescriptorError {
+    /// A character outside BIP-380's character set.
+    InvalidCharacter,
+    /// The checksum is not 8 characters after a single `#`.
+    ChecksumFormat,
+    /// Malformed expression: unbalanced parentheses or braces, a missing or
+    /// empty argument, or the wrong number of arguments.
+    Syntax,
+    /// A key expression was found where a script expression is required.
+    ExpectedScript,
+    /// A script expression was found where a key expression is required.
+    ExpectedKey,
+    /// The function name is not a descriptor fragment this module knows.
+    UnknownFragment,
+    /// A miniscript fragment or wrapper: miniscript is not supported.
+    Miniscript,
+    /// A known fragment used where it is not allowed (`sh()` inside `sh()`,
+    /// `wpkh()` inside `wsh()`, `combo()` below the top level, `multi_a()`
+    /// outside `tr()`...).
+    Context,
+    /// An uncompressed public key in a segwit or taproot context.
+    UncompressedKey,
+    /// A malformed key origin (`[fingerprint/path]`).
+    KeyOrigin,
+    /// Derivation steps after a key that is not an extended key.
+    KeyDerivation,
+    /// A multipath step (`<a;b>`) that is malformed, repeated, or whose
+    /// length differs from another key's.
+    Multipath,
+    /// A threshold that is not a number from 1 to the number of keys.
+    Threshold,
+    /// Too many (or no) keys for the multisig fragment and context.
+    KeyCount,
+    /// A P2SH redeem script larger than 520 bytes.
+    ScriptSize,
+    /// The script tree is deeper than 128 levels.
+    TreeDepth,
+    /// `combo()` produces several scripts, where one was asked for.
+    MultipleScripts,
+}
+
+impl fmt::Display for DescriptorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DescriptorError::InvalidCharacter => "invalid character",
+            DescriptorError::ChecksumFormat => "the checksum must be 8 characters after one '#'",
+            DescriptorError::Syntax => "malformed expression",
+            DescriptorError::ExpectedScript => "expected a script expression",
+            DescriptorError::ExpectedKey => "expected a key expression",
+            DescriptorError::UnknownFragment => "unknown script expression",
+            DescriptorError::Miniscript => "miniscript is not supported",
+            DescriptorError::Context => "script expression not allowed here",
+            DescriptorError::UncompressedKey => "uncompressed keys are not allowed here",
+            DescriptorError::KeyOrigin => "malformed key origin",
+            DescriptorError::KeyDerivation => "only extended keys take derivation steps",
+            DescriptorError::Multipath => "malformed or mismatched multipath step",
+            DescriptorError::Threshold => "invalid multisig threshold",
+            DescriptorError::KeyCount => "invalid number of multisig keys",
+            DescriptorError::ScriptSize => "P2SH redeem script larger than 520 bytes",
+            DescriptorError::TreeDepth => "script tree deeper than 128 levels",
+            DescriptorError::MultipleScripts => "combo() produces several scripts",
+        })
+    }
+}
+
+impl core::error::Error for DescriptorError {}
+
+fn err<T>(e: DescriptorError) -> Result<T, Error> {
+    Err(Error::Descriptor(e))
+}
+
+// ---------------------------------------------------------------------------
+// Checksum (BIP-380)
+// ---------------------------------------------------------------------------
+
+const INPUT_CHARSET: &[u8; 95] = b"0123456789()[],'/*abcdefgh@:$%{}\
+IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~\
+ijklmnopqrstuvwxyzABCDEFGH`#\"\\ ";
+const CHECKSUM_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+fn polymod(c: u64, val: u64) -> u64 {
+    const GENERATOR: [u64; 5] = [
+        0xf5dee51989,
+        0xa9fdca3312,
+        0x1bab10e32d,
+        0x3706b1677a,
+        0x644d626ffd,
+    ];
+    let top = c >> 35;
+    let mut c = ((c & 0x7_ffff_ffff) << 5) ^ val;
+    for (i, g) in GENERATOR.iter().enumerate() {
+        if (top >> i) & 1 != 0 {
+            c ^= g;
+        }
+    }
+    c
+}
+
+/// The 8-character BIP-380 checksum of a descriptor (without its `#`
+/// suffix), as ASCII bytes.
+///
+/// Fails with [`DescriptorError::InvalidCharacter`] for a character outside
+/// the descriptor character set. It does not check that the descriptor
+/// parses.
+pub fn checksum(desc: &str) -> Result<[u8; 8], Error> {
+    let mut c = 1u64;
+    let mut cls = 0u64;
+    let mut count = 0;
+    for ch in desc.bytes() {
+        let Some(pos) = INPUT_CHARSET.iter().position(|&x| x == ch) else {
+            return err(DescriptorError::InvalidCharacter);
+        };
+        c = polymod(c, pos as u64 & 31);
+        cls = cls * 3 + (pos as u64 >> 5);
+        count += 1;
+        if count == 3 {
+            c = polymod(c, cls);
+            cls = 0;
+            count = 0;
+        }
+    }
+    if count > 0 {
+        c = polymod(c, cls);
+    }
+    for _ in 0..8 {
+        c = polymod(c, 0);
+    }
+    c ^= 1;
+    let mut out = [0u8; 8];
+    for (j, o) in out.iter_mut().enumerate() {
+        *o = CHECKSUM_CHARSET[((c >> (5 * (7 - j))) & 31) as usize];
+    }
+    Ok(out)
+}
+
+/// Splits `desc#checksum`, verifying the checksum if there is one, and
+/// returns the descriptor without it.
+fn strip_checksum(s: &str) -> Result<&str, Error> {
+    let (body, sum) = match s.split_once('#') {
+        Some((b, c)) => (b, Some(c)),
+        None => (s, None),
+    };
+    let computed = checksum(body)?;
+    if let Some(sum) = sum {
+        if sum.len() != 8 || sum.contains('#') {
+            return err(DescriptorError::ChecksumFormat);
+        }
+        if sum.as_bytes() != computed {
+            return Err(Error::BadChecksum);
+        }
+    }
+    Ok(body)
+}
+
+// ---------------------------------------------------------------------------
+// Keys
+// ---------------------------------------------------------------------------
+
+/// Where a key is used, which decides how it is serialized in scripts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeyCtx {
+    /// Top level and `sh()`: compressed or uncompressed.
+    Legacy,
+    /// `wpkh()` and below `wsh()`: compressed only.
+    Segwit,
+    /// Below `tr()`: x-only.
+    Tap,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Wildcard {
+    None,
+    Normal,
+    Hardened,
+}
+
+/// The derivation steps after an extended key.
+#[derive(Clone, Debug)]
+struct Deriv {
+    path: Vec<u32>,
+    /// A multipath step, inserted before `path[pos]`.
+    multi: Option<(usize, Vec<u32>)>,
+    wildcard: Wildcard,
+}
+
+impl Deriv {
+    /// The steps for multipath `branch` and wildcard `index`.
+    fn steps(&self, branch: usize, index: u32) -> Result<Vec<u32>, Error> {
+        let mut steps = self.path.clone();
+        if let Some((pos, alts)) = &self.multi {
+            let step = *alts.get(branch).ok_or(Error::IndexOutOfRange)?;
+            steps.insert(*pos, step);
+        }
+        match self.wildcard {
+            Wildcard::None => {}
+            Wildcard::Normal => steps.push(index),
+            Wildcard::Hardened => steps.push(index | HARDENED),
+        }
+        Ok(steps)
+    }
+
+    fn write(&self, out: &mut String) {
+        for (i, &step) in self.path.iter().enumerate() {
+            if let Some((pos, alts)) = &self.multi
+                && *pos == i
+            {
+                write_multi(out, alts);
+            }
+            out.push('/');
+            write_step(out, step);
+        }
+        if let Some((pos, alts)) = &self.multi
+            && *pos == self.path.len()
+        {
+            write_multi(out, alts);
+        }
+        match self.wildcard {
+            Wildcard::None => {}
+            Wildcard::Normal => out.push_str("/*"),
+            Wildcard::Hardened => out.push_str("/*h"),
+        }
+    }
+}
+
+fn write_step(out: &mut String, step: u32) {
+    if step >= HARDENED {
+        let _ = write!(out, "{}h", step & !HARDENED);
+    } else {
+        let _ = write!(out, "{step}");
+    }
+}
+
+fn write_multi(out: &mut String, alts: &[u32]) {
+    out.push_str("/<");
+    for (i, &a) in alts.iter().enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        write_step(out, a);
+    }
+    out.push('>');
+}
+
+#[derive(Clone)]
+enum KeyKind {
+    /// A hex public key (x-only keys are kept as their even-Y point).
+    Pub {
+        key: SecpPublicKey,
+        compressed: bool,
+    },
+    /// A WIF private key.
+    Wif {
+        key: SecpPrivateKey,
+        compressed: bool,
+        testnet: bool,
+    },
+    Xpub {
+        key: ExtendedPubKey,
+        testnet: bool,
+        deriv: Deriv,
+    },
+    Xprv {
+        key: ExtendedPrivKey,
+        testnet: bool,
+        deriv: Deriv,
+    },
+}
+
+/// A key expression.
+#[derive(Clone)]
+struct Key {
+    origin: Option<([u8; 4], Vec<u32>)>,
+    kind: KeyKind,
+    ctx: KeyCtx,
+}
+
+/// Parses one path step: digits below 2^31, then `h` or `'` if hardened.
+fn parse_step(s: &str) -> Result<u32, Error> {
+    let (digits, hardened) = match s.as_bytes().last() {
+        Some(b'\'' | b'h') => (&s[..s.len() - 1], true),
+        _ => (s, false),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::InvalidPath);
+    }
+    let mut v: u32 = 0;
+    for b in digits.bytes() {
+        v = v
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(u32::from(b - b'0')))
+            .ok_or(Error::Overflow)?;
+    }
+    if v >= HARDENED {
+        return Err(Error::Overflow);
+    }
+    Ok(if hardened { v | HARDENED } else { v })
+}
+
+fn parse_deriv(steps: &[&str]) -> Result<Deriv, Error> {
+    let mut d = Deriv {
+        path: Vec::new(),
+        multi: None,
+        wildcard: Wildcard::None,
+    };
+    for &st in steps {
+        if d.wildcard != Wildcard::None {
+            // the wildcard must be the last step
+            return Err(Error::InvalidPath);
+        }
+        if let Some(inner) = st.strip_prefix('<') {
+            let Some(inner) = inner.strip_suffix('>') else {
+                return err(DescriptorError::Multipath);
+            };
+            if d.multi.is_some() {
+                return err(DescriptorError::Multipath);
+            }
+            let mut alts = Vec::new();
+            for a in inner.split(';') {
+                let v = parse_step(a).map_err(|e| match e {
+                    Error::InvalidPath => Error::Descriptor(DescriptorError::Multipath),
+                    e => e,
+                })?;
+                if alts.contains(&v) {
+                    return err(DescriptorError::Multipath);
+                }
+                alts.push(v);
+            }
+            if alts.len() < 2 {
+                return err(DescriptorError::Multipath);
+            }
+            d.multi = Some((d.path.len(), alts));
+        } else if matches!(st, "*" | "*h" | "*'") {
+            d.wildcard = if st == "*" {
+                Wildcard::Normal
+            } else {
+                Wildcard::Hardened
+            };
+        } else if st.contains(['<', '>', ';']) {
+            return err(DescriptorError::Multipath);
+        } else {
+            d.path.push(parse_step(st)?);
+        }
+    }
+    Ok(d)
+}
+
+/// Decodes a WIF private key: the key, whether it is compressed, and
+/// whether it is a testnet key.
+fn decode_wif(s: &str) -> Option<(SecpPrivateKey, bool, bool)> {
+    let mut buf = Zeroizing::new([0u8; 38]);
+    let n = base58::decode_to_slice(s, &mut buf[..]).ok()?;
+    let (payload, chk) = buf[..n].split_at_checked(n.checked_sub(4)?)?;
+    if dsha256(payload)[..4] != *chk {
+        return None;
+    }
+    let testnet = match payload[0] {
+        0x80 => false,
+        0xef => true,
+        _ => return None,
+    };
+    let compressed = match payload.len() {
+        33 => false,
+        34 if payload[33] == 0x01 => true,
+        _ => return None,
+    };
+    let secret: &[u8; 32] = payload[1..33].try_into().ok()?;
+    let key = SecpPrivateKey::from_bytes(secret).ok()?;
+    Some((key, compressed, testnet))
+}
+
+fn encode_wif(key: &SecpPrivateKey, compressed: bool, testnet: bool) -> Zeroizing<String> {
+    let mut payload = Zeroizing::new([0u8; 38]);
+    payload[0] = if testnet { 0xef } else { 0x80 };
+    payload[1..33].copy_from_slice(&key.secret_bytes()[..]);
+    let mut n = 33;
+    if compressed {
+        payload[33] = 0x01;
+        n = 34;
+    }
+    let chk = dsha256(&payload[..n]);
+    payload[n..n + 4].copy_from_slice(&chk[..4]);
+    Zeroizing::new(base58::encode(&payload[..n + 4]))
+}
+
+fn parse_key(s: &str, ctx: KeyCtx) -> Result<Key, Error> {
+    if s.contains(['(', ')', '{', '}']) {
+        return err(DescriptorError::ExpectedKey);
+    }
+    let (origin, rest) = if let Some(r) = s.strip_prefix('[') {
+        let Some((inner, rest)) = r.split_once(']') else {
+            return err(DescriptorError::KeyOrigin);
+        };
+        if rest.contains(['[', ']']) {
+            return err(DescriptorError::KeyOrigin);
+        }
+        let mut parts = inner.split('/');
+        let fp_hex = parts.next().unwrap_or("");
+        let mut fp = [0u8; 4];
+        if hexstr::decode_to_slice(fp_hex, &mut fp).is_none() {
+            return err(DescriptorError::KeyOrigin);
+        }
+        let path = parts.map(parse_step).collect::<Result<Vec<_>, _>>()?;
+        (Some((fp, path)), rest)
+    } else {
+        if s.contains(['[', ']']) {
+            return err(DescriptorError::KeyOrigin);
+        }
+        (None, s)
+    };
+    if rest.is_empty() {
+        return err(DescriptorError::Syntax);
+    }
+    let mut split = rest.split('/');
+    let head = split.next().unwrap_or("");
+    let steps: Vec<&str> = split.collect();
+
+    let kind = if head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !steps.is_empty() {
+            return err(DescriptorError::KeyDerivation);
+        }
+        let bytes = hexstr::decode(head).ok_or(Error::InvalidKey)?;
+        let (key, compressed) = match (bytes.len(), bytes.first()) {
+            (32, _) if ctx == KeyCtx::Tap => {
+                let mut sec = [0x02u8; 33];
+                sec[1..].copy_from_slice(&bytes);
+                (SecpPublicKey::from_sec1(&sec), true)
+            }
+            (33, Some(0x02 | 0x03)) => (SecpPublicKey::from_sec1(&bytes), true),
+            (65, Some(0x04)) => (SecpPublicKey::from_sec1(&bytes), false),
+            _ => return Err(Error::InvalidKey),
+        };
+        let key = key.map_err(|_| Error::InvalidKey)?;
+        if !compressed && ctx != KeyCtx::Legacy {
+            return err(DescriptorError::UncompressedKey);
+        }
+        KeyKind::Pub { key, compressed }
+    } else if let Some((key, compressed, testnet)) = decode_wif(head) {
+        if !steps.is_empty() {
+            return err(DescriptorError::KeyDerivation);
+        }
+        if !compressed && ctx != KeyCtx::Legacy {
+            return err(DescriptorError::UncompressedKey);
+        }
+        KeyKind::Wif {
+            key,
+            compressed,
+            testnet,
+        }
+    } else {
+        let (version, key) = ExtendedKey::decode(head).map_err(|e| match e {
+            Error::BadChecksum => Error::BadChecksum,
+            _ => Error::InvalidKey,
+        })?;
+        let deriv = parse_deriv(&steps)?;
+        match (version, key) {
+            (XPUB | TPUB, ExtendedKey::Public(key)) => KeyKind::Xpub {
+                key,
+                testnet: version == TPUB,
+                deriv,
+            },
+            (XPRV | TPRV, ExtendedKey::Private(key)) => KeyKind::Xprv {
+                key,
+                testnet: version == TPRV,
+                deriv,
+            },
+            _ => return Err(Error::VersionMismatch),
+        }
+    };
+    Ok(Key { origin, kind, ctx })
+}
+
+impl Key {
+    fn deriv(&self) -> Option<&Deriv> {
+        match &self.kind {
+            KeyKind::Xpub { deriv, .. } | KeyKind::Xprv { deriv, .. } => Some(deriv),
+            _ => None,
+        }
+    }
+
+    fn is_compressed(&self) -> bool {
+        match &self.kind {
+            KeyKind::Pub { compressed, .. } | KeyKind::Wif { compressed, .. } => *compressed,
+            _ => true,
+        }
+    }
+
+    /// The length of the key in a script.
+    fn script_len(&self) -> usize {
+        match (self.ctx, self.is_compressed()) {
+            (KeyCtx::Tap, _) => 32,
+            (_, true) => 33,
+            (_, false) => 65,
+        }
+    }
+
+    /// The public key for multipath `branch` and wildcard `index`.
+    fn public_key(&self, branch: usize, index: u32) -> Result<SecpPublicKey, Error> {
+        Ok(match &self.kind {
+            KeyKind::Pub { key, .. } => key.clone(),
+            KeyKind::Wif { key, .. } => key.public_key(),
+            KeyKind::Xpub { key, deriv, .. } => key
+                .derive_path(deriv.steps(branch, index)?)?
+                .public_key()
+                .clone(),
+            KeyKind::Xprv { key, deriv, .. } => key
+                .derive_path(deriv.steps(branch, index)?)?
+                .public_key()
+                .clone(),
+        })
+    }
+
+    /// The key as it appears in scripts.
+    fn script_bytes(&self, branch: usize, index: u32) -> Result<Vec<u8>, Error> {
+        let pk = self.public_key(branch, index)?;
+        Ok(match (self.ctx, self.is_compressed()) {
+            (KeyCtx::Tap, _) => pk.x_only().to_vec(),
+            (_, true) => pk.serialize_compressed().to_vec(),
+            (_, false) => pk.serialize_uncompressed().to_vec(),
+        })
+    }
+
+    fn write_pub(&self, out: &mut String, key: &SecpPublicKey, compressed: bool) {
+        let s = match (self.ctx, compressed) {
+            (KeyCtx::Tap, _) => hexstr::encode(key.x_only()),
+            (_, true) => hexstr::encode(key.serialize_compressed()),
+            (_, false) => hexstr::encode(key.serialize_uncompressed()),
+        };
+        out.push_str(&s);
+    }
+
+    /// Writes the key; `public` writes private keys as their public form
+    /// (without moving hardened steps into the origin).
+    fn write(&self, out: &mut String, public: bool) {
+        if let Some((fp, path)) = &self.origin {
+            out.push('[');
+            out.push_str(&hexstr::encode(fp));
+            for &step in path {
+                out.push('/');
+                write_step(out, step);
+            }
+            out.push(']');
+        }
+        match &self.kind {
+            KeyKind::Pub { key, compressed } => self.write_pub(out, key, *compressed),
+            KeyKind::Wif {
+                key,
+                compressed,
+                testnet,
+            } => {
+                if public {
+                    self.write_pub(out, &key.public_key(), *compressed);
+                } else {
+                    out.push_str(&encode_wif(key, *compressed, *testnet));
+                }
+            }
+            KeyKind::Xpub {
+                key,
+                testnet,
+                deriv,
+            } => {
+                out.push_str(&key.encode(if *testnet { TPUB } else { XPUB }));
+                deriv.write(out);
+            }
+            KeyKind::Xprv {
+                key,
+                testnet,
+                deriv,
+            } => {
+                if public {
+                    out.push_str(&key.neuter().encode(if *testnet { TPUB } else { XPUB }));
+                } else {
+                    out.push_str(&key.encode(if *testnet { TPRV } else { XPRV }));
+                }
+                deriv.write(out);
+            }
+        }
+    }
+
+    /// The public form of the key. An extended private key is derived
+    /// along its leading hardened steps (up to a multipath step), which move
+    /// into the key origin (BIP-380's normalization).
+    fn to_public(&self) -> Result<Key, Error> {
+        let kind = match &self.kind {
+            KeyKind::Pub { .. } | KeyKind::Xpub { .. } => self.kind.clone(),
+            KeyKind::Wif {
+                key, compressed, ..
+            } => KeyKind::Pub {
+                key: key.public_key(),
+                compressed: *compressed,
+            },
+            KeyKind::Xprv {
+                key,
+                testnet,
+                deriv,
+            } => {
+                let prefix = deriv.multi.as_ref().map_or(deriv.path.len(), |(p, _)| *p);
+                match deriv.path[..prefix].iter().rposition(|&s| s >= HARDENED) {
+                    None => KeyKind::Xpub {
+                        key: key.neuter(),
+                        testnet: *testnet,
+                        deriv: deriv.clone(),
+                    },
+                    Some(last) => {
+                        let hoisted = &deriv.path[..=last];
+                        let derived = key.derive_path(hoisted.iter().copied())?;
+                        let origin = match &self.origin {
+                            Some((fp, path)) => {
+                                let mut path = path.clone();
+                                path.extend_from_slice(hoisted);
+                                (*fp, path)
+                            }
+                            None => (key.fingerprint(), hoisted.to_vec()),
+                        };
+                        let deriv = Deriv {
+                            path: deriv.path[last + 1..].to_vec(),
+                            multi: deriv
+                                .multi
+                                .as_ref()
+                                .map(|(p, alts)| (p - (last + 1), alts.clone())),
+                            wildcard: deriv.wildcard,
+                        };
+                        return Ok(Key {
+                            origin: Some(origin),
+                            kind: KeyKind::Xpub {
+                                key: derived.neuter(),
+                                testnet: *testnet,
+                                deriv,
+                            },
+                            ctx: self.ctx,
+                        });
+                    }
+                }
+            }
+        };
+        Ok(Key {
+            origin: self.origin.clone(),
+            kind,
+            ctx: self.ctx,
+        })
+    }
+
+    /// The key with its multipath step replaced by alternative `branch`.
+    fn single(&self, branch: usize) -> Key {
+        let mut k = self.clone();
+        if let KeyKind::Xpub { deriv, .. } | KeyKind::Xprv { deriv, .. } = &mut k.kind
+            && let Some((pos, alts)) = deriv.multi.take()
+        {
+            deriv.path.insert(pos, alts[branch]);
+        }
+        k
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Expressions
+// ---------------------------------------------------------------------------
+
+/// Where a script expression is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ctx {
+    Top,
+    Sh,
+    Wsh,
+    Tap,
+}
+
+impl Ctx {
+    fn key_ctx(self) -> KeyCtx {
+        match self {
+            Ctx::Top | Ctx::Sh => KeyCtx::Legacy,
+            Ctx::Wsh => KeyCtx::Segwit,
+            Ctx::Tap => KeyCtx::Tap,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Node {
+    Pk(Key),
+    Pkh(Key),
+    Wpkh(Key),
+    Combo(Key),
+    Multi {
+        k: u32,
+        keys: Vec<Key>,
+        sorted: bool,
+    },
+    MultiA {
+        k: u32,
+        keys: Vec<Key>,
+        sorted: bool,
+    },
+    Sh(Box<Node>),
+    Wsh(Box<Node>),
+    Tr(Key, Option<Tree>),
+    Addr(String, Vec<u8>),
+    Raw(Vec<u8>),
+}
+
+#[derive(Clone)]
+enum Tree {
+    Leaf(Box<Node>),
+    Branch(Box<Tree>, Box<Tree>),
+}
+
+/// Splits `s` at its top-level commas. Fails on unbalanced brackets and on
+/// empty arguments.
+fn split_args(s: &str) -> Result<Vec<&str>, Error> {
+    let mut args = Vec::new();
+    let mut stack = Vec::new();
+    let mut start = 0;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'(' | b'{' => stack.push(b),
+            b')' if stack.pop() != Some(b'(') => return err(DescriptorError::Syntax),
+            b'}' if stack.pop() != Some(b'{') => return err(DescriptorError::Syntax),
+            b',' if stack.is_empty() => {
+                args.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if !stack.is_empty() {
+        return err(DescriptorError::Syntax);
+    }
+    args.push(&s[start..]);
+    if args.iter().any(|a| a.is_empty()) {
+        return err(DescriptorError::Syntax);
+    }
+    Ok(args)
+}
+
+/// Splits `name(args)` into the name and the arguments.
+fn split_call(s: &str) -> Result<(&str, Vec<&str>), Error> {
+    let Some(open) = s.find('(') else {
+        return err(if s.contains(['{', '}', ')', ',']) {
+            DescriptorError::Syntax
+        } else {
+            DescriptorError::ExpectedScript
+        });
+    };
+    let Some(inner) = s[open + 1..].strip_suffix(')') else {
+        return err(DescriptorError::Syntax);
+    };
+    let name = &s[..open];
+    // the closing parenthesis must be the one that matches `open`
+    let args = split_args(inner)?;
+    Ok((name, args))
+}
+
+/// Miniscript fragment names (and the `0`/`1` constants).
+const MINISCRIPT: &[&str] = &[
+    "0",
+    "1",
+    "pk_k",
+    "pk_h",
+    "older",
+    "after",
+    "sha256",
+    "hash256",
+    "ripemd160",
+    "hash160",
+    "andor",
+    "and_v",
+    "and_b",
+    "and_n",
+    "or_b",
+    "or_c",
+    "or_d",
+    "or_i",
+    "thresh",
+];
+
+fn one_arg<'a>(args: &[&'a str]) -> Result<&'a str, Error> {
+    match args {
+        [a] => Ok(a),
+        _ => err(DescriptorError::Syntax),
+    }
+}
+
+fn parse_threshold(s: &str) -> Result<u32, Error> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return err(DescriptorError::Threshold);
+    }
+    s.parse()
+        .map_err(|_| Error::Descriptor(DescriptorError::Threshold))
+}
+
+/// The length of a minimal script number push.
+fn script_int_len(n: u32) -> usize {
+    let mut out = Vec::new();
+    push_int(&mut out, n);
+    out.len()
+}
+
+/// Appends the minimal push of `n`: `OP_0`, `OP_1`..`OP_16`, or a script
+/// number.
+fn push_int(out: &mut Vec<u8>, n: u32) {
+    match n {
+        0 => out.push(0x00),
+        1..=16 => out.push(0x50 + n as u8),
+        _ => {
+            let mut bytes = Vec::new();
+            let mut v = n;
+            while v > 0 {
+                bytes.push(v as u8);
+                v >>= 8;
+            }
+            if bytes.last().is_some_and(|b| b & 0x80 != 0) {
+                bytes.push(0);
+            }
+            out.extend_from_slice(&push_bytes(&bytes));
+        }
+    }
+}
+
+fn parse_script(s: &str, ctx: Ctx) -> Result<Node, Error> {
+    let (name, args) = split_call(s)?;
+    let kctx = ctx.key_ctx();
+    let node = match name {
+        "pk" => Node::Pk(parse_key(one_arg(&args)?, kctx)?),
+        "pkh" => Node::Pkh(parse_key(one_arg(&args)?, kctx)?),
+        "wpkh" if matches!(ctx, Ctx::Top | Ctx::Sh) => {
+            Node::Wpkh(parse_key(one_arg(&args)?, KeyCtx::Segwit)?)
+        }
+        "combo" if ctx == Ctx::Top => Node::Combo(parse_key(one_arg(&args)?, kctx)?),
+        "sh" if ctx == Ctx::Top => {
+            let inner = parse_script(one_arg(&args)?, Ctx::Sh)?;
+            if let Node::Multi { k, keys, .. } = &inner {
+                let len = script_int_len(*k)
+                    + keys.iter().map(|k| 1 + k.script_len()).sum::<usize>()
+                    + script_int_len(keys.len() as u32)
+                    + 1;
+                if len > 520 {
+                    return err(DescriptorError::ScriptSize);
+                }
+            }
+            Node::Sh(Box::new(inner))
+        }
+        "wsh" if matches!(ctx, Ctx::Top | Ctx::Sh) => {
+            Node::Wsh(Box::new(parse_script(one_arg(&args)?, Ctx::Wsh)?))
+        }
+        "multi" | "sortedmulti" | "multi_a" | "sortedmulti_a" => {
+            let tap = name.ends_with("_a");
+            if tap != (ctx == Ctx::Tap) {
+                return err(DescriptorError::Context);
+            }
+            let Some((k, keys)) = args.split_first() else {
+                return err(DescriptorError::Syntax);
+            };
+            let k = parse_threshold(k)?;
+            let keys = keys
+                .iter()
+                .map(|s| parse_key(s, kctx))
+                .collect::<Result<Vec<_>, _>>()?;
+            let max = match ctx {
+                Ctx::Tap => 999,
+                Ctx::Top => 3,
+                _ => 20,
+            };
+            if keys.is_empty() || keys.len() > max {
+                return err(DescriptorError::KeyCount);
+            }
+            if k == 0 || k as usize > keys.len() {
+                return err(DescriptorError::Threshold);
+            }
+            let sorted = name.starts_with("sorted");
+            if tap {
+                Node::MultiA { k, keys, sorted }
+            } else {
+                Node::Multi { k, keys, sorted }
+            }
+        }
+        "tr" if ctx == Ctx::Top => {
+            let (key, tree) = match args.as_slice() {
+                [k] => (k, None),
+                [k, t] => (k, Some(parse_tree(t, 0)?)),
+                _ => return err(DescriptorError::Syntax),
+            };
+            Node::Tr(parse_key(key, KeyCtx::Tap)?, tree)
+        }
+        "addr" if ctx == Ctx::Top => {
+            let a = one_arg(&args)?;
+            let decoded = ["bitcoin", "bitcoin-testnet", "bitcoin-regtest"]
+                .iter()
+                .find_map(|net| crate::address::decode_bitcoin_based_address(net, a).ok())
+                .ok_or(Error::InvalidAddress)?;
+            let script = decoded.script.to_vec();
+            // bech32 addresses are written in lower case
+            let text = if crate::address::witness_program(&script).is_some() {
+                a.to_ascii_lowercase()
+            } else {
+                a.to_string()
+            };
+            Node::Addr(text, script)
+        }
+        "raw" if ctx == Ctx::Top => {
+            let h = one_arg(&args)?;
+            Node::Raw(hexstr::decode(h).ok_or(Error::InvalidData)?)
+        }
+        "wpkh" | "combo" | "sh" | "wsh" | "tr" | "addr" | "raw" => {
+            return err(DescriptorError::Context);
+        }
+        _ if name.contains(':') || MINISCRIPT.contains(&name) => {
+            return err(DescriptorError::Miniscript);
+        }
+        _ => return err(DescriptorError::UnknownFragment),
+    };
+    Ok(node)
+}
+
+fn parse_tree(s: &str, depth: usize) -> Result<Tree, Error> {
+    if depth > MAX_TAPROOT_DEPTH {
+        return err(DescriptorError::TreeDepth);
+    }
+    if let Some(inner) = s.strip_prefix('{') {
+        let Some(inner) = inner.strip_suffix('}') else {
+            return err(DescriptorError::Syntax);
+        };
+        let args = split_args(inner)?;
+        let [a, b] = args.as_slice() else {
+            return err(DescriptorError::Syntax);
+        };
+        Ok(Tree::Branch(
+            Box::new(parse_tree(a, depth + 1)?),
+            Box::new(parse_tree(b, depth + 1)?),
+        ))
+    } else {
+        Ok(Tree::Leaf(Box::new(parse_script(s, Ctx::Tap)?)))
+    }
+}
+
+impl Tree {
+    fn for_each_key<'a>(&'a self, f: &mut impl FnMut(&'a Key)) {
+        match self {
+            Tree::Leaf(n) => n.for_each_key(f),
+            Tree::Branch(a, b) => {
+                a.for_each_key(f);
+                b.for_each_key(f);
+            }
+        }
+    }
+
+    fn map_keys(&self, f: &mut impl FnMut(&Key) -> Result<Key, Error>) -> Result<Tree, Error> {
+        Ok(match self {
+            Tree::Leaf(n) => Tree::Leaf(Box::new(n.map_keys(f)?)),
+            Tree::Branch(a, b) => Tree::Branch(Box::new(a.map_keys(f)?), Box::new(b.map_keys(f)?)),
+        })
+    }
+
+    fn write(&self, out: &mut String, public: bool) {
+        match self {
+            Tree::Leaf(n) => n.write(out, public),
+            Tree::Branch(a, b) => {
+                out.push('{');
+                a.write(out, public);
+                out.push(',');
+                b.write(out, public);
+                out.push('}');
+            }
+        }
+    }
+
+    /// The leaves in depth-first order, with their depths.
+    fn leaves(
+        &self,
+        depth: u8,
+        branch: usize,
+        index: u32,
+        out: &mut Vec<(u8, Vec<u8>)>,
+    ) -> Result<(), Error> {
+        match self {
+            Tree::Leaf(n) => out.push((depth, n.script(branch, index)?)),
+            Tree::Branch(a, b) => {
+                a.leaves(depth + 1, branch, index, out)?;
+                b.leaves(depth + 1, branch, index, out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Node {
+    fn for_each_key<'a>(&'a self, f: &mut impl FnMut(&'a Key)) {
+        match self {
+            Node::Pk(k) | Node::Pkh(k) | Node::Wpkh(k) | Node::Combo(k) => f(k),
+            Node::Multi { keys, .. } | Node::MultiA { keys, .. } => keys.iter().for_each(f),
+            Node::Sh(n) | Node::Wsh(n) => n.for_each_key(f),
+            Node::Tr(k, tree) => {
+                f(k);
+                if let Some(t) = tree {
+                    t.for_each_key(f);
+                }
+            }
+            Node::Addr(..) | Node::Raw(_) => {}
+        }
+    }
+
+    fn map_keys(&self, f: &mut impl FnMut(&Key) -> Result<Key, Error>) -> Result<Node, Error> {
+        Ok(match self {
+            Node::Pk(k) => Node::Pk(f(k)?),
+            Node::Pkh(k) => Node::Pkh(f(k)?),
+            Node::Wpkh(k) => Node::Wpkh(f(k)?),
+            Node::Combo(k) => Node::Combo(f(k)?),
+            Node::Multi { k, keys, sorted } => Node::Multi {
+                k: *k,
+                keys: keys.iter().map(&mut *f).collect::<Result<_, _>>()?,
+                sorted: *sorted,
+            },
+            Node::MultiA { k, keys, sorted } => Node::MultiA {
+                k: *k,
+                keys: keys.iter().map(&mut *f).collect::<Result<_, _>>()?,
+                sorted: *sorted,
+            },
+            Node::Sh(n) => Node::Sh(Box::new(n.map_keys(f)?)),
+            Node::Wsh(n) => Node::Wsh(Box::new(n.map_keys(f)?)),
+            Node::Tr(k, tree) => Node::Tr(
+                f(k)?,
+                match tree {
+                    Some(t) => Some(t.map_keys(f)?),
+                    None => None,
+                },
+            ),
+            Node::Addr(a, s) => Node::Addr(a.clone(), s.clone()),
+            Node::Raw(s) => Node::Raw(s.clone()),
+        })
+    }
+
+    fn write(&self, out: &mut String, public: bool) {
+        let call = |out: &mut String, name: &str, keys: &[&Key]| {
+            out.push_str(name);
+            out.push('(');
+            for (i, k) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                k.write(out, public);
+            }
+            out.push(')');
+        };
+        match self {
+            Node::Pk(k) => call(out, "pk", &[k]),
+            Node::Pkh(k) => call(out, "pkh", &[k]),
+            Node::Wpkh(k) => call(out, "wpkh", &[k]),
+            Node::Combo(k) => call(out, "combo", &[k]),
+            Node::Multi { k, keys, sorted } | Node::MultiA { k, keys, sorted } => {
+                let tap = matches!(self, Node::MultiA { .. });
+                out.push_str(match (sorted, tap) {
+                    (false, false) => "multi(",
+                    (true, false) => "sortedmulti(",
+                    (false, true) => "multi_a(",
+                    (true, true) => "sortedmulti_a(",
+                });
+                let _ = write!(out, "{k}");
+                for key in keys {
+                    out.push(',');
+                    key.write(out, public);
+                }
+                out.push(')');
+            }
+            Node::Sh(n) | Node::Wsh(n) => {
+                out.push_str(if matches!(self, Node::Sh(_)) {
+                    "sh("
+                } else {
+                    "wsh("
+                });
+                n.write(out, public);
+                out.push(')');
+            }
+            Node::Tr(k, tree) => {
+                out.push_str("tr(");
+                k.write(out, public);
+                if let Some(t) = tree {
+                    out.push(',');
+                    t.write(out, public);
+                }
+                out.push(')');
+            }
+            Node::Addr(a, _) => {
+                out.push_str("addr(");
+                out.push_str(a);
+                out.push(')');
+            }
+            Node::Raw(s) => {
+                out.push_str("raw(");
+                out.push_str(&hexstr::encode(s));
+                out.push(')');
+            }
+        }
+    }
+
+    /// The script of this expression (`combo()` excluded).
+    fn script(&self, branch: usize, index: u32) -> Result<Vec<u8>, Error> {
+        Ok(match self {
+            Node::Pk(k) => {
+                let mut s = push_bytes(&k.script_bytes(branch, index)?);
+                s.push(0xac); // OP_CHECKSIG
+                s
+            }
+            Node::Pkh(k) => p2pkh(&hash160(&k.script_bytes(branch, index)?)),
+            Node::Wpkh(k) => p2wpkh(&hash160(&k.script_bytes(branch, index)?)),
+            Node::Multi { k, keys, sorted } | Node::MultiA { k, keys, sorted } => {
+                let mut ks = keys
+                    .iter()
+                    .map(|key| key.script_bytes(branch, index))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if *sorted {
+                    ks.sort();
+                }
+                let mut s = Vec::new();
+                if matches!(self, Node::Multi { .. }) {
+                    push_int(&mut s, *k);
+                    for key in &ks {
+                        s.extend_from_slice(&push_bytes(key));
+                    }
+                    push_int(&mut s, ks.len() as u32);
+                    s.push(0xae); // OP_CHECKMULTISIG
+                } else {
+                    for (i, key) in ks.iter().enumerate() {
+                        s.extend_from_slice(&push_bytes(key));
+                        // OP_CHECKSIG, then OP_CHECKSIGADD
+                        s.push(if i == 0 { 0xac } else { 0xba });
+                    }
+                    push_int(&mut s, *k);
+                    s.push(0x9c); // OP_NUMEQUAL
+                }
+                s
+            }
+            Node::Sh(n) => p2sh(&hash160(&n.script(branch, index)?)),
+            Node::Wsh(n) => p2wsh(&sha256_once(&n.script(branch, index)?)),
+            Node::Tr(k, tree) => {
+                let internal = k.public_key(branch, index)?.x_only();
+                let mut leaves = Vec::new();
+                if let Some(t) = tree {
+                    t.leaves(0, branch, index, &mut leaves)?;
+                }
+                p2tr(&internal, &leaves)?.to_vec()
+            }
+            Node::Addr(_, s) | Node::Raw(s) => s.clone(),
+            Node::Combo(_) => return err(DescriptorError::MultipleScripts),
+        })
+    }
+}
+
+fn p2pkh(hash: &[u8; 20]) -> Vec<u8> {
+    let mut s = vec![0x76, 0xa9, 0x14];
+    s.extend_from_slice(hash);
+    s.extend_from_slice(&[0x88, 0xac]);
+    s
+}
+
+fn p2wpkh(hash: &[u8; 20]) -> Vec<u8> {
+    let mut s = vec![0x00, 0x14];
+    s.extend_from_slice(hash);
+    s
+}
+
+fn p2sh(hash: &[u8; 20]) -> Vec<u8> {
+    let mut s = vec![0xa9, 0x14];
+    s.extend_from_slice(hash);
+    s.push(0x87);
+    s
+}
+
+fn p2wsh(hash: &[u8; 32]) -> Vec<u8> {
+    let mut s = vec![0x00, 0x20];
+    s.extend_from_slice(hash);
+    s
+}
+
+fn p2tr(internal: &[u8; 32], leaves: &[(u8, Vec<u8>)]) -> Result<[u8; 34], Error> {
+    if leaves.is_empty() {
+        return p2tr_script_pubkey(internal, None);
+    }
+    let tap: Vec<TapLeaf<'_>> = leaves.iter().map(|(d, s)| TapLeaf::new(*d, s)).collect();
+    let root = tap_tree_root(&tap)?;
+    p2tr_script_pubkey(internal, Some(&root))
+}
+
+// ---------------------------------------------------------------------------
+// Descriptor
+// ---------------------------------------------------------------------------
+
+/// A parsed output script descriptor (see the [module](self) documentation).
+///
+/// [`Display`](fmt::Display) writes the canonical form followed by `#` and
+/// the checksum, private keys included; [`Debug`](fmt::Debug) writes the
+/// public form, so it never shows a secret.
+#[derive(Clone)]
+pub struct Descriptor {
+    node: Node,
+}
+
+/// The scripts of one derived output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DerivedScript {
+    /// The output script.
+    pub script_pubkey: Vec<u8>,
+    /// For `sh()`: the redeem script.
+    pub redeem_script: Option<Vec<u8>>,
+    /// For `wsh()` and `sh(wsh())`: the witness script.
+    pub witness_script: Option<Vec<u8>>,
+    /// For `tr()`: the x-only internal key.
+    pub internal_key: Option<[u8; 32]>,
+    /// For `tr()`: the tapscript leaves, depth-first, with their depths (as
+    /// [`TapLeaf`] takes them).
+    pub tap_leaves: Vec<(u8, Vec<u8>)>,
+}
+
+impl DerivedScript {
+    fn new(script_pubkey: Vec<u8>) -> Self {
+        DerivedScript {
+            script_pubkey,
+            redeem_script: None,
+            witness_script: None,
+            internal_key: None,
+            tap_leaves: Vec::new(),
+        }
+    }
+
+    /// The output as an [`Out`], its format recognized by
+    /// [`guess_out`] (`p2pkh`, `p2sh`, `p2wpkh`, `p2wsh`, `p2tr`, `p2pk`...).
+    pub fn out(&self) -> Out {
+        guess_out(&self.script_pubkey, None)
+    }
+
+    /// The address of the output on `network` (`bitcoin`,
+    /// `bitcoin-testnet`, `bitcoin-regtest`, or another Bitcoin-like network
+    /// of [`encode_address_to_slice`](crate::encode_address_to_slice)).
+    /// Outputs without an address (`pk()`, bare `multi()`, most `raw()`)
+    /// fail with [`Error::UnsupportedFormat`].
+    pub fn address(&self, network: &str) -> Result<String, Error> {
+        self.out().address(&[network])
+    }
+}
+
+impl Descriptor {
+    /// Parses a descriptor, with or without its `#checksum` (which is
+    /// verified when present).
+    pub fn parse(s: &str) -> Result<Descriptor, Error> {
+        let body = strip_checksum(s)?;
+        let node = parse_script(body, Ctx::Top)?;
+        // BIP-389: every multipath step has the same number of branches
+        let mut len = None;
+        let mut mismatch = false;
+        node.for_each_key(&mut |k| {
+            if let Some((_, alts)) = k.deriv().and_then(|d| d.multi.as_ref()) {
+                if len.is_some_and(|l| l != alts.len()) {
+                    mismatch = true;
+                }
+                len = Some(alts.len());
+            }
+        });
+        if mismatch {
+            return err(DescriptorError::Multipath);
+        }
+        Ok(Descriptor { node })
+    }
+
+    fn body(&self, public: bool) -> String {
+        let mut s = String::new();
+        self.node.write(&mut s, public);
+        s
+    }
+
+    /// The canonical form without the checksum.
+    pub fn to_string_without_checksum(&self) -> String {
+        self.body(false)
+    }
+
+    /// Whether the descriptor has a wildcard (`/*`), so that
+    /// [`derive`](Self::derive) produces a different output per index.
+    pub fn is_range(&self) -> bool {
+        let mut range = false;
+        self.node.for_each_key(&mut |k| {
+            range |= k.deriv().is_some_and(|d| d.wildcard != Wildcard::None);
+        });
+        range
+    }
+
+    /// The number of BIP-389 multipath branches: 1 without a multipath step.
+    pub fn multipath_len(&self) -> usize {
+        let mut len = 1;
+        self.node.for_each_key(&mut |k| {
+            if let Some((_, alts)) = k.deriv().and_then(|d| d.multi.as_ref()) {
+                len = alts.len();
+            }
+        });
+        len
+    }
+
+    /// The descriptors a multipath descriptor stands for, one per branch
+    /// (BIP-389): the first is conventionally for receiving, the second for
+    /// change. A descriptor without a multipath step gives itself.
+    pub fn single_descriptors(&self) -> Vec<Descriptor> {
+        (0..self.multipath_len())
+            .map(|b| Descriptor {
+                node: self
+                    .node
+                    .map_keys(&mut |k| Ok(k.single(b)))
+                    .expect("no failure"),
+            })
+            .collect()
+    }
+
+    /// Whether any key is a private key (WIF or `xprv`/`tprv`).
+    pub fn has_private_keys(&self) -> bool {
+        let mut private = false;
+        self.node.for_each_key(&mut |k| {
+            private |= matches!(k.kind, KeyKind::Wif { .. } | KeyKind::Xprv { .. });
+        });
+        private
+    }
+
+    /// The descriptor with every private key replaced by its public key.
+    ///
+    /// As BIP-380 asks, an `xprv` is first derived along its hardened steps
+    /// (those before any multipath step), and those steps move into its key
+    /// origin: `pkh(xprv.../1h/0)` becomes `pkh([fingerprint/1h]xpub.../0)`.
+    /// Hardened steps after a multipath step, or a hardened wildcard, stay
+    /// on the `xpub`, which then cannot derive them.
+    pub fn to_public(&self) -> Result<Descriptor, Error> {
+        Ok(Descriptor {
+            node: self.node.map_keys(&mut Key::to_public)?,
+        })
+    }
+
+    /// The outputs for multipath `branch` (0 without a multipath step) and
+    /// wildcard `index` (ignored by a descriptor without a wildcard).
+    ///
+    /// Gives one output, except for `combo()`: P2PK and P2PKH, then P2WPKH
+    /// and P2SH-P2WPKH for a compressed key.
+    ///
+    /// Fails with [`Error::IndexOutOfRange`] for a branch beyond
+    /// [`multipath_len`](Self::multipath_len) or an index of 2^31 or more,
+    /// and with [`Error::HardenedFromPublic`] for a hardened step under an
+    /// `xpub`.
+    pub fn derive(&self, branch: usize, index: u32) -> Result<Vec<DerivedScript>, Error> {
+        if branch >= self.multipath_len() || index >= HARDENED {
+            return Err(Error::IndexOutOfRange);
+        }
+        let (b, i) = (branch, index);
+        Ok(match &self.node {
+            Node::Combo(k) => {
+                let key = k.script_bytes(b, i)?;
+                let h = hash160(&key);
+                let mut pk = push_bytes(&key);
+                pk.push(0xac);
+                let mut outs = vec![DerivedScript::new(pk), DerivedScript::new(p2pkh(&h))];
+                if k.is_compressed() {
+                    let w = p2wpkh(&h);
+                    outs.push(DerivedScript::new(w.clone()));
+                    let mut sh = DerivedScript::new(p2sh(&hash160(&w)));
+                    sh.redeem_script = Some(w);
+                    outs.push(sh);
+                }
+                outs
+            }
+            Node::Sh(inner) => {
+                let redeem = inner.script(b, i)?;
+                let mut d = DerivedScript::new(p2sh(&hash160(&redeem)));
+                if let Node::Wsh(ws) = &**inner {
+                    d.witness_script = Some(ws.script(b, i)?);
+                }
+                d.redeem_script = Some(redeem);
+                vec![d]
+            }
+            Node::Wsh(inner) => {
+                let ws = inner.script(b, i)?;
+                let mut d = DerivedScript::new(p2wsh(&sha256_once(&ws)));
+                d.witness_script = Some(ws);
+                vec![d]
+            }
+            Node::Tr(k, tree) => {
+                let internal = k.public_key(b, i)?.x_only();
+                let mut leaves = Vec::new();
+                if let Some(t) = tree {
+                    t.leaves(0, b, i, &mut leaves)?;
+                }
+                let mut d = DerivedScript::new(p2tr(&internal, &leaves)?.to_vec());
+                d.internal_key = Some(internal);
+                d.tap_leaves = leaves;
+                vec![d]
+            }
+            n => vec![DerivedScript::new(n.script(b, i)?)],
+        })
+    }
+
+    /// The output script for `branch` and `index`, as
+    /// [`derive`](Self::derive) gives it. Fails with
+    /// [`DescriptorError::MultipleScripts`] for `combo()`.
+    pub fn script_pubkey(&self, branch: usize, index: u32) -> Result<Vec<u8>, Error> {
+        if matches!(self.node, Node::Combo(_)) {
+            return err(DescriptorError::MultipleScripts);
+        }
+        let mut d = self.derive(branch, index)?;
+        Ok(d.remove(0).script_pubkey)
+    }
+
+    /// The address of the output for `branch` and `index` on `network` (see
+    /// [`DerivedScript::address`]).
+    pub fn address(&self, network: &str, branch: usize, index: u32) -> Result<String, Error> {
+        let spk = self.script_pubkey(branch, index)?;
+        guess_out(&spk, None).address(&[network])
+    }
+}
+
+impl fmt::Display for Descriptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let body = Zeroizing::new(self.body(false));
+        let sum = checksum(&body).map_err(|_| fmt::Error)?;
+        f.write_str(&body)?;
+        f.write_str("#")?;
+        f.write_str(core::str::from_utf8(&sum).map_err(|_| fmt::Error)?)
+    }
+}
+
+impl fmt::Debug for Descriptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Descriptor").field(&self.body(true)).finish()
+    }
+}
+
+impl FromStr for Descriptor {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self, Error> {
+        Descriptor::parse(s)
+    }
+}

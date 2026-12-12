@@ -240,6 +240,10 @@ pub enum Error {
     /// [`btcscript`](crate::btcscript)).
     #[cfg(all(feature = "alloc", feature = "bitcoin"))]
     Script(crate::btcscript::ScriptError),
+    /// An output script descriptor is malformed or unsupported (see
+    /// [`descriptor`](crate::descriptor)).
+    #[cfg(all(feature = "alloc", feature = "bitcoin", feature = "bip32"))]
+    Descriptor(crate::descriptor::DescriptorError),
     /// A secp256k1 error.
     #[cfg(feature = "secp256k1")]
     Secp256k1(crate::crypto::secp256k1::Error),
@@ -391,6 +395,8 @@ impl core::fmt::Display for Error {
             Error::Bip39(e) => e.fmt(f),
             #[cfg(all(feature = "alloc", feature = "bitcoin"))]
             Error::Script(e) => write!(f, "script verification failed: {e}"),
+            #[cfg(all(feature = "alloc", feature = "bitcoin", feature = "bip32"))]
+            Error::Descriptor(e) => write!(f, "descriptor: {e}"),
             #[cfg(feature = "secp256k1")]
             Error::Secp256k1(e) => e.fmt(f),
             #[cfg(feature = "solana")]
@@ -477,6 +483,13 @@ impl From<crate::bip39::Error> for Error {
 impl From<crate::btcscript::ScriptError> for Error {
     fn from(e: crate::btcscript::ScriptError) -> Self {
         Error::Script(e)
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "bitcoin", feature = "bip32"))]
+impl From<crate::descriptor::DescriptorError> for Error {
+    fn from(e: crate::descriptor::DescriptorError) -> Self {
+        Error::Descriptor(e)
     }
 }
 
