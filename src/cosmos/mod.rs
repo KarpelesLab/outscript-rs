@@ -23,7 +23,9 @@
 //!   message is kept as its `Any`), encoded and parsed byte for byte, signed
 //!   and verified in either sign mode; threshold multisig signers
 //!   (`LegacyAminoPubKey`, `ModeInfo.Multi`, `MultiSignature`) built and
-//!   verified too.
+//!   verified too, and Injective's EIP-712 transactions
+//!   (`ExtensionOptionsWeb3Tx`; with `evm` and `serde`, the typed data of
+//!   either form, signed and verified).
 //!
 //! Accounts are derived on the path `m/44'/118'/0'/0/i` ([`COIN_TYPE`]) for
 //! Cosmos keys, and `m/44'/60'/0'/0/i` for Ethermint ones.
@@ -65,6 +67,10 @@ use crate::hash::{hash160, keccak256_once, sha256_once};
 #[cfg(feature = "alloc")]
 mod amino;
 #[cfg(feature = "alloc")]
+mod eip712;
+#[cfg(all(test, feature = "alloc"))]
+mod eip712_tests;
+#[cfg(feature = "alloc")]
 mod multisig;
 #[cfg(all(test, feature = "alloc"))]
 mod multisig_tests;
@@ -74,6 +80,8 @@ mod tests;
 #[cfg(feature = "alloc")]
 mod tx;
 
+#[cfg(feature = "alloc")]
+pub use eip712::{ExtensionOptionsWeb3Tx, SIGN_MODE_EIP712_V2, WEB3_EXTENSION_TYPE_URL};
 #[cfg(feature = "alloc")]
 pub use multisig::{LegacyAminoPubKey, MULTISIG_TYPE_URL, MultiModeInfo, MultiSignature};
 #[cfg(feature = "alloc")]

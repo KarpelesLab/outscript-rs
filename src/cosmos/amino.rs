@@ -13,6 +13,11 @@ use crate::prelude::*;
 
 /// Appends `s` as a JSON string, escaped as Go's `encoding/json` does
 /// (`<`, `>`, `&`, U+2028 and U+2029 as `\u` escapes too).
+#[cfg(all(feature = "evm", feature = "serde"))]
+pub(super) fn json_string(out: &mut String, s: &str) {
+    string(out, s)
+}
+
 fn string(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {

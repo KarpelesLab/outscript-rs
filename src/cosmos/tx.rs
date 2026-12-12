@@ -1138,6 +1138,12 @@ impl Tx {
     /// and stores the 64-byte signature in its place in
     /// [`signatures`](Self::signatures). Fails with
     /// [`Error::NotRequiredSigner`] if no signer info carries that key.
+    ///
+    /// With `evm` and `serde`, a signer of Injective EIP-712 typed data
+    /// (`SIGN_MODE_EIP712_V2`, or `SIGN_MODE_LEGACY_AMINO_JSON` with an
+    /// `ExtensionOptionsWeb3Tx` in the body) signs the typed data's digest
+    /// instead (`Tx::eip712_digest`), into 65 bytes `r || s || v` with
+    /// `v = 27 +` the recovery id, as an Ethereum wallet does.
     pub fn sign(
         &mut self,
         key: &SecpPrivateKey,
@@ -1155,6 +1161,19 @@ impl Tx {
                 _ => None,
             })
             .ok_or(Error::NotRequiredSigner)?;
+        #[cfg(all(feature = "evm", feature = "serde"))]
+        if self.signs_eip712(index) {
+            let digest = self.eip712_digest(index, chain_id, account_number)?;
+            let sig = sign_digest(key, &digest);
+            // r || s || v, v = 27 + the recovery id, as Ethereum wallets
+            let mut bytes = sig.to_bytes().to_vec();
+            bytes.push(27 + sig.recovery_id);
+            if self.signatures.len() <= index {
+                self.signatures.resize(index + 1, Vec::new());
+            }
+            self.signatures[index] = bytes;
+            return Ok(());
+        }
         let bytes = self.sign_bytes(index, chain_id, account_number)?;
         let sig = super::sign(key, key_type, &bytes);
         if self.signatures.len() <= index {
@@ -1322,7 +1341,11 @@ impl Tx {
     /// signer bits name). Fails with [`Error::MissingKey`] if the signer
     /// info has no key, [`Error::UnsupportedKeyType`] if it is neither,
     /// [`Error::MissingSignatures`] if there is no signature, and
-    /// [`Error::SignatureVerification`] if it does not verify.
+    /// [`Error::SignatureVerification`] if it does not verify. An EIP-712
+    /// signer (see [`sign`](Self::sign)) is checked against the typed
+    /// data's digest with `evm` and `serde`, and fails with
+    /// [`Error::UnsupportedSighash`] or [`Error::UnsupportedField`]
+    /// without them.
     pub fn verify(&self, index: usize, chain_id: &str, account_number: u64) -> Result<(), Error> {
         let (key_type, key) = match &self.signer(index)?.public_key {
             Some(PublicKey::Secp256k1(t, k)) => (*t, SecpPublicKey::from_sec1(k)?),
@@ -1333,6 +1356,16 @@ impl Tx {
             None => return Err(Error::MissingKey),
         };
         let sig = self.signatures.get(index).ok_or(Error::MissingSignatures)?;
+        #[cfg(all(feature = "evm", feature = "serde"))]
+        if self.signs_eip712(index) {
+            let digest = self.eip712_digest(index, chain_id, account_number)?;
+            // the chain wants the 65 bytes, and checks r || s
+            return if sig.len() == 65 && verify_digest(key_type, &key, &digest, sig) {
+                Ok(())
+            } else {
+                Err(Error::SignatureVerification(index))
+            };
+        }
         let ok = match self.signer(index)?.mode_info {
             ModeInfo::Single(SIGN_MODE_DIRECT) => {
                 let d = sign_doc_digest(
