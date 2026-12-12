@@ -11,10 +11,20 @@
 //!   the `hdseed` of Bitcoin Core wallets,
 //! - [`xprv`] (32'): a BIP-32 root key,
 //! - [`hex_entropy`] (128169'): 16 to 64 raw bytes,
+//! - [`pwd_base64_to_slice`] (707764') and [`pwd_base85_to_slice`]
+//!   (707785'): passwords, the start of the base64 or base85 text of the
+//!   64 bytes,
+//! - [`dice`] (89101'): rolls of an N-sided die, drawn from a [`Drng`],
 //!
 //! and [`Drng`] is BIP85-DRNG-SHAKE256, a SHAKE256 stream seeded with the
 //! 64 bytes, for applications that need more. [`derive_entropy`] runs any
 //! path, for the other applications.
+//!
+//! The RSA and RSA-GPG applications (828365') are not provided: they feed
+//! the DRNG to an RSA key generator, and the keys depend on that
+//! generator's exact candidate and primality-test draws (the reference
+//! implementation uses PyCryptodome's), which purecrypto's generator does
+//! not reproduce.
 //!
 //! Spec and test vectors:
 //! <https://github.com/bitcoin/bips/blob/8a959f1c18583398b56f5e727c26ce2d2619020e/bip-0085.mediawiki>.
@@ -63,6 +73,16 @@ pub const APP_HD_SEED_WIF: u32 = 2;
 pub const APP_XPRV: u32 = 32;
 /// Application number of raw hex entropy.
 pub const APP_HEX: u32 = 128_169;
+/// Application number of base64 passwords.
+pub const APP_PWD_BASE64: u32 = 707_764;
+/// Application number of base85 passwords.
+pub const APP_PWD_BASE85: u32 = 707_785;
+/// Application number of dice rolls.
+pub const APP_DICE: u32 = 89_101;
+
+/// The longest password of the PWD BASE64 (86 characters) and PWD BASE85
+/// (80) applications.
+pub const MAX_PWD_LEN: usize = 86;
 
 /// The HMAC key of BIP-85.
 const HMAC_KEY: &[u8] = b"bip-entropy-from-k";
@@ -292,6 +312,172 @@ pub fn hex_entropy(root: &ExtendedPrivKey, num_bytes: u32, index: u32) -> Result
     Ok(derive_entropy(root, path)?.truncate(num_bytes as usize))
 }
 
+/// The PWD BASE64 application, at
+/// `m/83696968'/707764'/{pwd_len}'/{index}'`: the first `pwd_len` (20 to
+/// 86, else [`Error::InvalidLength`]) characters of the standard base64
+/// (RFC 4648, `+/`) text of the 64 bytes of entropy, written into `out`
+/// ([`MAX_PWD_LEN`] bytes always suffice).
+pub fn pwd_base64_to_slice<'a>(
+    root: &ExtendedPrivKey,
+    pwd_len: u32,
+    index: u32,
+    out: &'a mut [u8],
+) -> Result<&'a str, Error> {
+    if !(20..=86).contains(&pwd_len) {
+        return Err(Error::InvalidLength);
+    }
+    let path = [
+        harden(PURPOSE),
+        harden(APP_PWD_BASE64),
+        harden(pwd_len),
+        hardened(index)?,
+    ];
+    let entropy = derive_entropy(root, path)?;
+    let mut text = Zeroizing::new([0u8; crate::base64::encoded_len(64)]);
+    crate::base64::encode_to_slice(entropy.as_bytes(), &mut text[..])
+        .map_err(|_| Error::InvalidData)?;
+    copy_pwd(&text[..pwd_len as usize], out)
+}
+
+/// The RFC 1924 base85 alphabet (Python's `base64.b85encode`).
+const BASE85: &[u8; 85] =
+    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
+
+/// The PWD BASE85 application, at
+/// `m/83696968'/707785'/{pwd_len}'/{index}'`: the first `pwd_len` (10 to
+/// 80, else [`Error::InvalidLength`]) characters of the base85 text (the
+/// RFC 1924 alphabet, 4 bytes to 5 characters big-endian) of the 64 bytes
+/// of entropy, written into `out` ([`MAX_PWD_LEN`] bytes always suffice).
+pub fn pwd_base85_to_slice<'a>(
+    root: &ExtendedPrivKey,
+    pwd_len: u32,
+    index: u32,
+    out: &'a mut [u8],
+) -> Result<&'a str, Error> {
+    if !(10..=80).contains(&pwd_len) {
+        return Err(Error::InvalidLength);
+    }
+    let path = [
+        harden(PURPOSE),
+        harden(APP_PWD_BASE85),
+        harden(pwd_len),
+        hardened(index)?,
+    ];
+    let entropy = derive_entropy(root, path)?;
+    let mut text = Zeroizing::new([0u8; 80]);
+    let (chunks, _) = entropy.as_bytes().as_chunks::<4>();
+    let (dsts, _) = text.as_chunks_mut::<5>();
+    for (chunk, dst) in chunks.iter().zip(dsts.iter_mut()) {
+        let mut v = u32::from_be_bytes(*chunk);
+        for d in dst.iter_mut().rev() {
+            *d = BASE85[(v % 85) as usize];
+            v /= 85;
+        }
+    }
+    copy_pwd(&text[..pwd_len as usize], out)
+}
+
+/// Copies an ASCII password into `out`.
+fn copy_pwd<'a>(pwd: &[u8], out: &'a mut [u8]) -> Result<&'a str, Error> {
+    let out = out.get_mut(..pwd.len()).ok_or(Error::BufferTooSmall)?;
+    out.copy_from_slice(pwd);
+    core::str::from_utf8(out).map_err(|_| Error::InvalidData)
+}
+
+/// The PWD BASE64 password, as a self-wiping `String`.
+#[cfg(feature = "alloc")]
+pub fn pwd_base64(
+    root: &ExtendedPrivKey,
+    pwd_len: u32,
+    index: u32,
+) -> Result<Zeroizing<String>, Error> {
+    let mut buf = Zeroizing::new([0u8; MAX_PWD_LEN]);
+    let pwd = pwd_base64_to_slice(root, pwd_len, index, &mut buf[..])?;
+    Ok(Zeroizing::new(String::from(pwd)))
+}
+
+/// The PWD BASE85 password, as a self-wiping `String`.
+#[cfg(feature = "alloc")]
+pub fn pwd_base85(
+    root: &ExtendedPrivKey,
+    pwd_len: u32,
+    index: u32,
+) -> Result<Zeroizing<String>, Error> {
+    let mut buf = Zeroizing::new([0u8; MAX_PWD_LEN]);
+    let pwd = pwd_base85_to_slice(root, pwd_len, index, &mut buf[..])?;
+    Ok(Zeroizing::new(String::from(pwd)))
+}
+
+/// The DICE application, at `m/83696968'/89101'/{sides}'/{rolls}'/{index}'`:
+/// `rolls` (at least 1) rolls of a `sides`-sided die (at least 2), each in
+/// `0..sides`, drawn from the [`Drng`] of the entropy. Both counts must be
+/// below 2^31 to be hardened (else [`Error::Overflow`]); fewer than 2 sides
+/// or no roll fails with [`Error::InvalidData`].
+pub fn dice(root: &ExtendedPrivKey, sides: u32, rolls: u32, index: u32) -> Result<Dice, Error> {
+    if sides < 2 || rolls == 0 {
+        return Err(Error::InvalidData);
+    }
+    let path = [
+        harden(PURPOSE),
+        harden(APP_DICE),
+        hardened(sides)?,
+        hardened(rolls)?,
+        hardened(index)?,
+    ];
+    let drng = Drng::new(&derive_entropy(root, path)?)?;
+    let bits = 32 - (sides - 1).leading_zeros();
+    Ok(Dice {
+        drng,
+        sides,
+        bits,
+        remaining: rolls,
+    })
+}
+
+/// The rolls of the [`dice`] application, an iterator yielding each roll
+/// in `0..sides`.
+pub struct Dice {
+    drng: Drng,
+    sides: u32,
+    bits: u32,
+    remaining: u32,
+}
+
+impl Iterator for Dice {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        if self.remaining == 0 {
+            return None;
+        }
+        let bytes = self.bits.div_ceil(8) as usize;
+        loop {
+            // a trial is the top `bits` bits of `bytes` big-endian bytes;
+            // one at or above `sides` is skipped
+            let mut buf = Zeroizing::new([0u8; 4]);
+            self.drng.fill_bytes(&mut buf[4 - bytes..]);
+            let trial = u32::from_be_bytes(*buf) >> (bytes as u32 * 8 - self.bits);
+            if trial < self.sides {
+                self.remaining -= 1;
+                return Some(trial);
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining as usize, Some(self.remaining as usize))
+    }
+}
+
+impl fmt::Debug for Dice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Dice")
+            .field("sides", &self.sides)
+            .field("remaining", &self.remaining)
+            .finish_non_exhaustive()
+    }
+}
+
 /// BIP85-DRNG-SHAKE256: a SHAKE256 stream seeded with 64 bytes of BIP-85
 /// entropy, read with [`fill_bytes`](Self::fill_bytes). Its state is wiped
 /// when dropped.
@@ -475,6 +661,86 @@ mod tests {
         assert_eq!(
             hex_entropy(&root(), 65, 0).unwrap_err(),
             Error::InvalidLength
+        );
+    }
+
+    #[test]
+    fn pwd_applications() {
+        let r = root();
+        assert_eq!(
+            hex::encode(entropy_at("m/83696968'/707764'/21'/0'").as_bytes()),
+            "74a2e87a9ba0cdd549bdd2f9ea880d554c6c355b08ed25088cfa88f3f1c4f74632b652fd4a8f5fda43074c6f6964a3753b08bb5210c8f5e75c07a4c2a20bf6e9"
+        );
+        let mut buf = [0u8; MAX_PWD_LEN];
+        assert_eq!(
+            pwd_base64_to_slice(&r, 21, 0, &mut buf).unwrap(),
+            "dKLoepugzdVJvdL56ogNV"
+        );
+        assert_eq!(
+            hex::encode(entropy_at("m/83696968'/707785'/12'/0'").as_bytes()),
+            "f7cfe56f63dca2490f65fcbf9ee63dcd85d18f751b6b5e1c1b8733af6459c904a75e82b4a22efff9b9e69de2144b293aa8714319a054b6cb55826a8e51425209"
+        );
+        assert_eq!(
+            pwd_base85_to_slice(&r, 12, 0, &mut buf).unwrap(),
+            "_s`{TW89)i4`"
+        );
+        #[cfg(feature = "alloc")]
+        {
+            assert_eq!(
+                pwd_base64(&r, 21, 0).unwrap().as_str(),
+                "dKLoepugzdVJvdL56ogNV"
+            );
+            assert_eq!(pwd_base85(&r, 12, 0).unwrap().as_str(), "_s`{TW89)i4`");
+        }
+        // the longest passwords fit MAX_PWD_LEN, and have no padding
+        assert_eq!(pwd_base64_to_slice(&r, 86, 0, &mut buf).unwrap().len(), 86);
+        assert!(
+            !pwd_base64_to_slice(&r, 86, 0, &mut buf)
+                .unwrap()
+                .contains('=')
+        );
+        assert_eq!(pwd_base85_to_slice(&r, 80, 0, &mut buf).unwrap().len(), 80);
+        for (len, err) in [(19, Error::InvalidLength), (87, Error::InvalidLength)] {
+            assert_eq!(pwd_base64_to_slice(&r, len, 0, &mut buf).unwrap_err(), err);
+        }
+        for len in [9, 81] {
+            assert_eq!(
+                pwd_base85_to_slice(&r, len, 0, &mut buf).unwrap_err(),
+                Error::InvalidLength
+            );
+        }
+        assert_eq!(
+            pwd_base64_to_slice(&r, 21, 0, &mut buf[..20]).unwrap_err(),
+            Error::BufferTooSmall
+        );
+    }
+
+    #[test]
+    fn dice_application() {
+        let r = root();
+        assert_eq!(
+            hex::encode(entropy_at("m/83696968'/89101'/6'/10'/0'").as_bytes()),
+            "5e41f8f5d5d9ac09a20b8a5797a3172b28c806aead00d27e36609e2dd116a59176a738804236586f668da8a51b90c708a4226d7f92259c69f64c51124b6f6cd2"
+        );
+        let rolls = dice(&r, 6, 10, 0).unwrap();
+        assert_eq!(rolls.size_hint(), (10, Some(10)));
+        let mut got = [0u32; 10];
+        let mut n = 0;
+        for (dst, roll) in got.iter_mut().zip(rolls) {
+            *dst = roll;
+            n += 1;
+        }
+        assert_eq!(n, 10);
+        assert_eq!(got, [1, 0, 0, 2, 0, 1, 5, 5, 2, 4]);
+        assert_eq!(dice(&r, 1, 10, 0).unwrap_err(), Error::InvalidData);
+        assert_eq!(dice(&r, 6, 0, 0).unwrap_err(), Error::InvalidData);
+        assert_eq!(dice(&r, HARDENED, 1, 0).unwrap_err(), Error::Overflow);
+        // large dice stay in range
+        assert!(dice(&r, 1000, 50, 0).unwrap().all(|x| x < 1000));
+        assert!(
+            dice(&r, (1 << 31) - 1, 5, 0)
+                .unwrap()
+                .all(|x| x < (1 << 31) - 1)
         );
     }
 }
