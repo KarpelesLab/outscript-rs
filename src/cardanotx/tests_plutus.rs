@@ -22,7 +22,10 @@
 //!   `IntersectMBO/cardano-ledger` (commit
 //!   16908edd31ac7e9d64a73da433ed7f9ba663170c,
 //!   `eras/{alonzo,babbage,conway}/impl/golden/tx.cbor`, as hex), and the
-//!   language view examples of its `conway.cddl`.
+//!   language view examples of its `conway.cddl`;
+//! - `testdata/cardano/koios_epoch_params_639.json`: the mainnet protocol
+//!   parameters (cost models) of the epoch of
+//!   `testdata/cardano_mainnet_tx.hex`, from Koios.
 
 use super::*;
 use crate::cbor::split_array_items;

@@ -9,6 +9,9 @@
 //!   `allegra1.block`, `alonzo13.block` and `alonzo17.block`, one of which
 //!   (the twelfth transaction of `alonzo13.block`) sends its change back to
 //!   the Byron address it spends from;
+//! - `testdata/cardano/koios_icarus_bootstrap.json`: mainnet transactions
+//!   spending from Icarus addresses, with the addresses they spend, from
+//!   Koios (see its `_source`);
 //! - the Daedalus addresses and extended public keys of
 //!   `dcSpark/cardano-multiplatform-lib` (commit
 //!   69b8664c84931cd6632e0d951c2795019597527f,
@@ -306,6 +309,76 @@ fn mainnet_bootstrap_address() {
         witness.check_byron_address(&[0x61; 29]),
         Err(Error::InvalidAddress)
     );
+}
+
+/// Mainnet transactions spending from Icarus (`Ae2...`) addresses
+/// (`testdata/cardano/koios_icarus_bootstrap.json`): each bootstrap
+/// witness signs the body and is for one of the addresses spent, with no
+/// attributes, and every address spent has its witness.
+#[test]
+fn mainnet_icarus_bootstrap() {
+    let v: serde_json::Value = serde_json::from_str(include_str!(
+        "../../testdata/cardano/koios_icarus_bootstrap.json"
+    ))
+    .unwrap();
+    let mut count = 0;
+    for t in v["transactions"].as_array().unwrap() {
+        let name = t["tx_hash"].as_str().unwrap();
+        let raw = hex::decode(t["cbor"].as_str().unwrap()).unwrap();
+        let tx = CardanoTx::from_bytes(&raw).unwrap();
+        assert_eq!(hex::encode(tx.hash().unwrap()), name);
+        assert_eq!(tx.to_bytes().unwrap(), raw, "{name}");
+        tx.verify().unwrap();
+        assert!(tx.witnesses.is_empty(), "{name}");
+        let inputs = t["inputs"].as_array().unwrap();
+        assert_eq!(tx.inputs.len(), inputs.len());
+        let spent: Vec<Vec<u8>> = inputs
+            .iter()
+            .map(|i| {
+                let address = i["address"].as_str().unwrap();
+                assert!(address.starts_with("Ae2"));
+                crate::base58::decode(address).unwrap()
+            })
+            .collect();
+        for address in &spent {
+            let byron = byron::byron_address(address).unwrap();
+            // Icarus addresses carry no attributes
+            assert_eq!(byron.attributes, &[0xa0]);
+            assert_eq!(byron.kind, 0);
+        }
+        for w in &tx.bootstrap_witnesses {
+            count += 1;
+            assert_eq!(w.attributes, [0xa0]);
+            let mine: Vec<&Vec<u8>> = spent
+                .iter()
+                .filter(|a| match w.check_byron_address(a) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        assert_eq!(e, Error::KeyNotInvolved);
+                        false
+                    }
+                })
+                .collect();
+            assert!(!mine.is_empty(), "{name}");
+            // and not with attributes (a 30-byte Daedalus-style payload)
+            let mut other = w.clone();
+            other.attributes = [&[0xa1, 0x01, 0x58, 0x1e][..], &[0; 30]].concat();
+            assert_eq!(
+                other.check_byron_address(mine[0]),
+                Err(Error::KeyNotInvolved)
+            );
+        }
+        // every address spent has a witness
+        for address in &spent {
+            assert!(
+                tx.bootstrap_witnesses
+                    .iter()
+                    .any(|w| w.check_byron_address(address).is_ok()),
+                "{name}"
+            );
+        }
+    }
+    assert_eq!(count, 8);
 }
 
 /// The extended public keys of CML's Daedalus vectors, with the attributes
