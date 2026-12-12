@@ -840,6 +840,216 @@ fn musig_descriptor_signing() {
     }
 }
 
+/// A one-input one-output PSBT (version 2) spending 100000 sat at `spk`,
+/// with the input's `sequence` and the transaction's `locktime`.
+fn spend_psbt(spk: &[u8], sequence: u32, locktime: u32) -> Vec<u8> {
+    use crate::btcraw::{RawTx, RawTxIn, RawTxOut};
+    use crate::psbt::Psbt;
+    let inputs = [RawTxIn {
+        txid: [0x11; 32],
+        vout: 0,
+        script_sig: &[],
+        sequence,
+        witness: &[],
+    }];
+    let pay = [
+        0x00, 0x14, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+        0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+    ];
+    let outputs = [RawTxOut {
+        amount: 90_000,
+        script: &pay,
+    }];
+    let tx = RawTx {
+        version: 2,
+        inputs: &inputs,
+        outputs: &outputs,
+        locktime,
+    };
+    let p = Psbt::create_to_vec(&tx).unwrap();
+    Psbt::parse(&p)
+        .unwrap()
+        .set_witness_utxo_to_vec(0, 100_000, spk)
+        .unwrap()
+}
+
+/// Verifies input 0 of a finalized PSBT from `spend_psbt` with the script
+/// interpreter (standard flags).
+fn verify_final(fin: &[u8], spk: &[u8]) {
+    use crate::btcraw::{RawTx, RawTxIn, RawTxOut};
+    use crate::btcscript::{STANDARD_SCRIPT_VERIFY_FLAGS, verify_input};
+    let p = crate::psbt::Psbt::parse(fin).unwrap();
+    assert!(p.is_finalized());
+    let inp = p.input(0).unwrap();
+    let mut items: Vec<&[u8]> = Vec::new();
+    if let Some(mut w) = inp.final_script_witness() {
+        // compact sizes below 0xfd only, as these witnesses have
+        let n = w[0];
+        w = &w[1..];
+        for _ in 0..n {
+            let len = w[0] as usize;
+            assert!(len < 0xfd);
+            items.push(&w[1..1 + len]);
+            w = &w[1 + len..];
+        }
+        assert!(w.is_empty());
+    }
+    let unsigned = p.unsigned_tx();
+    let txin = unsigned.inputs().next().unwrap();
+    let inputs = [RawTxIn {
+        script_sig: inp.final_script_sig().unwrap_or(&[]),
+        witness: &items,
+        ..txin
+    }];
+    let outputs: Vec<RawTxOut<'_>> = unsigned.outputs().collect();
+    let tx = RawTx {
+        version: unsigned.version(),
+        inputs: &inputs,
+        outputs: &outputs,
+        locktime: unsigned.locktime(),
+    };
+    let prevouts = [RawTxOut {
+        amount: 100_000,
+        script: spk,
+    }];
+    verify_input(&tx, 0, &prevouts, STANDARD_SCRIPT_VERIFY_FLAGS).unwrap();
+}
+
+fn xprv_secret(x: &str, path: &[u32]) -> SecpPrivateKey {
+    match ExtendedKey::decode(x).unwrap().1 {
+        ExtendedKey::Private(k) => k
+            .derive_path(path.iter().copied())
+            .unwrap()
+            .private_key()
+            .clone(),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn miniscript_finalizer() {
+    // descriptor_tests.cpp lines 1191 to 1202: a hash lock and a key, which
+    // need the preimage to sign; the witness is checked with the script
+    // interpreter
+    use crate::psbt::{Psbt, input};
+    let xprv = "xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc";
+    let preimage =
+        hex::decode("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f").unwrap();
+    let key = xprv_secret(xprv, &[]);
+    for (frag, hash, ty) in [
+        (
+            "ripemd160",
+            "ff9aa1829c90d26e73301383f549e1497b7d6325",
+            input::RIPEMD160,
+        ),
+        (
+            "sha256",
+            "7426ba0604c3f8682c7016b44673f85c5bd9da2fa6c1080810cf53ae320c9863",
+            input::SHA256,
+        ),
+        (
+            "hash160",
+            "292e2df59e3a22109200beed0cdc84b12e66793e",
+            input::HASH160,
+        ),
+        (
+            "hash256",
+            "ae253ca2a54debcac7ecf414f6734f48c56421a08bb59182ff9f39a6fffdb588",
+            input::HASH256,
+        ),
+    ] {
+        let d = Descriptor::parse(&format!("wsh(and_v(v:{frag}({hash}),pk({xprv})))")).unwrap();
+        let spk = d.script_pubkey(0, 0).unwrap();
+        let start = spend_psbt(&spk, 0xffff_fffd, 0);
+        let updated = d
+            .update_psbt_input(&Psbt::parse(&start).unwrap(), 0, 0, 0)
+            .unwrap();
+        let (signed, n) = Psbt::parse(&updated).unwrap().sign_to_vec(&key).unwrap();
+        assert_eq!(n, 1);
+        // without the preimage there is no satisfaction
+        assert_eq!(
+            d.finalize_psbt_input(&Psbt::parse(&signed).unwrap(), 0, 0, 0)
+                .unwrap_err(),
+            Error::Descriptor(DescriptorError::Unsatisfiable),
+            "{frag}"
+        );
+        let mut k = vec![ty as u8];
+        k.extend_from_slice(&hex::decode(hash).unwrap());
+        let with = Psbt::parse(&signed)
+            .unwrap()
+            .set_input_record_to_vec(0, &k, &preimage)
+            .unwrap();
+        let fin = d
+            .finalize_psbt_input(&Psbt::parse(&with).unwrap(), 0, 0, 0)
+            .unwrap();
+        verify_final(&fin, &spk);
+    }
+
+    // descriptor_tests.cpp lines 1185 to 1189: both timelocks, under
+    // sh(wsh()): signable with nLockTime 1000 and nSequence 2 only
+    let x2 = "xprv9uPDJpEQgRQfDcW7BkF7eTya6RPxXeJCqCJGHuCJ4GiRVLzkTXBAJMu2qaMWPrS7AANYqdq6vcBcBUdJCVVFceUvJFjaPdGZ2y9WACViL4L";
+    let d = Descriptor::parse(&format!(
+        "sh(wsh(thresh(2,ndv:after(1000),a:and_n(multi(1,{xprv},{x2}/0),n:older(2)))))"
+    ))
+    .unwrap();
+    let spk = d.script_pubkey(0, 0).unwrap();
+    for (locktime, sequence, ok) in [(1000, 1, false), (999, 2, false), (1000, 2, true)] {
+        let start = spend_psbt(&spk, sequence, locktime);
+        let updated = d
+            .update_psbt_input(&Psbt::parse(&start).unwrap(), 0, 0, 0)
+            .unwrap();
+        let (signed, _) = Psbt::parse(&updated).unwrap().sign_to_vec(&key).unwrap();
+        match d.finalize_psbt_input(&Psbt::parse(&signed).unwrap(), 0, 0, 0) {
+            Ok(fin) => {
+                assert!(ok);
+                verify_final(&fin, &spk);
+            }
+            Err(e) => {
+                assert!(!ok);
+                assert_eq!(e, Error::Descriptor(DescriptorError::Unsatisfiable));
+            }
+        }
+    }
+
+    // descriptor_tests.cpp lines 1213 and 1214: a tapscript leaf with a
+    // hash lock, a key and older(42); the other leaf needs two signatures
+    // and has one key
+    let d = Descriptor::parse("tr(a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd,{and_v(and_v(v:hash256(ae253ca2a54debcac7ecf414f6734f48c56421a08bb59182ff9f39a6fffdb588),v:pk(KykUPmR5967F4URzMUeCv9kNMU9CNRWycrPmx3ZvfkWoQLabbimL)),older(42)),multi_a(2,adf586a32ad4b0674a86022b000348b681b4c97a811f67eefe4a6e066e55080c,KztMyyi1pXUtuZfJSB7JzVdmJMAz7wfGVFoSRUR5CVZxXxULXuGR)})").unwrap();
+    let spk = d.script_pubkey(0, 0).unwrap();
+    let keys = [
+        "KykUPmR5967F4URzMUeCv9kNMU9CNRWycrPmx3ZvfkWoQLabbimL",
+        "KztMyyi1pXUtuZfJSB7JzVdmJMAz7wfGVFoSRUR5CVZxXxULXuGR",
+    ]
+    .map(|w| decode_wif(w).unwrap().0);
+    let mut k = vec![input::HASH256 as u8];
+    k.extend_from_slice(
+        &hex::decode("ae253ca2a54debcac7ecf414f6734f48c56421a08bb59182ff9f39a6fffdb588").unwrap(),
+    );
+    for (sequence, ok) in [(0xffff_fffd, false), (42, true)] {
+        let start = spend_psbt(&spk, sequence, 0);
+        let mut cur = d
+            .update_psbt_input(&Psbt::parse(&start).unwrap(), 0, 0, 0)
+            .unwrap();
+        for key in &keys {
+            cur = Psbt::parse(&cur).unwrap().sign_to_vec(key).unwrap().0;
+        }
+        let cur = Psbt::parse(&cur)
+            .unwrap()
+            .set_input_record_to_vec(0, &k, &preimage)
+            .unwrap();
+        match d.finalize_psbt_input(&Psbt::parse(&cur).unwrap(), 0, 0, 0) {
+            Ok(fin) => {
+                assert!(ok);
+                verify_final(&fin, &spk);
+            }
+            Err(e) => {
+                assert!(!ok);
+                assert_eq!(e, Error::Descriptor(DescriptorError::Unsatisfiable));
+            }
+        }
+    }
+}
+
 #[test]
 fn derived_scripts_and_addresses() {
     // BIP-382's sh(wsh(pkh())) vector: the redeem script is the P2WSH

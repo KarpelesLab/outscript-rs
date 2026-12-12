@@ -62,6 +62,17 @@
 //!
 //! Unknown fragments fail with [`DescriptorError::UnknownFragment`].
 //!
+//! # PSBTs
+//!
+//! [`Descriptor::update_psbt_input`] and [`Descriptor::update_psbt_output`]
+//! are the BIP-174 updater: scripts, BIP-32 derivations, taproot fields and
+//! the BIP-373 MuSig2 participants of `musig()` keys, as Bitcoin Core writes
+//! them. [`Descriptor::finalize_psbt_input`] finalizes an input spending a
+//! miniscript (below `wsh()` or in a `tr()` leaf) with Bitcoin Core's
+//! satisfier, which the generic [`Psbt::finalize_to_slice`] cannot.
+//!
+//! [`Psbt::finalize_to_slice`]: crate::psbt::Psbt::finalize_to_slice
+//!
 //! # Canonical form
 //!
 //! Writing a descriptor uses `h` for hardened steps, lower-case hex, and
@@ -113,6 +124,7 @@ use crate::pushbytes::push_bytes;
 use crate::taproot::{MAX_TAPROOT_DEPTH, TapLeaf, p2tr_script_pubkey, tap_tree_root};
 
 pub mod miniscript;
+mod satisfy;
 mod sp;
 #[cfg(test)]
 mod tests;
@@ -194,6 +206,9 @@ pub enum DescriptorError {
     /// The PSBT input's UTXO, or the PSBT output, does not have the script
     /// the descriptor gives for that branch and index.
     ScriptMismatch,
+    /// The signatures, preimages and timelocks at hand satisfy no spending
+    /// path of the script without malleability.
+    Unsatisfiable,
 }
 
 impl fmt::Display for DescriptorError {
@@ -221,6 +236,7 @@ impl fmt::Display for DescriptorError {
             DescriptorError::SilentPayment => "invalid sp() silent payment descriptor",
             DescriptorError::NoScript => "sp() descriptors have no fixed script",
             DescriptorError::ScriptMismatch => "the PSBT script is not the descriptor's",
+            DescriptorError::Unsatisfiable => "no non-malleable satisfaction is available",
         })
     }
 }

@@ -13,6 +13,11 @@
 //! the canonical form Bitcoin Core writes (`pk()`/`pkh()` for `c:pk_k()`/
 //! `c:pk_h()`, `t:`, `l:`, `u:` and `and_n()` sugars).
 //!
+//! [`Miniscript::satisfy`] builds a witness from the signatures, hash
+//! preimages and timelocks a [`Satisfier`] provides, with Bitcoin Core's
+//! non-malleable satisfaction algorithm (`Descriptor::finalize_psbt_input`
+//! does so from a PSBT).
+//!
 //! In a descriptor (`wsh(...)`, or a `tr()` leaf), a miniscript must be
 //! *sane*, as Bitcoin Core requires ([`Miniscript::is_sane`]): of type `B`,
 //! within the context's resource limits, non-malleable, needing a signature,
@@ -1191,6 +1196,346 @@ impl Ms {
 }
 
 // ---------------------------------------------------------------------------
+// Satisfaction
+// ---------------------------------------------------------------------------
+
+/// The hash function of a hash fragment.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum HashKind {
+    /// `sha256(h)`: SHA-256.
+    Sha256,
+    /// `hash256(h)`: double SHA-256.
+    Hash256,
+    /// `ripemd160(h)`: RIPEMD-160.
+    Ripemd160,
+    /// `hash160(h)`: RIPEMD-160 of SHA-256.
+    Hash160,
+}
+
+/// What a satisfier knows when building a witness: signatures, hash
+/// preimages, and the timelocks the spending transaction meets.
+pub trait Satisfier {
+    /// A signature by `key` (the key as the script has it: 33 bytes
+    /// compressed in P2WSH, 32 bytes x-only in tapscript), sighash byte
+    /// included, if available.
+    fn signature(&self, key: &[u8]) -> Option<Vec<u8>>;
+
+    /// The 32-byte preimage of `hash` under `kind`, if known. None by
+    /// default.
+    fn preimage(&self, _kind: HashKind, _hash: &[u8]) -> Option<[u8; 32]> {
+        None
+    }
+
+    /// Whether the spending input's sequence meets `older(n)` (BIP-68 and
+    /// BIP-112). False by default.
+    fn check_older(&self, _n: u32) -> bool {
+        false
+    }
+
+    /// Whether the spending transaction's locktime meets `after(n)`
+    /// (BIP-65). False by default.
+    fn check_after(&self, _n: u32) -> bool {
+        false
+    }
+}
+
+/// A (dis)satisfaction witness under construction (Bitcoin Core's
+/// `InputStack`, without the size-estimation `MAYBE`).
+#[derive(Clone, Debug)]
+struct Wit {
+    available: bool,
+    has_sig: bool,
+    malleable: bool,
+    non_canon: bool,
+    /// Serialized size, each element with a one-byte length.
+    size: usize,
+    stack: Vec<Vec<u8>>,
+}
+
+impl Wit {
+    const EMPTY: Wit = Wit {
+        available: true,
+        has_sig: false,
+        malleable: false,
+        non_canon: false,
+        size: 0,
+        stack: Vec::new(),
+    };
+    const INVALID: Wit = Wit {
+        available: false,
+        has_sig: false,
+        malleable: false,
+        non_canon: false,
+        size: usize::MAX,
+        stack: Vec::new(),
+    };
+
+    fn one(item: Vec<u8>) -> Wit {
+        Wit {
+            size: item.len() + 1,
+            stack: vec![item],
+            ..Wit::EMPTY
+        }
+    }
+
+    fn zero() -> Wit {
+        Wit::one(Vec::new())
+    }
+
+    fn zero32() -> Wit {
+        Wit::one(vec![0; 32]).malleable(true)
+    }
+
+    fn one_true() -> Wit {
+        Wit::one(vec![1])
+    }
+
+    fn available(self, yes: bool) -> Wit {
+        if yes { self } else { Wit::INVALID }
+    }
+
+    fn with_sig(mut self) -> Wit {
+        self.has_sig = true;
+        self
+    }
+
+    fn non_canon(mut self) -> Wit {
+        self.non_canon = true;
+        self
+    }
+
+    fn malleable(mut self, x: bool) -> Wit {
+        self.malleable = x;
+        self
+    }
+
+    /// `a + b`: `a`'s elements, then `b`'s (which end up on top).
+    fn cat(mut self, b: Wit) -> Wit {
+        if !self.available || !b.available {
+            return Wit::INVALID;
+        }
+        self.stack.extend(b.stack);
+        self.size += b.size;
+        self.has_sig |= b.has_sig;
+        self.malleable |= b.malleable;
+        self.non_canon |= b.non_canon;
+        self
+    }
+
+    /// `a | b`: the better of two alternatives (Bitcoin Core's choice rules).
+    fn or(mut self, mut b: Wit) -> Wit {
+        if !self.available {
+            return b;
+        }
+        if !b.available {
+            return self;
+        }
+        if !self.has_sig && b.has_sig {
+            return self;
+        }
+        if !b.has_sig && self.has_sig {
+            return b;
+        }
+        if !self.has_sig && !b.has_sig {
+            // without a signature, either can replace the other
+            self.malleable = true;
+            b.malleable = true;
+        } else {
+            if b.malleable && !self.malleable {
+                return self;
+            }
+            if self.malleable && !b.malleable {
+                return b;
+            }
+        }
+        if self.size <= b.size { self } else { b }
+    }
+}
+
+impl Ms {
+    /// Bitcoin Core's `ProduceInput`: the best (dissatisfaction,
+    /// satisfaction) of every node, children first.
+    fn produce(&self, sat: &dyn Satisfier, branch: usize, index: u32) -> Result<(Wit, Wit), Error> {
+        let a = &self.nodes;
+        let mut res: Vec<(Wit, Wit)> = Vec::with_capacity(a.len());
+        for n in a {
+            let sub = |i: usize| res[n.subs[i]].clone();
+            let sign = |k: &Key| -> Result<Wit, Error> {
+                let bytes = k.script_bytes(branch, index)?;
+                Ok(match sat.signature(&bytes) {
+                    Some(sig) => Wit::one(sig).with_sig(),
+                    None => Wit::INVALID,
+                })
+            };
+            let hash = |kind| {
+                let w = match sat.preimage(kind, &n.data) {
+                    Some(p) => Wit::one(p.to_vec()),
+                    None => Wit::INVALID,
+                };
+                (Wit::zero32(), w)
+            };
+            let r = match n.frag {
+                Frag::PkK => (Wit::zero(), sign(&n.keys[0])?),
+                Frag::PkH => {
+                    let key = Wit::one(n.keys[0].script_bytes(branch, index)?);
+                    (Wit::zero().cat(key.clone()), sign(&n.keys[0])?.cat(key))
+                }
+                Frag::MultiA => {
+                    // sats[j]: the best stack with j signatures among the keys
+                    // seen so far, the first key's signature on top
+                    let mut sats = vec![Wit::EMPTY];
+                    for k in n.keys.iter().rev() {
+                        let s = sign(k)?;
+                        let mut next = vec![sats[0].clone().cat(Wit::zero())];
+                        for j in 1..sats.len() {
+                            next.push(
+                                sats[j]
+                                    .clone()
+                                    .cat(Wit::zero())
+                                    .or(sats[j - 1].clone().cat(s.clone())),
+                            );
+                        }
+                        next.push(sats[sats.len() - 1].clone().cat(s));
+                        sats = next;
+                    }
+                    let k = n.k as usize;
+                    (sats[0].clone(), sats.swap_remove(k))
+                }
+                Frag::Multi => {
+                    // the extra element CHECKMULTISIG pops
+                    let mut sats = vec![Wit::zero()];
+                    for k in &n.keys {
+                        let s = sign(k)?;
+                        let mut next = vec![sats[0].clone()];
+                        for j in 1..sats.len() {
+                            next.push(sats[j].clone().or(sats[j - 1].clone().cat(s.clone())));
+                        }
+                        next.push(sats[sats.len() - 1].clone().cat(s));
+                        sats = next;
+                    }
+                    let mut nsat = Wit::zero();
+                    for _ in 0..n.k {
+                        nsat = nsat.cat(Wit::zero());
+                    }
+                    (nsat, sats.swap_remove(n.k as usize))
+                }
+                Frag::Thresh => {
+                    // sats[j]: the best stack satisfying j of the last subs
+                    let mut sats = vec![Wit::EMPTY];
+                    for &si in n.subs.iter().rev() {
+                        let (nsat, ssat) = res[si].clone();
+                        let mut next = vec![sats[0].clone().cat(nsat.clone())];
+                        for j in 1..sats.len() {
+                            next.push(
+                                sats[j]
+                                    .clone()
+                                    .cat(nsat.clone())
+                                    .or(sats[j - 1].clone().cat(ssat.clone())),
+                            );
+                        }
+                        next.push(sats[sats.len() - 1].clone().cat(ssat));
+                        sats = next;
+                    }
+                    let k = n.k as usize;
+                    let mut nsat = Wit::INVALID;
+                    for (i, s) in sats.iter().enumerate() {
+                        if i == k {
+                            continue;
+                        }
+                        let s = if i != 0 {
+                            s.clone().malleable(true).non_canon()
+                        } else {
+                            s.clone()
+                        };
+                        nsat = nsat.or(s);
+                    }
+                    (nsat, sats.swap_remove(k))
+                }
+                Frag::Older => (Wit::INVALID, Wit::EMPTY.available(sat.check_older(n.k))),
+                Frag::After => (Wit::INVALID, Wit::EMPTY.available(sat.check_after(n.k))),
+                Frag::Sha256 => hash(HashKind::Sha256),
+                Frag::Ripemd160 => hash(HashKind::Ripemd160),
+                Frag::Hash256 => hash(HashKind::Hash256),
+                Frag::Hash160 => hash(HashKind::Hash160),
+                Frag::AndV => {
+                    let ((_, xs), (yn, ys)) = (sub(0), sub(1));
+                    (yn.cat(xs.clone()).non_canon(), ys.cat(xs))
+                }
+                Frag::AndB => {
+                    let ((xn, xs), (yn, ys)) = (sub(0), sub(1));
+                    (
+                        yn.clone()
+                            .cat(xn.clone())
+                            .or(ys.clone().cat(xn).malleable(true).non_canon())
+                            .or(yn.cat(xs.clone()).malleable(true).non_canon()),
+                        ys.cat(xs),
+                    )
+                }
+                Frag::OrB => {
+                    let ((xn, xs), (zn, zs)) = (sub(0), sub(1));
+                    (
+                        zn.clone().cat(xn.clone()),
+                        zn.cat(xs.clone())
+                            .or(zs.clone().cat(xn))
+                            .or(zs.cat(xs).malleable(true).non_canon()),
+                    )
+                }
+                Frag::OrC => {
+                    let ((xn, xs), (_, zs)) = (sub(0), sub(1));
+                    (Wit::INVALID, xs.or(zs.cat(xn)))
+                }
+                Frag::OrD => {
+                    let ((xn, xs), (zn, zs)) = (sub(0), sub(1));
+                    (zn.cat(xn.clone()), xs.or(zs.cat(xn)))
+                }
+                Frag::OrI => {
+                    let ((xn, xs), (zn, zs)) = (sub(0), sub(1));
+                    (
+                        xn.cat(Wit::one_true()).or(zn.cat(Wit::zero())),
+                        xs.cat(Wit::one_true()).or(zs.cat(Wit::zero())),
+                    )
+                }
+                Frag::AndOr => {
+                    let ((xn, xs), (yn, ys), (zn, zs)) = (sub(0), sub(1), sub(2));
+                    (
+                        yn.cat(xs.clone()).non_canon().or(zn.cat(xn.clone())),
+                        ys.cat(xs).or(zs.cat(xn)),
+                    )
+                }
+                Frag::WrapA | Frag::WrapS | Frag::WrapC | Frag::WrapN => sub(0),
+                Frag::WrapD => (Wit::zero(), sub(0).1.cat(Wit::one_true())),
+                Frag::WrapJ => {
+                    let (xn, xs) = sub(0);
+                    let mall = xn.available && !xn.has_sig;
+                    (Wit::zero().malleable(mall), xs)
+                }
+                Frag::WrapV => (Wit::INVALID, sub(0).1),
+                Frag::Zero => (Wit::EMPTY, Wit::INVALID),
+                Frag::One => (Wit::INVALID, Wit::EMPTY),
+            };
+            res.push(r);
+        }
+        Ok(res.pop().expect("a miniscript has a root"))
+    }
+
+    /// Bitcoin Core's `Satisfy` (non-malleable): the witness elements (first
+    /// at the bottom of the stack), without the script.
+    pub(super) fn satisfy(
+        &self,
+        sat: &dyn Satisfier,
+        branch: usize,
+        index: u32,
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let (_, s) = self.produce(sat, branch, index)?;
+        if !s.available || s.malleable || !s.has_sig {
+            return err(DescriptorError::Unsatisfiable);
+        }
+        Ok(s.stack)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Parser
 // ---------------------------------------------------------------------------
 
@@ -1690,6 +2035,24 @@ impl Miniscript {
     /// keys without them).
     pub fn script(&self, branch: usize, index: u32) -> Result<Vec<u8>, Error> {
         self.node.script(branch, index)
+    }
+
+    /// A non-malleable witness satisfying the script for `branch` and
+    /// `index`, from what `sat` provides: the stack elements, first at the
+    /// bottom, without the script itself (append it for P2WSH; the script
+    /// and control block for tapscript). This is Bitcoin Core's satisfier:
+    /// among the satisfactions available it prefers those that need a
+    /// signature and are not malleable, then the smallest.
+    ///
+    /// Fails with [`DescriptorError::Unsatisfiable`] when no non-malleable
+    /// satisfaction with a signature is available.
+    pub fn satisfy(
+        &self,
+        sat: &dyn Satisfier,
+        branch: usize,
+        index: u32,
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        self.node.satisfy(sat, branch, index)
     }
 
     fn string(&self, public: bool) -> String {

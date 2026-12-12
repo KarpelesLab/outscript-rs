@@ -6,7 +6,7 @@
 //! generated cases of that test are rebuilt below from the same loops. The
 //! `bip379_*` tests read the BIP's own vector files (bitcoin/bips
 //! `bip-0379/` at commit a7f91321f25b5be8d93e901775621c21519e80b7): the
-//! hand-written `edge_cases.txt` and `limits[_tap].txt` whole, and every
+//! hand-written `edge_cases.txt`, `limits[_tap].txt` and `redeem.json` whole, and every
 //! 25th line of the generated corpora (`testdata/bip379/`, see
 //! `bip379_full` to run the whole files).
 
@@ -1600,3 +1600,82 @@ const CORE_FIXED: &[V] = &[
         exec: None,
     },
 ];
+
+/// A satisfier for the BIP-379 `redeem.json` cases: dummy signatures for
+/// the keys that can sign, the preimage if available, and the sequence.
+struct RedeemSatisfier {
+    signers: Vec<Vec<u8>>,
+    preimage: Option<[u8; 32]>,
+    sequence: Option<u32>,
+}
+
+impl Satisfier for RedeemSatisfier {
+    fn signature(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.signers.iter().any(|k| k == key).then(|| {
+            let mut sig = vec![0x30; 71];
+            sig.push(1);
+            sig
+        })
+    }
+    fn preimage(&self, kind: HashKind, hash: &[u8]) -> Option<[u8; 32]> {
+        let p = self.preimage?;
+        let h = match kind {
+            HashKind::Sha256 => crate::hash::sha256_once(&p).to_vec(),
+            HashKind::Hash256 => crate::hash::dsha256(&p).to_vec(),
+            HashKind::Hash160 => hash160(&p).to_vec(),
+            HashKind::Ripemd160 => crate::hash::ripemd160_vec(&p),
+        };
+        (h == hash).then_some(p)
+    }
+    fn check_older(&self, n: u32) -> bool {
+        self.sequence.is_some_and(|s| n <= s)
+    }
+}
+
+/// BIP-379's `redeem.json` (bips commit a7f91321): whether a satisfaction
+/// exists, given the keys that sign, the preimage and the sequence (P2WSH).
+#[test]
+fn bip379_redeem() {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("../testdata/bip379/redeem.json")).unwrap();
+    let ids = v["identifiers"].as_object().unwrap();
+    let mut names: Vec<&String> = ids.keys().collect();
+    names.sort_by_key(|n| core::cmp::Reverse(n.len()));
+    let id = |n: &str| ids[n].as_str().unwrap().to_string();
+    let mut checked = 0;
+    for case in v["test_cases"].as_array().unwrap() {
+        let mut ms = case["miniscript"].as_str().unwrap().to_string();
+        for n in &names {
+            ms = ms.replace(n.as_str(), &id(n));
+        }
+        let valid = case["valid"].as_bool().unwrap();
+        // cases naming keys the file does not define cannot be satisfied
+        let Ok(m) = Miniscript::parse(&ms, MiniscriptContext::P2wsh) else {
+            assert!(!valid, "{ms}");
+            continue;
+        };
+        let sat = RedeemSatisfier {
+            signers: (1..=3)
+                .filter(|i| case[format!("can_sign_{i}")].as_bool() == Some(true))
+                .map(|i| hexstr::decode(&id(&format!("key_{i}"))).unwrap())
+                .collect(),
+            preimage: (case["has_preimage"].as_bool() == Some(true)).then(|| {
+                hexstr::decode(&id("preimage_1"))
+                    .unwrap()
+                    .try_into()
+                    .unwrap()
+            }),
+            sequence: case["sequence"].as_u64().map(|s| s as u32),
+        };
+        let r = m.satisfy(&sat, 0, 0);
+        assert_eq!(
+            r.is_ok(),
+            valid,
+            "{} {}",
+            case["miniscript"],
+            case["comment"]
+        );
+        checked += 1;
+    }
+    assert!(checked > 30);
+}
