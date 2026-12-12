@@ -85,7 +85,8 @@
 //! [`to_spend_txid`], [`to_sign_txid`]) need no heap; signing and verification
 //! need `alloc`.
 //!
-//! ```
+#![cfg_attr(feature = "alloc", doc = "```")]
+#![cfg_attr(not(feature = "alloc"), doc = "```ignore")]
 //! # use outscript::btcmessage::bip322::{sign_simple, verify};
 //! # use outscript::crypto::secp256k1::SecpPrivateKey;
 //! let mut secret = [0u8; 32];
