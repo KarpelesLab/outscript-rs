@@ -42,6 +42,13 @@ alloc = ["purecrypto/alloc"]
 # decimal through serde_json's raw values).
 serde = ["alloc", "dep:serde", "dep:serde_json"]
 
+# --- heap extra for EVM blob transactions (implies `evm` and `alloc`) ---
+# KZG commitments and proofs (EIP-4844) and cell proofs (EIP-7594) on
+# purecrypto's BLS12-381, with Ethereum's trusted setup embedded (390 KiB):
+# the `kzg` module, and building `EvmBlobSidecar`s from blobs. Not in the
+# default set.
+kzg = ["evm", "alloc", "purecrypto/bls"]
+
 # --- chains ---
 # Bitcoin and Bitcoin-like networks (Litecoin, Dogecoin, Namecoin, Monacoin,
 # Dash, Bitcoin Cash, Electraproto): scripts, addresses, `btcraw`/`BtcTx`,

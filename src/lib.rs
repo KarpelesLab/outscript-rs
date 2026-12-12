@@ -191,6 +191,11 @@
 //!   `BtcAmount`, `BtcTx` (with its inputs and outputs), `EvmTx`, `U256` and
 //!   Zano's `ViewWalletData`. Pulls in serde and serde_json.
 //!
+//! Off by default, `kzg` (implies `evm` and `alloc`) adds the `kzg` module:
+//! KZG commitments and proofs of EIP-4844 blobs and the cell proofs of
+//! EIP-7594, on purecrypto's BLS12-381 with Ethereum's trusted setup
+//! embedded (390 KiB), and `EvmBlobSidecar`s built from blobs.
+//!
 //! There is no arbitrary-precision integer crate: the EVM's 256-bit values
 //! (`U256`, `I256`) and the wide intermediates of the Dash block reward are
 //! fixed-width integers on purecrypto's `bignum::Uint`, with no heap.
@@ -299,6 +304,8 @@ pub mod hash;
 pub mod inline;
 #[cfg(feature = "kaspa")]
 pub mod kaspa;
+#[cfg(feature = "kzg")]
+pub mod kzg;
 #[cfg(feature = "massa")]
 pub mod massa;
 #[cfg(feature = "monero")]

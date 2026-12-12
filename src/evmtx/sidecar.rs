@@ -41,15 +41,15 @@ const VERSIONED_HASH_VERSION_KZG: u8 = 0x01;
 /// The blobs of an EIP-4844 transaction, with their KZG commitments and
 /// proofs, which its network form carries (see [`EvmTx::to_network_bytes`]).
 ///
-/// The commitments and proofs are taken as opaque bytes: computing them from
-/// the blobs needs the KZG trusted setup (and, for the cell proofs of
-/// version 1, the FK20 multi-proof algorithm), which this crate does not
-/// have. A KZG library such as c-kzg-4844 gives them
+/// With the `kzg` feature, `EvmBlobSidecar::v0_from_blobs` and
+/// `EvmBlobSidecar::v1_from_blobs` compute the commitments and proofs from
+/// the blobs (with the `kzg` module and Ethereum's trusted setup), and
+/// `EvmBlobSidecar::verify_kzg_proofs` verifies them. Otherwise they are
+/// taken as opaque bytes, from a KZG library such as c-kzg-4844
 /// (`blob_to_kzg_commitment`, `compute_blob_kzg_proof`,
-/// `compute_cells_and_kzg_proofs`). What is checked here is the shape: the
-/// sizes, the counts, and that each commitment matches the versioned hash
-/// the transaction names its blob by; the proofs themselves are verified by
-/// the node.
+/// `compute_cells_and_kzg_proofs`). What [`check`](Self::check) checks is
+/// the shape: the sizes, the counts, and that each commitment matches the
+/// versioned hash the transaction names its blob by.
 ///
 /// With `serde`, the JSON form of [`EvmTx`] carries the sidecar as
 /// go-ethereum does: `blobs`, `commitments` and `proofs` arrays of `0x`
@@ -179,7 +179,8 @@ impl EvmBlobSidecar {
     /// needs ([`Error::InvalidData`]), and each versioned hash that of its
     /// commitment ([`Error::InvalidData`]).
     ///
-    /// The KZG proofs are not verified: that needs the trusted setup.
+    /// The KZG proofs are not verified: that needs the trusted setup (see
+    /// `EvmBlobSidecar::verify_kzg_proofs`, with the `kzg` feature).
     pub fn check(&self, versioned_hashes: &[[u8; 32]]) -> Result<(), Error> {
         let per_blob = self.proofs_per_blob()?;
         let n = versioned_hashes.len();
@@ -260,6 +261,84 @@ impl EvmBlobSidecar {
         };
         sidecar.proofs_per_blob()?;
         Ok(sidecar)
+    }
+}
+
+#[cfg(feature = "kzg")]
+impl EvmBlobSidecar {
+    /// A version 0 (EIP-4844) sidecar for `blobs`: the KZG commitment of
+    /// each blob and its blob proof, computed with `kzg`.
+    ///
+    /// Each blob is [`BLOB_SIZE`] bytes of field elements below the BLS
+    /// modulus ([`Error::InvalidLength`], [`Error::InvalidData`]).
+    ///
+    /// ```
+    /// use outscript::EvmBlobSidecar;
+    /// use outscript::kzg::KzgSettings;
+    ///
+    /// let kzg = KzgSettings::ethereum();
+    /// let mut blob = vec![0u8; 131_072];
+    /// blob[..12].copy_from_slice(b"\0hello blobs"); // keep each first byte low
+    /// let sidecar = EvmBlobSidecar::v0_from_blobs(&kzg, vec![blob]).unwrap();
+    /// assert!(sidecar.verify_kzg_proofs(&kzg).unwrap());
+    /// // the transaction names its blobs by sidecar.versioned_hashes()
+    /// ```
+    pub fn v0_from_blobs(
+        kzg: &crate::kzg::KzgSettings,
+        blobs: Vec<Vec<u8>>,
+    ) -> Result<Self, Error> {
+        let mut commitments = Vec::with_capacity(blobs.len());
+        let mut proofs = Vec::with_capacity(blobs.len());
+        for blob in &blobs {
+            let commitment = kzg.blob_to_kzg_commitment(blob)?;
+            proofs.push(kzg.compute_blob_kzg_proof(blob, &commitment)?);
+            commitments.push(commitment);
+        }
+        Ok(Self::v0(blobs, commitments, proofs))
+    }
+
+    /// A version 1 (EIP-7594) sidecar for `blobs`: the KZG commitment of
+    /// each blob and its [`CELL_PROOFS_PER_BLOB`] cell proofs, computed with
+    /// `kzg` (the FK20 tables are built on first use: see
+    /// `KzgSettings::precompute_cell_proofs`).
+    ///
+    /// Each blob is [`BLOB_SIZE`] bytes of field elements below the BLS
+    /// modulus ([`Error::InvalidLength`], [`Error::InvalidData`]).
+    pub fn v1_from_blobs(
+        kzg: &crate::kzg::KzgSettings,
+        blobs: Vec<Vec<u8>>,
+    ) -> Result<Self, Error> {
+        let mut commitments = Vec::with_capacity(blobs.len());
+        let mut proofs = Vec::with_capacity(blobs.len() * CELL_PROOFS_PER_BLOB);
+        for blob in &blobs {
+            commitments.push(kzg.blob_to_kzg_commitment(blob)?);
+            proofs.extend(kzg.compute_cells_and_kzg_proofs(blob)?.1);
+        }
+        Ok(Self::v1(blobs, commitments, proofs))
+    }
+
+    /// Verifies the KZG proofs of the sidecar with `kzg`, as a node does:
+    /// in version 0 the blob proofs (`verify_blob_kzg_proof_batch`), in
+    /// version 1 the cell proofs of every cell of every blob
+    /// (`verify_cell_kzg_proof_batch`). `Ok(false)` when a proof does not
+    /// verify; an error when the sidecar is malformed (as
+    /// [`check`](Self::check) finds it) or holds an encoding that is not a
+    /// field element or a point of G1.
+    pub fn verify_kzg_proofs(&self, kzg: &crate::kzg::KzgSettings) -> Result<bool, Error> {
+        self.check(&self.versioned_hashes())?;
+        if self.version == Self::VERSION_EIP4844 {
+            return kzg.verify_blob_kzg_proof_batch(&self.blobs, &self.commitments, &self.proofs);
+        }
+        let n = self.blobs.len() * CELL_PROOFS_PER_BLOB;
+        let mut commitments = Vec::with_capacity(n);
+        let mut indices = Vec::with_capacity(n);
+        let mut cells = Vec::with_capacity(n);
+        for (blob, commitment) in self.blobs.iter().zip(&self.commitments) {
+            cells.extend(kzg.compute_cells(blob)?);
+            commitments.extend(core::iter::repeat_n(*commitment, CELL_PROOFS_PER_BLOB));
+            indices.extend(0..CELL_PROOFS_PER_BLOB as u64);
+        }
+        kzg.verify_cell_kzg_proof_batch(&commitments, &indices, &cells, &self.proofs)
     }
 }
 
@@ -632,5 +711,61 @@ mod tests {
         assert_eq!(sidecar.version, EvmBlobSidecar::VERSION_EIP4844);
         assert_eq!(sidecar.proofs.len(), 1);
         assert_eq!(sidecar.versioned_hashes(), tx.blob_versioned_hashes);
+    }
+
+    /// Sidecars built from blobs verify, keep verifying through the
+    /// network form, and stop verifying when a byte changes.
+    #[cfg(feature = "kzg")]
+    #[test]
+    fn sidecar_from_blobs() {
+        let kzg = crate::kzg::test_settings();
+        // alloy's version 0 fixture: the zero blob, its commitment and proof
+        let (_, raw) = fixture("v0", &[0; BLOB_SIZE]);
+        let tx = EvmTx::parse_network_transaction(&raw).unwrap();
+        assert_eq!(tx.blob_sidecar.unwrap().verify_kzg_proofs(kzg), Ok(true));
+
+        let mut blob = vec![0u8; BLOB_SIZE];
+        for (i, fe) in blob.chunks_mut(32).enumerate() {
+            fe[24..].copy_from_slice(&(i as u64 * 0x9e37_79b9).to_be_bytes());
+        }
+        let blobs = vec![blob, vec![0; BLOB_SIZE]];
+        let v0 = EvmBlobSidecar::v0_from_blobs(kzg, blobs.clone()).unwrap();
+        let v1 = EvmBlobSidecar::v1_from_blobs(kzg, blobs.clone()).unwrap();
+        assert_eq!(v0.commitments, v1.commitments);
+        assert_eq!(v1.commitments[1], infinity());
+        assert_eq!(v1.proofs.len(), 2 * CELL_PROOFS_PER_BLOB);
+        for sidecar in [v0, v1] {
+            assert_eq!(sidecar.verify_kzg_proofs(kzg), Ok(true));
+            let tx = blob_tx(sidecar.clone());
+            let parsed = EvmTx::parse_network_transaction(&tx.to_network_bytes().unwrap()).unwrap();
+            let parsed = parsed.blob_sidecar.unwrap();
+            assert_eq!(parsed.verify_kzg_proofs(kzg), Ok(true));
+            // another blob, or a proof of another blob
+            let mut bad = sidecar.clone();
+            bad.blobs[0][100] ^= 1;
+            assert_eq!(bad.verify_kzg_proofs(kzg), Ok(false));
+            let mut bad = sidecar.clone();
+            let last = bad.proofs.len() - 1;
+            bad.proofs.swap(0, last);
+            assert_eq!(bad.verify_kzg_proofs(kzg), Ok(false));
+            // malformed: a field element above the modulus, a point off G1
+            let mut bad = sidecar.clone();
+            bad.blobs[1][0] = 0xff;
+            assert_eq!(bad.verify_kzg_proofs(kzg), Err(Error::InvalidData));
+            let mut bad = sidecar;
+            bad.proofs[0] = [0x80; 48];
+            assert_eq!(bad.verify_kzg_proofs(kzg), Err(Error::InvalidPoint));
+        }
+        let mut big = blobs;
+        big[0][0] = 0x80;
+        assert_eq!(
+            EvmBlobSidecar::v0_from_blobs(kzg, big.clone()),
+            Err(Error::InvalidData)
+        );
+        big[0].pop();
+        assert_eq!(
+            EvmBlobSidecar::v1_from_blobs(kzg, big),
+            Err(Error::InvalidLength)
+        );
     }
 }
