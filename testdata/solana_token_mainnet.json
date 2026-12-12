@@ -1,0 +1,114 @@
+{
+ "_source": {
+  "transactions": "Solana mainnet, fetched 2026-12-13 from https://api.mainnet-beta.solana.com: getSignaturesForAddress (a mint with the transfer-fee extension, the token programs) to find them, getTransaction (encoding base64, maxSupportedTransactionVersion 0) for transaction and loadedAddresses, getTransaction (encoding jsonParsed) for accountKeys (with their signer and writable flags) and the parsed token instructions (top level, by index)",
+  "mints": "getAccountInfo (encoding jsonParsed) of the mint, fetched 2026-12-13 at the slot given: its decimals and transferFeeConfig extension"
+ },
+ "mints": {
+  "CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo": {
+   "slot": 480761611,
+   "decimals": 5,
+   "transferFeeConfig": {
+    "newerTransferFee": {
+     "epoch": 698,
+     "maximumFee": 3906250000000000000,
+     "transferFeeBasisPoints": 269
+    },
+    "olderTransferFee": {
+     "epoch": 624,
+     "maximumFee": 3906250000000000000,
+     "transferFeeBasisPoints": 420
+    },
+    "transferFeeConfigAuthority": "BeRNwDN8aGHvxYRVhNyMkF1wsxuEeceux2xn5deFWyEe",
+    "withdrawWithheldAuthority": "BeRNwDN8aGHvxYRVhNyMkF1wsxuEeceux2xn5deFWyEe",
+    "withheldAmount": 450608378
+   }
+  }
+ },
+ "transactions": [
+  {
+   "signature": "2t75UgcH7VGv7ypNYw4th6L84rjgRs7EU38FoqkDbgJReb7xBD1t5NDqj2NEz3uNTPYkiGPRGosALZZTbpMCiVjy",
+   "slot": 480627209,
+   "blockTime": 1797083202,
+   "version": "legacy",
+   "transaction": "AV4We2DLplDCkjCZYdbt3/+GfOn2PTZ4+FBuUZnyJDNYC6SgCmJysRsstHkqMruy5ijqspuqTJK5z913RdNstwQBAAYJE+XJMGa7gq0zg7n31jE9BV68TmgSlRv+kjNAj0M5a9etF6L5YLAaa3EWOQkKeDKi6QGkHLdE+5uCK8K/OE9U/TsR0ksiQl39hxwGFWHHv135qII/ADAWuOgtdUc/vPuxAwZGb+UhFzL/7K26csOb57yM5bvF9xJrLEObOkAAAACMlyWPTiSJ8bs9ECkUjg2DC1oTmdr/EIQEjnvY2+n4WRIe+AKpNT0l/0qiaX/wptql65xQxwQHdT4/qvSI0i5LqDijZLhcKuVLVBmL6Ve9S9DvSU7kn1XtkCnOtnDXGjAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAbd9uHudY/eGEJdvORszdq2GvxNg7kNJ/69+SjYoYv8yy8C3D/kicGvgINfvSS5nkw3Y1CHz9L4iLtkffeA1i4EAwAFArBrAAADAAkDECcAAAAAAAAEBgABBQYHCAAIBAIGAQATGgGNnFFAAAAAAAXK7LoBAAAAAA==",
+   "loadedAddresses": {
+    "readonly": [],
+    "writable": []
+   },
+   "accountKeys": [
+    {
+     "pubkey": "2LfyGJrAT1gNzr3BKA6si2mNHLoCLtKbkRuZL86xtgaS",
+     "signer": true,
+     "writable": true
+    },
+    {
+     "pubkey": "CegSHtzikiTVHBrXgMD7NC4qaG7FHtNXtKPSCfLKWTyW",
+     "signer": false,
+     "writable": true
+    },
+    {
+     "pubkey": "4yapJXsUnkadHJMQnwpXTYeTCdJYBNg7MvxNCLv6bYUx",
+     "signer": false,
+     "writable": true
+    },
+    {
+     "pubkey": "ComputeBudget111111111111111111111111111111",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "2DjjCMvme26Z9XrRx7xArr8q8bFj6uikABEMn69FAiVg",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "11111111111111111111111111111111",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+     "signer": false,
+     "writable": false
+    }
+   ],
+   "token_instructions": [
+    {
+     "index": 3,
+     "programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+     "parsed": {
+      "info": {
+       "authority": "2LfyGJrAT1gNzr3BKA6si2mNHLoCLtKbkRuZL86xtgaS",
+       "destination": "CegSHtzikiTVHBrXgMD7NC4qaG7FHtNXtKPSCfLKWTyW",
+       "feeAmount": {
+        "amount": "29027530",
+        "decimals": 5,
+        "uiAmount": 290.2753,
+        "uiAmountString": "290.2753"
+       },
+       "mint": "CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo",
+       "source": "4yapJXsUnkadHJMQnwpXTYeTCdJYBNg7MvxNCLv6bYUx",
+       "tokenAmount": {
+        "amount": "1079090317",
+        "decimals": 5,
+        "uiAmount": 10790.90317,
+        "uiAmountString": "10790.90317"
+       }
+      },
+      "type": "transferCheckedWithFee"
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -829,6 +829,142 @@ mod tests {
         );
     }
 
+    /// Real mainnet transactions (`testdata/solana_token_mainnet.json`, see
+    /// its `_source`): each round-trips byte for byte, its id is its first
+    /// signature, every signature verifies, its accounts (with their signer
+    /// and writable flags) are the node's, and each token instruction is
+    /// what the builder makes from the node's parsed fields. A transfer fee
+    /// is the mint's `TransferFeeConfig` (the one of the transaction's
+    /// epoch) applied to the amount.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn mainnet_token_instructions() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../testdata/solana_token_mainnet.json")).unwrap();
+        let st = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
+        let mut kinds = Vec::new();
+        for t in v["transactions"].as_array().unwrap() {
+            let sig = st(&t["signature"]);
+            let raw = crate::base64::decode(&st(&t["transaction"])).unwrap();
+            let tx = SolanaTx::from_bytes(&raw).unwrap();
+            assert_eq!(tx.to_bytes().unwrap(), raw, "{sig}");
+            assert_eq!(crate::base58::encode(&tx.hash().unwrap()), sig);
+            tx.verify().unwrap();
+            let mut bad = tx.clone();
+            bad.signatures[0][5] ^= 1;
+            assert_eq!(bad.verify(), Err(Error::SignatureVerification(0)));
+
+            // the accounts: the static keys (flags from the header), then
+            // those loaded from lookup tables, writable first
+            let (header, keys, ixs) = match &tx.message_v0 {
+                Some(m) => (m.header, m.account_keys.clone(), m.instructions.clone()),
+                None => {
+                    assert_eq!(t["version"], "legacy");
+                    let m = &tx.message;
+                    (m.header, m.account_keys.clone(), m.instructions.clone())
+                }
+            };
+            let signers = header.num_required_signatures as usize;
+            let mut accounts: Vec<(SolanaKey, bool, bool)> = keys
+                .iter()
+                .enumerate()
+                .map(|(i, k)| {
+                    let writable = if i < signers {
+                        i < signers - header.num_readonly_signed as usize
+                    } else {
+                        i < keys.len() - header.num_readonly_unsigned as usize
+                    };
+                    (*k, i < signers, writable)
+                })
+                .collect();
+            for (list, writable) in [("writable", true), ("readonly", false)] {
+                for k in t["loadedAddresses"][list].as_array().unwrap() {
+                    accounts.push((key(&st(k)), false, writable));
+                }
+            }
+            let node: Vec<_> = t["accountKeys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| {
+                    let flag = |f: &str| a[f].as_bool().unwrap();
+                    (key(&st(&a["pubkey"])), flag("signer"), flag("writable"))
+                })
+                .collect();
+            assert_eq!(accounts, node, "{sig}");
+
+            for ti in t["token_instructions"].as_array().unwrap() {
+                let ix = &ixs[ti["index"].as_u64().unwrap() as usize];
+                let program = key(&st(&ti["programId"]));
+                assert_eq!(accounts[ix.program_id_index as usize].0, program);
+                let info = &ti["parsed"]["info"];
+                let k = |f: &str| key(&st(&info[f]));
+                let amount = |f: &str| st(&info[f]["amount"]).parse::<u64>().unwrap();
+                let decimals = || info["tokenAmount"]["decimals"].as_u64().unwrap() as u8;
+                let kind = st(&ti["parsed"]["type"]);
+                let built = match kind.as_str() {
+                    "transferCheckedWithFee" => {
+                        assert_eq!(program, token_2022_program());
+                        let (gross, fee) = (amount("tokenAmount"), amount("feeAmount"));
+                        // the fee the mint charges at the transaction's epoch
+                        let config = &v["mints"][st(&info["mint"])]["transferFeeConfig"];
+                        let epoch = t["slot"].as_u64().unwrap() / 432_000;
+                        let newer = &config["newerTransferFee"];
+                        let rate = if epoch >= newer["epoch"].as_u64().unwrap() {
+                            newer
+                        } else {
+                            &config["olderTransferFee"]
+                        };
+                        let bps = rate["transferFeeBasisPoints"].as_u64().unwrap() as u16;
+                        let max = rate["maximumFee"].as_u64().unwrap();
+                        assert_eq!(transfer_fee(gross, bps, max), Some(fee));
+                        transfer_checked_with_fee(
+                            k("source"),
+                            k("mint"),
+                            k("destination"),
+                            k("authority"),
+                            &[],
+                            gross,
+                            decimals(),
+                            fee,
+                        )
+                    }
+                    "transfer" => transfer(
+                        program,
+                        k("source"),
+                        k("destination"),
+                        k("authority"),
+                        st(&info["amount"]).parse().unwrap(),
+                    ),
+                    "approveChecked" => approve_checked(
+                        program,
+                        k("source"),
+                        k("mint"),
+                        k("delegate"),
+                        k("owner"),
+                        amount("tokenAmount"),
+                        decimals(),
+                    ),
+                    other => panic!("{sig}: {other}"),
+                };
+                assert_eq!(built.program_id, program);
+                assert_eq!(built.data, ix.data, "{sig}");
+                assert_eq!(built.accounts.len(), ix.account_indices.len());
+                for (m, &i) in built.accounts.iter().zip(&ix.account_indices) {
+                    let (pubkey, signer, writable) = accounts[i as usize];
+                    assert_eq!(m.pubkey, pubkey);
+                    // what the builder asks for holds (the transaction may
+                    // ask for more: the fee payer is a writable signer)
+                    assert!(signer || !m.is_signer, "{sig}");
+                    assert!(writable || !m.is_writable, "{sig}");
+                }
+                kinds.push(kind);
+            }
+        }
+        kinds.sort();
+        assert_eq!(kinds, ["transferCheckedWithFee"]);
+    }
+
     /// `TransferCheckedWithFee`: the packing test of
     /// `interface/src/extension/transfer_fee/instruction.rs` (token-2022 at
     /// `bb1cb31`: amount 24, decimals 24, fee 23 pack as `[1, 24u64, 24,
