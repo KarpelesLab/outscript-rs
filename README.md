@@ -19,7 +19,7 @@ All cryptography is provided by the pure-Rust
 |---------|----------------|--------------|
 | Bitcoin | p2pkh, p2pk, p2wpkh, p2sh:p2wpkh, p2wsh, p2tr | `BtcTx` |
 | Bitcoin testnet / signet, regtest | as Bitcoin (`tb` and `bcrt` segwit prefixes) | `BtcTx` |
-| Bitcoin Cash | p2pkh, p2pk (CashAddr) | `BtcTx` |
+| Bitcoin Cash (mainnet, `bitcoin-cash-testnet`, `bitcoin-cash-regtest`) | p2pkh, p2pk, p2sh, p2sh32 (CashAddr `bitcoincash:` / `bchtest:` / `bchreg:`, token-aware types 2 and 3) | `BtcTx` (CashTokens outputs, `SIGHASH_FORKID` types with `SIGHASH_UTXOS`) |
 | Litecoin | p2pkh, p2pk, p2wpkh, p2sh:p2wpkh, p2tr | `BtcTx` |
 | Dogecoin | p2pkh, p2pk | `BtcTx` |
 | Namecoin | p2pkh, p2sh | `BtcTx` |
@@ -55,6 +55,14 @@ witness programs (versions 1 to 16, 2 to 40 bytes, as BIP-350 allows) are the
 `witness_unknown` format: `guess_out` names them, and they render to and parse
 from bech32m addresses. No network defines those versions yet, so anyone can
 spend what is sent to them.
+
+Bitcoin Cash outputs carry CashTokens (CHIP-2022-02) in a token prefix before
+the locking bytecode, which `BtcTxOutput::script` keeps as on the wire:
+`cashtoken::TokenData` parses and encodes it without allocating,
+`BtcTxOutput::split_token`/`set_token` read and replace it, and
+`BtcTx::add_token_output` pays tokens to token-aware CashAddr addresses only
+(`decode_cashaddr` tells them apart). Signing with a `SIGHASH_FORKID` type
+commits to the spent output's token prefix, taken from `prev_script`.
 
 ## Usage
 
