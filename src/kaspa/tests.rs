@@ -4,9 +4,10 @@
 //! `crypto/hashes/src/hashers.rs` (the keyed hashers),
 //! `consensus/core/src/hashing/tx.rs` (ids and hashes) and
 //! `consensus/core/src/hashing/sighash.rs` (signature hashes); and Kaspa
-//! mainnet transactions, see `testdata/kaspa_mainnet.json` and
-//! `testdata/kaspa_mainnet_p2sh.json` (`_source`). The P2SH and multisig
-//! tests follow `crypto/txscript/src/standard/multisig.rs` and
+//! mainnet transactions, see `testdata/kaspa_mainnet.json`,
+//! `testdata/kaspa_mainnet_p2sh.json` and
+//! `testdata/kaspa_mainnet_nonstandard.json` (`_source`). The P2SH and
+//! multisig tests follow `crypto/txscript/src/standard/multisig.rs` and
 //! `standard.rs` at the same commit.
 
 use super::address::{decode_payload_to_slice, encode_payload_to_slice};
@@ -1611,4 +1612,135 @@ fn sign_multisig() {
             }
         }
     }
+}
+
+/// Two mainnet spends of non-standard P2SH scripts (see
+/// `testdata/kaspa_mainnet_nonstandard.json`): a version 1 covenant
+/// contract, whose redeem script reads the transaction through
+/// introspection and covenant opcodes, and a KRC-20 inscription reveal.
+/// Rebuilt here, their id and hash are the node's, and every input passes
+/// the full engine, which fails with another amount or covenant.
+#[test]
+fn mainnet_nonstandard_spends() {
+    use super::txscript::*;
+    let v: serde_json::Value = serde_json::from_str(include_str!(
+        "../../testdata/kaspa_mainnet_nonstandard.json"
+    ))
+    .unwrap();
+    let z = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
+    let mut checked = 0;
+    for t in v["transactions"].as_array().unwrap() {
+        let r = &t["rpc"];
+        let sig_scripts: Vec<Vec<u8>> = r["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| h(i["signatureScript"].as_str().unwrap()))
+            .collect();
+        let inputs: Vec<TxInputRef<'_>> = r["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(&sig_scripts)
+            .map(|(i, s)| {
+                TxInputRef::new(
+                    Outpoint::new(
+                        h32(i["previousOutpoint"]["transactionId"].as_str().unwrap()),
+                        z(&i["previousOutpoint"]["index"]) as u32,
+                    ),
+                    s,
+                    z(&i["sequence"]),
+                    z(&i["sigOpCount"]) as u8,
+                )
+                .with_compute_budget(z(&i["computeBudget"]) as u16)
+            })
+            .collect();
+        let spks: Vec<Vec<u8>> = r["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| h(o["scriptPublicKey"]["scriptPublicKey"].as_str().unwrap()))
+            .collect();
+        let outputs: Vec<TxOutputRef<'_>> = r["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(&spks)
+            .map(|(o, s)| {
+                let out = TxOutputRef::new(z(&o["amount"]), 0, s);
+                match o.get("covenant") {
+                    Some(c) if !c.is_null() => out.with_covenant(CovenantBinding::new(
+                        z(&c["authorizingInput"]) as u16,
+                        h32(c["covenantId"].as_str().unwrap()),
+                    )),
+                    _ => out,
+                }
+            })
+            .collect();
+        let payload = r["payload"].as_str().map(h).unwrap_or_default();
+        let mut tx = TxRef::new(z(&r["version"]) as u16, &inputs, &outputs);
+        tx.lock_time = z(&r["lockTime"]);
+        tx.gas = z(&r["gas"]);
+        tx.payload = &payload;
+        assert_eq!(
+            hex::encode(tx.id()),
+            r["verboseData"]["transactionId"].as_str().unwrap()
+        );
+        // no storage mass: `mass` repeats `verboseData.computeMass`
+        assert_eq!(r["mass"], r["verboseData"]["computeMass"]);
+        assert_eq!(
+            hex::encode(tx.hash()),
+            r["verboseData"]["hash"].as_str().unwrap()
+        );
+        let utxo_spks: Vec<Vec<u8>> = t["utxos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| h(u["script_public_key"].as_str().unwrap()))
+            .collect();
+        let utxos: Vec<SpentOutput<'_>> = t["utxos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(&utxo_spks)
+            .map(|(u, s)| {
+                let o = SpentOutput::new(z(&u["amount"]), 0, s)
+                    .with_block_daa_score(z(&u["block_daa_score"]))
+                    .with_coinbase(u["is_coinbase"].as_bool().unwrap());
+                match u["covenant_id"].as_str() {
+                    Some(c) => o.with_covenant_id(h32(c)),
+                    None => o,
+                }
+            })
+            .collect();
+        let options = EngineOptions::new();
+        tx.verify_inputs(&utxos, &options).unwrap();
+        let mut reused = SigHashReusedValues::new();
+        for i in 0..inputs.len() {
+            tx.execute_input(i, &utxos, &options, &mut reused).unwrap();
+            let mut wrong = utxos.clone();
+            wrong[i].amount += 1;
+            assert_eq!(
+                tx.verify_inputs(&wrong, &options),
+                Err(Error::SignatureVerification(i))
+            );
+            checked += 1;
+        }
+        // the P2SH input's redeem script is not a standard one
+        let s = &sig_scripts[0];
+        assert_eq!(utxo_spks[0][0], 0xaa);
+        assert!(MultisigScript::parse(s).is_err());
+        assert_eq!(*s.last().unwrap(), 0x68); // OP_ENDIF
+        if tx.version == 1 {
+            // the contract re-binds its output to its covenant
+            assert_eq!(
+                utxos[0].covenant_id,
+                outputs[0].covenant.map(|c| c.covenant_id)
+            );
+            let mut moved = utxos.clone();
+            moved[0].covenant_id = None;
+            assert!(tx.verify_inputs(&moved, &options).is_err());
+        }
+    }
+    assert_eq!(checked, 4);
 }
