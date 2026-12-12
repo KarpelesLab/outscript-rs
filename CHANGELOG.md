@@ -7,6 +7,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/KarpelesLab/outscript-rs/compare/v0.4.0...v0.4.1) - 2026-12-12
+
+### Other
+
+- p2sh spends and standard multisig, with the engine subset to verify them
+- finalize miniscript witness scripts and tapscript leaves
+- miniscript from script, and descriptor inference
+- the full vmb suite runs only when its directory is given
+- libauth vmb test vectors for the bitcoin cash vm
+- bitcoin cash vm as of the may 2026 upgrade
+- xrp, stellar: mainnet vectors per transaction family, node JSON fields, docs
+- Soroban operations and data, every classic operation, v0 envelopes, signed-payload hints
+- offers, escrows, checks, channels, account setup, NFT, AMM and MPT transactions
+- mainnet cancel-all-unfreeze vectors
+- mainnet multisig transfer vector
+- injective eip-712 transactions and the web3 extension
+- threshold multisig signers
+- spl multisig authorities, token-2022 transfer fees and hook accounts
+- account permission update contract
+- solana pay transaction requests
+- zcash requests checked against a caller-chosen network
+- mainnet zklogin and ml-dsa-65 signatures
+- webauthn assertion vector of aptos-core
+- readme, lib: aptos authenticators and payloads, sui multisig and secp256r1
+- multisig, zklogin and passkey signatures, secp256r1 keys
+- fee-payer, multi-agent and every authenticator; script, multisig and orderless payloads
+- mainnet vectors, external signers, README and CI
+- sr25519, SS58 addresses and signed extrinsics
+- bip379_full runs only when the vector files are given
+- address, script: ton, cosmos, sui, aptos, kaspa and litecoin mweb in the generic layer
+- heap-free wallet v4r2 and v5r1 addresses of a key
+- readme, lib: miniscript, sp() descriptors, PSBT updates from descriptors and MuSig2 signers
+- miniscript satisfaction and PSBT finalization
+- set_final_input_to_vec, and signature checks for outside satisfiers
+- PSBT updater from descriptors, with BIP-373 participants
+- MuSig2 for external signers, and aggregation in the finalizer
+- BIP-392 sp() silent payment descriptors
+- BIP-379 miniscript in wsh() and tr() leaves
+- the ton feature beside kaspa, cosmos, sui and aptos
+- readme, ci: document the ton module and test the ton feature
+- addresses, mnemonics, cells, bags of cells, messages and v4r2/v5r1 wallets
+- the sui and aptos features beside kaspa and cosmos
+- readme, ci, lib: the sui and aptos features
+- aip-40 addresses, keys, signing messages, hashes and bcs transactions
+- addresses, suiprivkey keys, intent signing and bcs transactions
+- binary canonical serialization codec and move type tags
+- a blank line before the cosmos section
+- readme, lib, ci: the cosmos feature
+- bech32 addresses, secp256k1 and ethermint keys, protobuf transactions and amino json signing
+- Kaspa addresses and transactions
+- build and test the kaspa feature
+- a signing example for KaspaTx
+- addresses, keys, transaction ids, hashes, sighashes and p2pk signing
+- address, script: xrp and stellar formats, address rendering and decoders
+- address, out: bitcoin cash test networks for legacy testnet addresses, and Out::token_aware_address
+- stake 2.0 resource contracts, votes and reward withdrawal
+- certificates, withdrawals, mint, metadata and native scripts
+- negative integers, text strings and tags
+- refuse a secret nonce that is not the signer's nonce in the PSBT
+- readme, lib: document MuSig2, BIP-373 PSBT signing and musig() descriptors
+- BIP-390 musig() key expressions and rawtr()
+- BIP-373 MuSig2 fields, sessions, nonces, partial signatures and aggregation
+- BIP-327 key aggregation, tweaks, nonces, signing and aggregation
+- blobs, commitments and proofs of the blob sidecar in the JSON form
+- payment URIs
+- BIP-21/BIP-321, EIP-681, ZIP-321, Monero and Solana Pay payment request URIs
+- Stellar strkeys and transactions
+- build and test the stellar feature
+- strkeys, sep-5 keys, signing and xdr transaction envelopes
+- readme, ci: the xrp feature
+- addresses, seeds, keys, amounts and the transaction codec
+- silent payments (bip-352)
+- bip-352 addresses, labels, sending and scanning
+- no intra-doc links to items another feature builds
+- the bip-322 example only where alloc is built
+- Bitcoin Cash networks, P2SH32 and CashTokens
+- btcraw, btctx: CashTokens outputs and the Bitcoin Cash FORKID sighash
+- CHIP-2022-02 token prefix parsing and encoding
+- address, bech32: CashAddr P2SH32, token-aware types and Bitcoin Cash test networks
+- SPL Token and Token-2022 payment instructions, associated token accounts per token program, and memos
+- slip10, bip44, bip85: SLIP-10 Ed25519 keys, BIP-44 paths with SLIP-44 coin types, and BIP-85 entropy
+- document the module in the readme and feature comments
+- BIP-380 output script descriptors, their checksum and derivation
+- the module example only where Ethereum is built
+- ethereum and tron signed messages and typed data
+- EIP-191 and TIP-191 signed messages, EIP-712 and TIP-712 typed data
+- readme, lib: document bip-322 signed messages
+- bip-322 generic signed messages, simple and full
+- blob transactions in their network form
+- network form of blob transactions (EIP-4844 and EIP-7594 sidecars)
+- EIP-4844 blob and EIP-7702 set-code transactions, and their authorizations
+
 ## [0.4.0](https://github.com/KarpelesLab/outscript-rs/compare/v0.3.1...v0.4.0) - 2026-12-05
 
 ### Added
