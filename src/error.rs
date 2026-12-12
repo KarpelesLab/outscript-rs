@@ -247,6 +247,10 @@ pub enum Error {
     /// [`btcscript`](crate::btcscript)).
     #[cfg(all(feature = "alloc", feature = "bitcoin"))]
     Script(crate::btcscript::ScriptError),
+    /// A Bitcoin Cash script failed to verify (see
+    /// [`btcscript::bch`](crate::btcscript::bch)).
+    #[cfg(all(feature = "alloc", feature = "bitcoin"))]
+    BchScript(crate::btcscript::bch::BchScriptError),
     /// An output script descriptor is malformed or unsupported (see
     /// [`descriptor`](crate::descriptor)).
     #[cfg(all(feature = "alloc", feature = "bitcoin", feature = "bip32"))]
@@ -409,6 +413,8 @@ impl core::fmt::Display for Error {
             Error::Bip39(e) => e.fmt(f),
             #[cfg(all(feature = "alloc", feature = "bitcoin"))]
             Error::Script(e) => write!(f, "script verification failed: {e}"),
+            #[cfg(all(feature = "alloc", feature = "bitcoin"))]
+            Error::BchScript(e) => write!(f, "Bitcoin Cash script verification failed: {e}"),
             #[cfg(all(feature = "alloc", feature = "bitcoin", feature = "bip32"))]
             Error::Descriptor(e) => write!(f, "descriptor: {e}"),
             #[cfg(feature = "bitcoin")]
@@ -509,6 +515,13 @@ impl From<crate::bip39::Error> for Error {
 impl From<crate::btcscript::ScriptError> for Error {
     fn from(e: crate::btcscript::ScriptError) -> Self {
         Error::Script(e)
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "bitcoin"))]
+impl From<crate::btcscript::bch::BchScriptError> for Error {
+    fn from(e: crate::btcscript::bch::BchScriptError) -> Self {
+        Error::BchScript(e)
     }
 }
 

@@ -31,10 +31,10 @@
 //! implementation is [`TxSignatureChecker`]. [`PrecomputedTx`] computes the
 //! midstates shared by a transaction's inputs once.
 //!
-//! Only Bitcoin's rules are implemented. The script dialects of other
-//! networks, such as Bitcoin Cash and BSV (`SIGHASH_FORKID` signature hashes,
-//! re-enabled opcodes, different limits), are out of scope: their scripts do
-//! not verify here.
+//! Bitcoin Cash's VM, with its `SIGHASH_FORKID` signature hashes, Schnorr
+//! signatures, re-enabled opcodes, introspection, big integers, VM limits,
+//! loops and functions, is the separate [`bch`] module. Other dialects, such
+//! as BSV's, are out of scope.
 //!
 //! # Example
 //!
@@ -63,6 +63,9 @@
 //! # Ok::<(), outscript::Error>(())
 //! ```
 
+pub mod bch;
+mod bch_eval;
+mod bch_num;
 mod checker;
 mod interpreter;
 
