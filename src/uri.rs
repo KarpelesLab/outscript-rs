@@ -14,7 +14,9 @@
 //!   payments, memos and ZSA `req-asset`s;
 //! - `MoneroUri` (`monero`): the URIs of the Monero wallet
 //!   (`tx_amount`, `tx_payment_id`, `recipient_name`, `tx_description`);
-//! - `SolanaUri` (`solana`): Solana Pay transfer requests.
+//! - `SolanaUri` (`solana`): Solana Pay transfer requests, and
+//!   `SolanaTransactionRequest` for its transaction requests (the URI
+//!   only: fetching the transaction is the wallet's).
 //!
 //! Tron has no URI standard, and is left out.
 //!
@@ -76,7 +78,7 @@ pub use evm::{EvmTarget, EvmUri};
 #[cfg(feature = "monero")]
 pub use monero::MoneroUri;
 #[cfg(feature = "solana")]
-pub use solana::SolanaUri;
+pub use solana::{SolanaPayRequest, SolanaTransactionRequest, SolanaUri};
 #[cfg(feature = "zcash")]
 pub use zcash::{ZcashAddressKind, ZcashPayment, ZcashUri};
 

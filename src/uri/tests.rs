@@ -1026,4 +1026,59 @@ mod solana {
         uri.set_amount_units(10_000, 6);
         assert_eq!(uri.amount.as_deref(), Some("0.01"));
     }
+
+    /// "Specification: Transaction Request", "Example", and the
+    /// `TransactionRequestURL` cases of `core/test/encodeURL.test.ts` at the
+    /// same commit.
+    #[test]
+    fn transaction_requests() {
+        let plain = "solana:https://example.com/solana-pay";
+        let r = SolanaTransactionRequest::parse(plain).unwrap();
+        assert_eq!(r.link, "https://example.com/solana-pay");
+        assert_eq!(r.host(), "example.com");
+        assert_eq!(r.to_string(), plain);
+
+        let encoded = "solana:https%3A%2F%2Fexample.com%2Fsolana-pay%3Forder%3D12345";
+        let r = SolanaTransactionRequest::parse(encoded).unwrap();
+        assert_eq!(r.link, "https://example.com/solana-pay?order=12345");
+        assert_eq!(r.to_string(), encoded);
+
+        // encodeURL.test.ts
+        let mut r = SolanaTransactionRequest::new("https://example.com").unwrap();
+        r.label = Some("label".into());
+        r.message = Some("message".into());
+        let text = "solana:https://example.com?label=label&message=message";
+        assert_eq!(r.to_string(), text);
+        assert_eq!(SolanaTransactionRequest::parse(text).unwrap(), r);
+        r.link = "https://example.com?query=param".into();
+        let text = "solana:https%3A%2F%2Fexample.com%3Fquery%3Dparam?label=label&message=message";
+        assert_eq!(r.to_string(), text);
+        assert_eq!(SolanaTransactionRequest::parse(text).unwrap(), r);
+
+        // "If the decoded value is not an absolute HTTPS URL, the wallet
+        // must reject it as malformed."
+        for bad in [
+            "solana:http://example.com",
+            "solana:https%3A%2F%2F",
+            "solana:mvines9iiHiQTysrwkJjGf2gb9Ex9jXJX8ns3qwf2kN",
+            "solana:https%3A%2F%2Fexample.com%ZZ",
+        ] {
+            assert_eq!(
+                SolanaTransactionRequest::parse(bad),
+                Err(Error::InvalidData),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            SolanaTransactionRequest::parse("bitcoin:https://example.com"),
+            Err(Error::UnsupportedNetwork)
+        );
+
+        // both forms
+        for (text, transaction) in [(plain, true), (encoded, true), (SOL, false), (USDC, false)] {
+            let r = SolanaPayRequest::parse(text).unwrap();
+            assert_eq!(matches!(r, SolanaPayRequest::Transaction(_)), transaction);
+            assert_eq!(r.to_string(), text);
+        }
+    }
 }

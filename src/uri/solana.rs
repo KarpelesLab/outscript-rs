@@ -1,4 +1,4 @@
-//! Solana Pay transfer requests (`solana:`).
+//! Solana Pay transfer and transaction requests (`solana:`).
 
 use core::fmt::{self, Write};
 
@@ -25,7 +25,8 @@ const SOL_DECIMALS: u8 = 9;
 ///
 /// Solana Pay's other form, the interactive transaction request
 /// (`solana:https://...`), is not a transfer request: it fails with
-/// [`Error::InvalidAddress`].
+/// [`Error::InvalidAddress`]. It is a [`SolanaTransactionRequest`], and
+/// [`SolanaPayRequest`] parses either.
 ///
 /// ```
 /// use outscript::uri::SolanaUri;
@@ -188,5 +189,183 @@ impl fmt::Display for SolanaUri {
             super::percent_encode(f, v)?;
         }
         Ok(())
+    }
+}
+
+/// A Solana Pay transaction request: `solana:<link>?label=...&message=...`,
+/// where the link is an absolute HTTPS URL the wallet asks for a
+/// transaction to sign (a `GET` for a label and an icon, then a `POST` of
+/// the signing account). The HTTP exchange is the wallet's: this type only
+/// reads and writes the URI.
+///
+/// The link is URL-encoded in the URI when it has a query (or anything
+/// else that would be read as part of the URI), and written as it is
+/// otherwise, as the specification asks; parsing URL-decodes it either
+/// way. A link that is not an absolute `https://` URL is malformed.
+///
+/// ```
+/// use outscript::uri::SolanaTransactionRequest;
+///
+/// // the Solana Pay specification's second example
+/// let uri = "solana:https%3A%2F%2Fexample.com%2Fsolana-pay%3Forder%3D12345";
+/// let request = SolanaTransactionRequest::parse(uri).unwrap();
+/// assert_eq!(request.link, "https://example.com/solana-pay?order=12345");
+/// assert_eq!(request.host(), "example.com");
+/// assert_eq!(request.to_string(), uri);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SolanaTransactionRequest {
+    /// The link, URL-decoded: an absolute HTTPS URL.
+    pub link: String,
+    /// The `label`: who asks for the transaction.
+    pub label: Option<String>,
+    /// The `message`: what it is for.
+    pub message: Option<String>,
+    /// The other parameters of the `solana:` URI (not of the link),
+    /// percent-decoded, in their order. A parameter without `=` has an
+    /// empty value.
+    pub params: Vec<(String, String)>,
+}
+
+/// The host (with any port and user information) of an `https://` URL,
+/// or `None` for another scheme or an empty host.
+fn https_host(link: &str) -> Option<&str> {
+    let scheme = link.get(..8)?;
+    if !scheme.eq_ignore_ascii_case("https://") {
+        return None;
+    }
+    let rest = &link[8..];
+    let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    (!host.is_empty()).then_some(host)
+}
+
+impl SolanaTransactionRequest {
+    /// A request to fetch a transaction from `link`, which must be an
+    /// absolute HTTPS URL ([`Error::InvalidData`] otherwise; it is not
+    /// otherwise checked). The wallet should show the user its
+    /// [`host`](Self::host).
+    pub fn new(link: impl Into<String>) -> Result<Self, Error> {
+        let link = link.into();
+        if https_host(&link).is_none() || link.chars().any(char::is_control) {
+            return Err(Error::InvalidData);
+        }
+        Ok(SolanaTransactionRequest {
+            link,
+            label: None,
+            message: None,
+            params: Vec::new(),
+        })
+    }
+
+    /// Parses a `solana:` transaction request.
+    ///
+    /// Fails with [`Error::UnsupportedNetwork`] for another scheme,
+    /// [`Error::InvalidData`] for malformed percent-encoding or a link that
+    /// is not an absolute HTTPS URL once URL-decoded (a transfer request's
+    /// recipient included), and [`Error::DuplicateKey`] for a `label` or
+    /// `message` given twice.
+    pub fn parse(uri: &str) -> Result<Self, Error> {
+        let rest = strip_scheme(uri, "solana").ok_or(Error::UnsupportedNetwork)?;
+        let (link, query) = match rest.split_once('?') {
+            Some((l, q)) => (l, Some(q)),
+            None => (rest, None),
+        };
+        let mut out = Self::new(percent_decode(link)?)?;
+        for (key, value) in query_pairs(query.unwrap_or("")) {
+            let key = percent_decode(key)?;
+            let value = percent_decode(value.unwrap_or(""))?;
+            match key.as_str() {
+                "label" => set_once(&mut out.label, value)?,
+                "message" => set_once(&mut out.message, value)?,
+                _ => out.params.push((key, value)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The host of the link (with any port), which the wallet should
+    /// display while it makes the requests.
+    pub fn host(&self) -> &str {
+        https_host(&self.link).unwrap_or("")
+    }
+}
+
+impl fmt::Display for SolanaTransactionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("solana:")?;
+        // written as it is if parsing gives it back: no query, fragment,
+        // percent sign or character outside the URI's
+        let plain = self
+            .link
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-._~:/@!$'()*+,;=[]".contains(&c));
+        if plain {
+            f.write_str(&self.link)?;
+        } else {
+            super::percent_encode(f, &self.link)?;
+        }
+        let mut first = true;
+        if let Some(label) = &self.label {
+            write_param(f, &mut first, "label", label)?;
+        }
+        if let Some(message) = &self.message {
+            write_param(f, &mut first, "message", message)?;
+        }
+        for (k, v) in &self.params {
+            f.write_char(if core::mem::take(&mut first) {
+                '?'
+            } else {
+                '&'
+            })?;
+            super::percent_encode(f, k)?;
+            f.write_char('=')?;
+            super::percent_encode(f, v)?;
+        }
+        Ok(())
+    }
+}
+
+/// Either form of Solana Pay request, told apart as the reference
+/// implementation does: a path with a `:` or a `%` is a transaction
+/// request's link, anything else a transfer request's recipient.
+///
+/// ```
+/// use outscript::uri::SolanaPayRequest;
+///
+/// let r = SolanaPayRequest::parse("solana:https://example.com/solana-pay").unwrap();
+/// assert!(matches!(r, SolanaPayRequest::Transaction(_)));
+/// let r = SolanaPayRequest::parse("solana:mvines9iiHiQTysrwkJjGf2gb9Ex9jXJX8ns3qwf2kN").unwrap();
+/// assert!(matches!(r, SolanaPayRequest::Transfer(_)));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SolanaPayRequest {
+    /// A transfer request: the payment is in the URI.
+    Transfer(SolanaUri),
+    /// A transaction request: the wallet fetches the transaction.
+    Transaction(SolanaTransactionRequest),
+}
+
+impl SolanaPayRequest {
+    /// Parses either form, with the errors of [`SolanaUri::parse`] or
+    /// [`SolanaTransactionRequest::parse`].
+    pub fn parse(uri: &str) -> Result<Self, Error> {
+        let rest = strip_scheme(uri, "solana").ok_or(Error::UnsupportedNetwork)?;
+        let path = rest.split_once('?').map_or(rest, |(p, _)| p);
+        if path.contains([':', '%']) {
+            SolanaTransactionRequest::parse(uri).map(SolanaPayRequest::Transaction)
+        } else {
+            SolanaUri::parse(uri).map(SolanaPayRequest::Transfer)
+        }
+    }
+}
+
+impl fmt::Display for SolanaPayRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SolanaPayRequest::Transfer(t) => t.fmt(f),
+            SolanaPayRequest::Transaction(t) => t.fmt(f),
+        }
     }
 }
