@@ -359,8 +359,11 @@ and their sender recovered. The same holds for `evmraw::RawEvmTx`.
 EIP-4844 blob transactions and EIP-7702 set-code transactions are built,
 signed, parsed and serialized by `EvmTx` (not by the heap-free `RawEvmTx`).
 A blob transaction names its blobs by their versioned hashes, in the
-canonical form that is signed, hashed and included in blocks; the network
-form with the blobs, commitments and proofs is not handled. The
+canonical form that is signed, hashed and included in blocks (`to_bytes`,
+`hash`). The network form for `eth_sendRawTransaction` also carries an
+`EvmBlobSidecar` with the blobs and their KZG commitments and proofs (or,
+from Osaka on, cell proofs), given by a KZG library such as c-kzg:
+`with_blob_sidecar`, then `to_network_bytes` / `parse_network_transaction`. The
 authorizations of a set-code transaction are `EvmAuthorization`s, signed by
 each delegating account and checked with `recover_authority`, without a heap:
 
