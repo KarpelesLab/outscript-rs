@@ -106,7 +106,8 @@
 //!   and xpub, with any version bytes, including SLIP-132's ypub/zpub),
 //!   master keys from seeds, private and public child derivation, derivation
 //!   paths such as `m/84'/0'/0'/0/5`, fingerprints and the 78-byte and
-//!   base58check forms. Implies `secp256k1`.
+//!   base58check forms. Implies `secp256k1`. With `alloc` and `bitcoin`,
+//!   also `descriptor`: BIP-380 output script descriptors (no miniscript).
 //!
 //! The runtime environment is selected separately:
 //!

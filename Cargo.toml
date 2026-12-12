@@ -109,6 +109,8 @@ bbqr = ["dep:compcol"]
 bip39 = []
 # BIP-32 hierarchical deterministic keys on secp256k1: xprv/xpub (and SLIP-132
 # versions) with their derivation, serialization and derivation paths.
+# With `alloc` and `bitcoin`, also the `descriptor` module (BIP-380 output
+# script descriptors, which are built on extended keys).
 bip32 = ["secp256k1"]
 
 # --- curves (enabled by the chains above; usable on their own for the raw

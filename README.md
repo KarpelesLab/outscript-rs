@@ -328,6 +328,25 @@ assert_eq!(same.fingerprint(), key.fingerprint());
 Decoding enforces BIP-32's validity rules (all of its test vector 5), and
 `ExtendedKey::decode` accepts any known version and tells which kind it found.
 
+### Output script descriptors
+
+The `descriptor` module (`bitcoin` + `bip32` + `alloc`) parses, writes and
+derives BIP-380 descriptors: `pk`, `pkh`, `wpkh`, `sh`, `wsh`, `multi`,
+`sortedmulti`, `combo`, `raw`, `addr` and `tr` with script trees (leaves:
+`pk`, `pkh`, `multi_a`, `sortedmulti_a`), keys with origins, `/*` ranges and
+BIP-389 `/<0;1>` multipath steps, with the descriptor checksum. Miniscript is
+not supported: its fragments are rejected with an error.
+
+```rust
+use outscript::descriptor::Descriptor;
+
+let d = Descriptor::parse("wpkh([d34db33f/84h/0h/0h]xpub.../<0;1>/*)").unwrap();
+let receive = d.address("bitcoin", 0, 5).unwrap(); // branch 0, index 5: bc1q...
+let change = d.derive(1, 5).unwrap(); // the scripts, with redeem/witness scripts
+println!("{d}"); // canonical form with its #checksum
+let watch_only = d.to_public().unwrap(); // xprv/WIF keys become xpub/hex keys
+```
+
 ### Script verification
 
 The `btcscript` module (`bitcoin` + `alloc`) checks that an input's
