@@ -4,7 +4,7 @@
 //! (P2PKH, P2SH, P2WPKH, P2WSH, P2PK, P2TR, etc.), EVM-based networks (Ethereum
 //! and compatible chains), and other blockchains such as Litecoin, Dogecoin,
 //! Namecoin, Monacoin, Electraproto, Dash, Bitcoin Cash, Zcash, Tron, Massa,
-//! Solana, Cardano and the XRP Ledger.
+//! Solana, Cardano, Stellar and the XRP Ledger.
 //!
 //! This is a Rust port of the Go library `github.com/KarpelesLab/outscript`. All
 //! cryptography is provided by the `purecrypto` crate.
@@ -66,6 +66,10 @@
 //!   `I256`), and `trontx` (protobuf transactions: TRX, TRC-10 and
 //!   smart-contract/TRC-20 calls, ids, signing, parsing). Implies
 //!   `secp256k1`.
+//! - `stellar`: the `stellar` module — SEP-23 strkeys (`G...`, `S...`,
+//!   `M...` and the other key types), SEP-5 keys, transaction hashes and
+//!   ed25519 signatures, and (with `alloc`) XDR transaction envelopes,
+//!   fee bumps included. Implies `ed25519`.
 //! - `zcash-sapling`: the `sapling` module — Jubjub, ZIP-32 keys, `zs`
 //!   addresses, notes, note encryption and scanning, RedJubjub signatures
 //!   and typed Sapling bundles. Implies `zcash`.
@@ -251,6 +255,8 @@ pub mod slip10;
 pub mod solana;
 #[cfg(feature = "solana")]
 pub mod solana_addr;
+#[cfg(feature = "stellar")]
+pub mod stellar;
 #[cfg(feature = "bitcoin")]
 pub mod taproot;
 #[cfg(feature = "tron")]

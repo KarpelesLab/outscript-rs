@@ -24,7 +24,7 @@ name = "outscript"
 # Chains are opt-in: each chain feature enables its modules, formats and
 # address codecs, and pulls in only the curve arithmetic it needs. The default
 # enables every chain.
-default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "monero", "zano", "xrp", "bcur", "bbqr", "bip39", "bip32"]
+default = ["std", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "zcash-sapling", "zcash-orchard", "tron", "stellar", "monero", "zano", "xrp", "bcur", "bbqr", "bip39", "bip32"]
 # `std` forwards to the optional crates only when something else enables them.
 std = [
     "alloc",
@@ -78,6 +78,9 @@ zcash-shielded = ["zcash-sapling", "zcash-orchard"]
 # smart-contract calls, ids, signing) and the Tron signed messages and typed
 # data of `evmmessage` (with the `U256` they need).
 tron = ["secp256k1", "purecrypto/bignum"]
+# Stellar: the `stellar` module (SEP-23 strkeys, SEP-5 keys, transaction
+# hashes and signing, and with `alloc` XDR transaction envelopes).
+stellar = ["ed25519"]
 # Monero: the `monero` module (addresses, keys and transactions), built on
 # the shared `cryptonote` primitives.
 monero = ["cryptonote"]
