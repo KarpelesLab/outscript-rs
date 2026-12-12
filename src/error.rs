@@ -200,6 +200,9 @@ pub enum Error {
     UnsupportedAbiType,
     /// A value's kind does not fit its ABI type.
     AbiValueMismatch,
+    /// EIP-712 typed data is malformed: an unknown or invalid type, a
+    /// duplicate member, a missing primary type or member value.
+    InvalidTypedData,
 
     // --- Solana program-derived addresses ---
     /// More than 16 seeds were given.
@@ -370,6 +373,7 @@ impl core::fmt::Display for Error {
             Error::AbiArgumentCount => f.write_str("wrong number of ABI arguments"),
             Error::UnsupportedAbiType => f.write_str("unsupported ABI type"),
             Error::AbiValueMismatch => f.write_str("value does not fit its ABI type"),
+            Error::InvalidTypedData => f.write_str("malformed EIP-712 typed data"),
             Error::TooManySeeds => f.write_str("too many seeds: maximum 16"),
             Error::SeedTooLong => f.write_str("seed too long: maximum 32 bytes"),
             Error::AddressOnCurve => f.write_str("derived address is on the Ed25519 curve"),

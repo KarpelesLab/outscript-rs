@@ -48,8 +48,9 @@
 //!   block rewards (`block_reward`, `cumulative_reward`). Implies
 //!   `secp256k1`.
 //! - `evm`: EIP-55 addresses, `evmraw`, `evmabi`, the fixed-width 256-bit
-//!   `U256` and `I256`, and (with `alloc`) `EvmTx` and the dynamic ABI
-//!   encoder. Implies `secp256k1`.
+//!   `U256` and `I256`, `evmmessage` (EIP-191 `personal_sign` and EIP-712
+//!   typed data; with `serde`, typed data from its JSON form), and (with
+//!   `alloc`) `EvmTx` and the dynamic ABI encoder. Implies `secp256k1`.
 //! - `solana`: addresses, program-derived addresses and (with `alloc`)
 //!   `SolanaTx`. Implies `ed25519`.
 //! - `cardano`: Shelley addresses, BIP32-Ed25519 derivation and (with
@@ -59,8 +60,10 @@
 //!   ids and signature digests, signing, ZIP-317 fees) and, with `alloc`,
 //!   `zcash_builder` (whole transactions with transparent and shielded
 //!   parts). Implies `secp256k1`.
-//! - `tron`: `T...` addresses, and `trontx` (protobuf transactions: TRX,
-//!   TRC-10 and smart-contract/TRC-20 calls, ids, signing, parsing). Implies
+//! - `tron`: `T...` addresses, Tron signed messages and typed data
+//!   (`evmmessage`: TIP-191 `signMessageV2` and TIP-712, with `U256` and
+//!   `I256`), and `trontx` (protobuf transactions: TRX, TRC-10 and
+//!   smart-contract/TRC-20 calls, ids, signing, parsing). Implies
 //!   `secp256k1`.
 //! - `zcash-sapling`: the `sapling` module — Jubjub, ZIP-32 keys, `zs`
 //!   addresses, notes, note encryption and scanning, RedJubjub signatures
@@ -145,6 +148,8 @@
 //! - `btcmessage` signed messages: digests, signing, key recovery and
 //!   verification against P2PKH, P2WPKH and P2SH-P2WPKH addresses, and the
 //!   BIP-322 message hash and transaction ids;
+//!   `evmmessage` signed messages (EIP-191 and Tron's TIP-191) and the
+//!   EIP-712/TIP-712 typed-data digests;
 //! - `cryptonote` (hashing to scalars and points, key derivation, key images,
 //!   signatures, varint, base58 and address framing);
 //! - `solana` keys, program-derived addresses and compact-u16; `evmabi`
@@ -200,6 +205,8 @@ pub mod crypto;
 pub mod cryptonote;
 #[cfg(feature = "evm")]
 pub mod evmabi;
+#[cfg(any(feature = "evm", feature = "tron"))]
+pub mod evmmessage;
 #[cfg(feature = "evm")]
 pub mod evmraw;
 pub mod hash;
@@ -256,7 +263,7 @@ pub mod out;
 pub mod reward;
 #[cfg(feature = "alloc")]
 pub mod rlp;
-#[cfg(feature = "evm")]
+#[cfg(any(feature = "evm", feature = "tron"))]
 pub mod u256;
 
 #[cfg(feature = "bitcoin")]
@@ -305,7 +312,7 @@ pub use script::{ALL_FORMATS, ScriptBytes, formats_per_network, generate_script}
 pub use solana_addr::decode_solana_address;
 #[cfg(feature = "tron")]
 pub use tron::decode_tron_address;
-#[cfg(feature = "evm")]
+#[cfg(any(feature = "evm", feature = "tron"))]
 pub use u256::{I256, U256};
 #[cfg(feature = "zcash")]
 pub use zcash::decode_zcash_address;
