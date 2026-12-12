@@ -61,7 +61,7 @@ const fn hex_literal(s: &[u8; 42]) -> [u8; 21] {
     out
 }
 
-fn vectors() -> [Vector; 10] {
+fn vectors() -> [Vector; 12] {
     [
         Vector {
             txid: "4c01615f8746bee17e9fbcbb87e8e74dd42f67015295953ae41a49be51b23176",
@@ -196,6 +196,30 @@ fn vectors() -> [Vector; 10] {
                 owner: a("411573e8b753f5ddad8311285821798ef4a26fe5c3"),
             }),
         },
+        // `CancelAllUnfreezeV2Contract`, from a `getblockbylimitnext` scan
+        // of TronGrid (December 2026) and `wallet/gettransactionbyid`
+        Vector {
+            txid: "fd73a1d031cb0ae448a1e5be1eb8d0f43235771e9c92cab37c097e6d498d8bb9",
+            block: 88807458,
+            raw_data: "0a02181d22082c3e7c32f8282e2a40f0f3d6daa6345a57083b12530a38747970652e676f6f676c65617069732e636f6d2f70726f746f636f6c2e43616e63656c416c6c556e667265657a655632436f6e747261637412170a1541178136cc39c3c3cf612cc485ec9a56345e4ec1b770909fd3daa634",
+            signature: "7ab8ec67480f794824e79b35092c2895b641f3e3080276af0acc13ff6431e0804cea549617218aa53f9985352d946c95d0413c7ef547ee2ff230979db2f4625300",
+            permission_id: 0,
+            signer: None,
+            contract: TronContract::CancelAllUnfreezeV2(TronCancelAllUnfreezeV2 {
+                owner: a("41178136cc39c3c3cf612cc485ec9a56345e4ec1b7"),
+            }),
+        },
+        Vector {
+            txid: "819b6590340dd3ba4c18065bb65fbd9bc8b710248ef78f06d2b06cbc48893ddc",
+            block: 88805685,
+            raw_data: "0a021132220817b7da552092766b4088d092d8a6345a57083b12530a38747970652e676f6f676c65617069732e636f6d2f70726f746f636f6c2e43616e63656c416c6c556e667265657a655632436f6e747261637412170a1541905fd3bc9227f08e868a773ab82649773206550c70a8fb8ed8a634",
+            signature: "f33a653787d1c406791926b185998781c40bb81afcd10203708ea17b49d3722b599a12cd331ea700261c0889edbf452a03403d8a5d671b8dc0badf9e5f6aec5d01",
+            permission_id: 0,
+            signer: None,
+            contract: TronContract::CancelAllUnfreezeV2(TronCancelAllUnfreezeV2 {
+                owner: a("41905fd3bc9227f08e868a773ab82649773206550c"),
+            }),
+        },
     ]
 }
 
@@ -315,6 +339,14 @@ fn constructors_match_vectors() {
         TronTx::withdraw_balance(a("411573e8b753f5ddad8311285821798ef4a26fe5c3")).unwrap(),
         &v[9],
     );
+    same(
+        TronTx::cancel_all_unfreeze_v2(a("41178136cc39c3c3cf612cc485ec9a56345e4ec1b7")).unwrap(),
+        &v[10],
+    );
+    same(
+        TronTx::cancel_all_unfreeze_v2(a("41905fd3bc9227f08e868a773ab82649773206550c")).unwrap(),
+        &v[11],
+    );
 
     // the checks
     let me = a("41f058039cd5a1cca75be3e4f435016adb358baf5b");
@@ -363,9 +395,9 @@ fn constructors_match_vectors() {
     );
 }
 
-/// `CancelAllUnfreezeV2Contract`, for which there is no mainnet vector here:
-/// the owner alone, as in the other owner-only contracts (compare the
-/// `WithdrawExpireUnfreezeContract` vector).
+/// `CancelAllUnfreezeV2Contract` is the owner alone, as in the other
+/// owner-only contracts (compare the `WithdrawExpireUnfreezeContract`
+/// vector; the mainnet vectors above check it directly).
 #[test]
 fn cancel_all_unfreeze_round_trip() {
     let v = &vectors()[3];
