@@ -286,6 +286,8 @@ pub mod solana;
 pub mod solana_addr;
 #[cfg(feature = "stellar")]
 pub mod stellar;
+#[cfg(feature = "sui")]
+pub mod sui;
 #[cfg(feature = "bitcoin")]
 pub mod taproot;
 #[cfg(feature = "tron")]
