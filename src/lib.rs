@@ -242,6 +242,8 @@ pub mod inline;
 pub mod massa;
 #[cfg(feature = "monero")]
 pub mod monero;
+#[cfg(feature = "bitcoin")]
+pub mod musig2;
 #[cfg(feature = "zcash-orchard")]
 pub mod orchard;
 #[cfg(feature = "bitcoin")]

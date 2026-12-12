@@ -251,6 +251,10 @@ pub enum Error {
     /// [`descriptor`](crate::descriptor)).
     #[cfg(all(feature = "alloc", feature = "bitcoin", feature = "bip32"))]
     Descriptor(crate::descriptor::DescriptorError),
+    /// A MuSig2 failure (see [`musig2`](crate::musig2)), naming the
+    /// participant to blame where BIP-327 does.
+    #[cfg(feature = "bitcoin")]
+    Musig2(crate::musig2::Error),
     /// A secp256k1 error.
     #[cfg(feature = "secp256k1")]
     Secp256k1(crate::crypto::secp256k1::Error),
@@ -407,6 +411,8 @@ impl core::fmt::Display for Error {
             Error::Script(e) => write!(f, "script verification failed: {e}"),
             #[cfg(all(feature = "alloc", feature = "bitcoin", feature = "bip32"))]
             Error::Descriptor(e) => write!(f, "descriptor: {e}"),
+            #[cfg(feature = "bitcoin")]
+            Error::Musig2(e) => write!(f, "musig2: {e}"),
             #[cfg(feature = "secp256k1")]
             Error::Secp256k1(e) => e.fmt(f),
             #[cfg(feature = "solana")]
@@ -510,6 +516,13 @@ impl From<crate::btcscript::ScriptError> for Error {
 impl From<crate::descriptor::DescriptorError> for Error {
     fn from(e: crate::descriptor::DescriptorError) -> Self {
         Error::Descriptor(e)
+    }
+}
+
+#[cfg(feature = "bitcoin")]
+impl From<crate::musig2::Error> for Error {
+    fn from(e: crate::musig2::Error) -> Self {
+        Error::Musig2(e)
     }
 }
 
