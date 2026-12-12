@@ -8,8 +8,9 @@
 //! resource or staking contract (Stake 2.0 freezing, unfreezing, withdrawal
 //! and resource delegation, votes for super representatives and the
 //! withdrawal of their rewards: see [`TronTx::freeze_balance_v2`] and the
-//! constructors that follow it), or any other contract as its raw protobuf
-//! parameter. It serializes the raw
+//! constructors that follow it), an account permission update (the keys of
+//! a multi-signature account: [`TronTx::account_permission_update`]), or any
+//! other contract as its raw protobuf parameter. It serializes the raw
 //! data the way java-tron does (fields in ascending order, defaults omitted),
 //! so the id matches the network's, computes that id, signs it, and wraps raw
 //! data and signatures into the `Transaction` message nodes broadcast.
@@ -69,9 +70,17 @@ use crate::prelude::*;
 use crate::sink::{Counter, HashSink, Sink, SliceSink};
 use crate::tron::{ADDRESS_PREFIX, TronAddress, address_from_pubkey};
 
+mod permission;
+#[cfg(test)]
+mod permission_tests;
 mod stake;
 #[cfg(test)]
 mod stake_tests;
+
+pub use permission::{
+    TronAccountPermissionUpdate, TronKey, TronKeys, TronPermission, TronPermissionType,
+    TronPermissions,
+};
 
 pub use stake::{
     TronCancelAllUnfreezeV2, TronDelegateResource, TronFreezeBalanceV2, TronResource,
@@ -353,10 +362,12 @@ pub enum TronContract<'a> {
     VoteWitness(TronVoteWitness<'a>),
     /// Withdrawing voting or block rewards.
     WithdrawBalance(TronWithdrawBalance),
+    /// Setting the account's permissions (multi-signature).
+    AccountPermissionUpdate(TronAccountPermissionUpdate<'a>),
 }
 
 /// The contracts this crate decodes, by type and type URL.
-const KNOWN: [(u32, &str); 11] = [
+const KNOWN: [(u32, &str); 12] = [
     (TronTransfer::CONTRACT_TYPE, TronTransfer::TYPE_URL),
     (
         TronTransferAsset::CONTRACT_TYPE,
@@ -395,6 +406,10 @@ const KNOWN: [(u32, &str); 11] = [
         TronWithdrawBalance::CONTRACT_TYPE,
         TronWithdrawBalance::TYPE_URL,
     ),
+    (
+        TronAccountPermissionUpdate::CONTRACT_TYPE,
+        TronAccountPermissionUpdate::TYPE_URL,
+    ),
 ];
 
 impl<'a> TronContract<'a> {
@@ -413,6 +428,7 @@ impl<'a> TronContract<'a> {
             TronContract::CancelAllUnfreezeV2(_) => TronCancelAllUnfreezeV2::CONTRACT_TYPE,
             TronContract::VoteWitness(_) => TronVoteWitness::CONTRACT_TYPE,
             TronContract::WithdrawBalance(_) => TronWithdrawBalance::CONTRACT_TYPE,
+            TronContract::AccountPermissionUpdate(_) => TronAccountPermissionUpdate::CONTRACT_TYPE,
         }
     }
 
@@ -433,6 +449,7 @@ impl<'a> TronContract<'a> {
             TronContract::CancelAllUnfreezeV2(c) => c.owner,
             TronContract::VoteWitness(c) => c.owner,
             TronContract::WithdrawBalance(c) => c.owner,
+            TronContract::AccountPermissionUpdate(c) => c.owner,
         })
     }
 
@@ -451,6 +468,7 @@ impl<'a> TronContract<'a> {
             TronContract::CancelAllUnfreezeV2(_) => TronCancelAllUnfreezeV2::TYPE_URL,
             TronContract::VoteWitness(_) => TronVoteWitness::TYPE_URL,
             TronContract::WithdrawBalance(_) => TronWithdrawBalance::TYPE_URL,
+            TronContract::AccountPermissionUpdate(_) => TronAccountPermissionUpdate::TYPE_URL,
         }
     }
 
@@ -507,6 +525,7 @@ impl<'a> TronContract<'a> {
                 put_bytes(s, 4, &c.receiver);
             }
             TronContract::VoteWitness(c) => stake::write_vote_witness(s, c),
+            TronContract::AccountPermissionUpdate(c) => permission::write_update(s, c),
         }
     }
 
@@ -536,6 +555,7 @@ impl<'a> TronContract<'a> {
             TronContract::DelegateResource(c) => c.balance <= I64_MAX && c.lock_period <= I64_MAX,
             TronContract::UnDelegateResource(c) => c.balance <= I64_MAX,
             TronContract::VoteWitness(c) => stake::votes_fit(c),
+            TronContract::AccountPermissionUpdate(c) => permission::update_fits(c),
             TronContract::WithdrawExpireUnfreeze(_)
             | TronContract::CancelAllUnfreezeV2(_)
             | TronContract::WithdrawBalance(_) => true,
@@ -561,6 +581,11 @@ impl<'a> TronContract<'a> {
         };
         if contract_type != expected_type {
             return Err(Error::InvalidData);
+        }
+        if expected_type == TronAccountPermissionUpdate::CONTRACT_TYPE {
+            return Ok(TronContract::AccountPermissionUpdate(
+                permission::parse_update(parameter)?,
+            ));
         }
         if expected_type == TronVoteWitness::CONTRACT_TYPE {
             return Ok(TronContract::VoteWitness(stake::parse_vote_witness(
@@ -914,6 +939,51 @@ impl<'a> TronTx<'a> {
             votes: TronVotes::new(votes),
         };
         Self::checked(TronContract::VoteWitness(c), &[])
+    }
+
+    /// Sets the permissions of `owner`'s account: `owner_permission`,
+    /// `witness` (for a super representative) and `actives` (at least one),
+    /// replacing the current ones. The current owner permission signs.
+    ///
+    /// ```
+    /// use outscript::tron::address_from_str;
+    /// use outscript::trontx::{TronKey, TronPermission, TronTx};
+    ///
+    /// let me = address_from_str("TYBwyJDsfFgt9toLTMuJuZCKrJG4ZCDNCB").unwrap();
+    /// let other = address_from_str("TDt9YtfuttvxD2Jv8F8v4JEDbnBBb1jVNt").unwrap();
+    /// // two of two to change the permissions, either key for transfers
+    /// let both = [TronKey { address: me, weight: 1 }, TronKey { address: other, weight: 1 }];
+    /// let mut transfers = [0u8; 32];
+    /// transfers[0] = 1 << 1; // TransferContract
+    /// let actives = [TronPermission::active(2, "transfers", 1, &transfers, &both)];
+    /// let tx = TronTx::account_permission_update(
+    ///     me,
+    ///     TronPermission::owner(2, &both),
+    ///     None,
+    ///     &actives,
+    /// )
+    /// .unwrap();
+    /// assert_eq!(tx.contract.owner(), Some(me));
+    /// ```
+    ///
+    /// Fails with [`Error::InvalidAddress`] for an address without the
+    /// address prefix, and [`Error::TooLarge`] for an id, threshold or
+    /// weight out of its wire range. The other rules are the network's
+    /// (see [`TronPermission`]).
+    pub fn account_permission_update(
+        owner: TronAddress,
+        owner_permission: TronPermission<'a>,
+        witness: Option<TronPermission<'a>>,
+        actives: &'a [TronPermission<'a>],
+    ) -> Result<Self, Error> {
+        let c = TronAccountPermissionUpdate {
+            owner,
+            owner_permission,
+            witness,
+            actives: TronPermissions::new(actives),
+        };
+        permission::check_update_addresses(&c)?;
+        Self::checked(TronContract::AccountPermissionUpdate(c), &[])
     }
 
     /// Withdraws voting (or block production) rewards to the balance.
