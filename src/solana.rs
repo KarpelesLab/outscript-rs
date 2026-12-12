@@ -88,6 +88,8 @@ well_known_key!(
     "The Recent Blockhashes Sysvar address."
 );
 
+pub mod token;
+
 // --- compact-u16 ---
 
 /// Errors from [`decode_compact_u16`].

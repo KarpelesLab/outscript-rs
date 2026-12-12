@@ -469,6 +469,25 @@ let data = tx.to_bytes().unwrap();
 let txid = tx.hash().unwrap(); // first signature
 ```
 
+`solana::token` builds the SPL Token and Token-2022 instructions of a token
+payment (`transfer_checked`, `transfer`, `approve_checked`, `close_account`,
+`sync_native`), the associated token account's `create_associated_token_account`
+(and `_idempotent`), and Memo program memos; the ATA address depends on the
+token program:
+
+```rust
+use outscript::solana::{token, token_program};
+
+let program = token_program(); // or token::token_2022_program() for Token-2022 mints
+let from = token::associated_token_address_with_program(owner, usdc, program)?;
+let to = token::associated_token_address_with_program(recipient, usdc, program)?;
+let ixs = [
+    token::create_associated_token_account_idempotent(owner, recipient, usdc, program)?,
+    token::transfer_checked(program, from, usdc, to, owner, 1_500_000, 6), // 1.5 USDC
+    token::memo(b"invoice 42", &[]),
+];
+```
+
 `new_solana_tx_v0` builds a v0 transaction with address lookup tables, and
 `new_solana_tx_v1` a v1 transaction (SIMD-0385, up to 4096 bytes): fee and
 resource requests move from ComputeBudget instructions into a
