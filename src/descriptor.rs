@@ -22,11 +22,21 @@
 //! - BIP-389 multipath steps (`/<0;1>`): [`Descriptor::multipath_len`]
 //!   counts the branches, [`Descriptor::derive`] takes the branch to use and
 //!   [`Descriptor::single_descriptors`] expands them.
+//! - BIP-386's `rawtr(KEY)` (the key itself as the output key, untweaked).
+//! - BIP-390 `musig(KEY,KEY,...)` key expressions inside `tr()` and
+//!   `rawtr()`, as the internal key or in leaves: the participants (compressed
+//!   keys, which may be extended keys with their own derivation) are derived,
+//!   sorted with BIP-327's `KeySort` and aggregated
+//!   ([`musig2`](crate::musig2)). `musig(...)/NUM/.../*` derives from the
+//!   aggregate's BIP-328 synthetic xpub (unhardened steps only, with
+//!   extended participants that have no wildcard or multipath step of
+//!   their own); breaking those rules fails with [`DescriptorError::Musig`],
+//!   and `musig()` elsewhere with [`DescriptorError::Context`].
 //!
 //! **Miniscript is not supported.** Its fragments (`and_v`, `or_d`,
 //! `thresh`, `older`, wrappers such as `v:`...) are rejected with
-//! [`DescriptorError::Miniscript`], and anything else unknown (`rawtr`,
-//! `musig`, `sp`...) with [`DescriptorError::UnknownFragment`]. `pk()`,
+//! [`DescriptorError::Miniscript`], and anything else unknown (`sp`...) with
+//! [`DescriptorError::UnknownFragment`]. `pk()`,
 //! `pkh()` and `multi()` inside `wsh()` produce the scripts Bitcoin Core
 //! produces for them.
 //!
@@ -36,7 +46,8 @@
 //! appends `#` and the checksum. Keys are written as they were given (a
 //! private key stays private; [`Descriptor::to_public`] converts), except
 //! that keys inside `tr()` are written x-only (64 hex digits) as Bitcoin
-//! Core does, and `addr()` segwit addresses in lower case.
+//! Core does (but `musig()` participants compressed, as aggregation needs
+//! them), and `addr()` segwit addresses in lower case.
 //!
 //! # Example
 //!
@@ -73,6 +84,7 @@ use crate::bip32::{
 use crate::crypto::secp256k1::{SecpPrivateKey, SecpPublicKey};
 use crate::hash::{dsha256, hash160, sha256_once};
 use crate::hexstr;
+use crate::musig2::{self, KeyAggContext};
 use crate::out::{Out, guess_out};
 use crate::prelude::*;
 use crate::pushbytes::push_bytes;
@@ -127,6 +139,10 @@ pub enum DescriptorError {
     TreeDepth,
     /// `combo()` produces several scripts, where one was asked for.
     MultipleScripts,
+    /// A `musig()` key expression breaks a BIP-390 rule: derivation after
+    /// `musig()` with a participant that is not an extended key, or that
+    /// has its own wildcard or multipath step, or with a hardened step.
+    Musig,
 }
 
 impl fmt::Display for DescriptorError {
@@ -149,6 +165,7 @@ impl fmt::Display for DescriptorError {
             DescriptorError::ScriptSize => "P2SH redeem script larger than 520 bytes",
             DescriptorError::TreeDepth => "script tree deeper than 128 levels",
             DescriptorError::MultipleScripts => "combo() produces several scripts",
+            DescriptorError::Musig => "invalid musig() key expression",
         })
     }
 }
@@ -354,6 +371,12 @@ enum KeyKind {
         testnet: bool,
         deriv: Deriv,
     },
+    /// A BIP-390 `musig()` aggregate of the participant keys, with optional
+    /// BIP-328 derivation from the aggregate.
+    Musig {
+        keys: Vec<Key>,
+        deriv: Option<Deriv>,
+    },
 }
 
 /// A key expression.
@@ -472,7 +495,71 @@ fn encode_wif(key: &SecpPrivateKey, compressed: bool, testnet: bool) -> Zeroizin
     Zeroizing::new(base58::encode(&payload[..n + 4]))
 }
 
+/// Parses the body of `musig(...)...` (after `musig(`): the participants
+/// (compressed keys, sorted and aggregated at derivation) and optional
+/// BIP-328 derivation steps after the closing parenthesis.
+fn parse_musig(body: &str, ctx: KeyCtx) -> Result<Key, Error> {
+    if ctx != KeyCtx::Tap {
+        // outside tr()/rawtr(), and nested in another musig()
+        return err(DescriptorError::Context);
+    }
+    let mut depth = 0usize;
+    let close = body
+        .bytes()
+        .position(|b| match b {
+            b'(' => {
+                depth += 1;
+                false
+            }
+            b')' if depth == 0 => true,
+            b')' => {
+                depth -= 1;
+                false
+            }
+            _ => false,
+        })
+        .ok_or(Error::Descriptor(DescriptorError::Syntax))?;
+    let keys = split_args(&body[..close])?
+        .into_iter()
+        .map(|k| parse_key(k, KeyCtx::Segwit))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rest = &body[close + 1..];
+    let deriv = if rest.is_empty() {
+        None
+    } else {
+        let Some(steps) = rest.strip_prefix('/') else {
+            return err(DescriptorError::Syntax);
+        };
+        let steps: Vec<&str> = steps.split('/').collect();
+        let d = parse_deriv(&steps)?;
+        let hardened = d.path.iter().any(|&s| s >= HARDENED)
+            || d.multi
+                .as_ref()
+                .is_some_and(|(_, a)| a.iter().any(|&s| s >= HARDENED))
+            || d.wildcard == Wildcard::Hardened;
+        // BIP-390: only extended participants without their own wildcard or
+        // multipath step, and no hardened step from the aggregate
+        let plain = keys.iter().all(|k| {
+            matches!(k.kind, KeyKind::Xpub { .. } | KeyKind::Xprv { .. })
+                && k.deriv()
+                    .is_some_and(|d| d.wildcard == Wildcard::None && d.multi.is_none())
+        });
+        if hardened || !plain {
+            return err(DescriptorError::Musig);
+        }
+        Some(d)
+    };
+    Ok(Key {
+        origin: None,
+        kind: KeyKind::Musig { keys, deriv },
+        ctx,
+    })
+}
+
 fn parse_key(s: &str, ctx: KeyCtx) -> Result<Key, Error> {
+    if let Some(body) = s.strip_prefix("musig(") {
+        return parse_musig(body, ctx);
+    }
     if s.contains(['(', ')', '{', '}']) {
         return err(DescriptorError::ExpectedKey);
     }
@@ -563,7 +650,16 @@ impl Key {
     fn deriv(&self) -> Option<&Deriv> {
         match &self.kind {
             KeyKind::Xpub { deriv, .. } | KeyKind::Xprv { deriv, .. } => Some(deriv),
+            KeyKind::Musig { deriv, .. } => deriv.as_ref(),
             _ => None,
+        }
+    }
+
+    /// Calls `f` with this key, then with each `musig()` participant.
+    fn visit<'a>(&'a self, f: &mut impl FnMut(&'a Key)) {
+        f(self);
+        if let KeyKind::Musig { keys, .. } = &self.kind {
+            keys.iter().for_each(f);
         }
     }
 
@@ -596,6 +692,18 @@ impl Key {
                 .derive_path(deriv.steps(branch, index)?)?
                 .public_key()
                 .clone(),
+            KeyKind::Musig { keys, deriv } => {
+                let mut pks = keys
+                    .iter()
+                    .map(|k| Ok(k.public_key(branch, index)?.serialize_compressed()))
+                    .collect::<Result<Vec<_>, Error>>()?;
+                musig2::key_sort(&mut pks);
+                let mut agg = KeyAggContext::new(&pks)?;
+                if let Some(d) = deriv {
+                    agg = agg.derive_bip328(d.steps(branch, index)?)?;
+                }
+                SecpPublicKey::from_sec1(&agg.plain_pubkey())?
+            }
         })
     }
 
@@ -663,6 +771,19 @@ impl Key {
                 }
                 deriv.write(out);
             }
+            KeyKind::Musig { keys, deriv } => {
+                out.push_str("musig(");
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    k.write(out, public);
+                }
+                out.push(')');
+                if let Some(d) = deriv {
+                    d.write(out);
+                }
+            }
         }
     }
 
@@ -672,6 +793,10 @@ impl Key {
     fn to_public(&self) -> Result<Key, Error> {
         let kind = match &self.kind {
             KeyKind::Pub { .. } | KeyKind::Xpub { .. } => self.kind.clone(),
+            KeyKind::Musig { keys, deriv } => KeyKind::Musig {
+                keys: keys.iter().map(Key::to_public).collect::<Result<_, _>>()?,
+                deriv: deriv.clone(),
+            },
             KeyKind::Wif {
                 key, compressed, ..
             } => KeyKind::Pub {
@@ -732,7 +857,17 @@ impl Key {
     /// The key with its multipath step replaced by alternative `branch`.
     fn single(&self, branch: usize) -> Key {
         let mut k = self.clone();
-        if let KeyKind::Xpub { deriv, .. } | KeyKind::Xprv { deriv, .. } = &mut k.kind
+        let deriv = match &mut k.kind {
+            KeyKind::Xpub { deriv, .. } | KeyKind::Xprv { deriv, .. } => Some(deriv),
+            KeyKind::Musig { keys, deriv } => {
+                for p in keys.iter_mut() {
+                    *p = p.single(branch);
+                }
+                deriv.as_mut()
+            }
+            _ => None,
+        };
+        if let Some(deriv) = deriv
             && let Some((pos, alts)) = deriv.multi.take()
         {
             deriv.path.insert(pos, alts[branch]);
@@ -783,6 +918,7 @@ enum Node {
     Sh(Box<Node>),
     Wsh(Box<Node>),
     Tr(Key, Option<Tree>),
+    RawTr(Key),
     Addr(String, Vec<u8>),
     Raw(Vec<u8>),
 }
@@ -970,6 +1106,7 @@ fn parse_script(s: &str, ctx: Ctx) -> Result<Node, Error> {
             };
             Node::Tr(parse_key(key, KeyCtx::Tap)?, tree)
         }
+        "rawtr" if ctx == Ctx::Top => Node::RawTr(parse_key(one_arg(&args)?, KeyCtx::Tap)?),
         "addr" if ctx == Ctx::Top => {
             let a = one_arg(&args)?;
             let decoded = ["bitcoin", "bitcoin-testnet", "bitcoin-regtest"]
@@ -989,7 +1126,7 @@ fn parse_script(s: &str, ctx: Ctx) -> Result<Node, Error> {
             let h = one_arg(&args)?;
             Node::Raw(hexstr::decode(h).ok_or(Error::InvalidData)?)
         }
-        "wpkh" | "combo" | "sh" | "wsh" | "tr" | "addr" | "raw" => {
+        "wpkh" | "combo" | "sh" | "wsh" | "tr" | "rawtr" | "addr" | "raw" => {
             return err(DescriptorError::Context);
         }
         _ if name.contains(':') || MINISCRIPT.contains(&name) => {
@@ -1072,13 +1209,18 @@ impl Tree {
 }
 
 impl Node {
+    /// Calls `f` with every key, `musig()` participants included.
     fn for_each_key<'a>(&'a self, f: &mut impl FnMut(&'a Key)) {
         match self {
-            Node::Pk(k) | Node::Pkh(k) | Node::Wpkh(k) | Node::Combo(k) => f(k),
-            Node::Multi { keys, .. } | Node::MultiA { keys, .. } => keys.iter().for_each(f),
+            Node::Pk(k) | Node::Pkh(k) | Node::Wpkh(k) | Node::Combo(k) | Node::RawTr(k) => {
+                k.visit(f)
+            }
+            Node::Multi { keys, .. } | Node::MultiA { keys, .. } => {
+                keys.iter().for_each(|k| k.visit(f))
+            }
             Node::Sh(n) | Node::Wsh(n) => n.for_each_key(f),
             Node::Tr(k, tree) => {
-                f(k);
+                k.visit(f);
                 if let Some(t) = tree {
                     t.for_each_key(f);
                 }
@@ -1112,6 +1254,7 @@ impl Node {
                     None => None,
                 },
             ),
+            Node::RawTr(k) => Node::RawTr(f(k)?),
             Node::Addr(a, s) => Node::Addr(a.clone(), s.clone()),
             Node::Raw(s) => Node::Raw(s.clone()),
         })
@@ -1134,6 +1277,7 @@ impl Node {
             Node::Pkh(k) => call(out, "pkh", &[k]),
             Node::Wpkh(k) => call(out, "wpkh", &[k]),
             Node::Combo(k) => call(out, "combo", &[k]),
+            Node::RawTr(k) => call(out, "rawtr", &[k]),
             Node::Multi { k, keys, sorted } | Node::MultiA { k, keys, sorted } => {
                 let tap = matches!(self, Node::MultiA { .. });
                 out.push_str(match (sorted, tap) {
@@ -1226,6 +1370,11 @@ impl Node {
                     t.leaves(0, branch, index, &mut leaves)?;
                 }
                 p2tr(&internal, &leaves)?.to_vec()
+            }
+            Node::RawTr(k) => {
+                let mut s = vec![0x51, 0x20];
+                s.extend_from_slice(&k.public_key(branch, index)?.x_only());
+                s
             }
             Node::Addr(_, s) | Node::Raw(s) => s.clone(),
             Node::Combo(_) => return err(DescriptorError::MultipleScripts),
