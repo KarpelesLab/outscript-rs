@@ -1,5 +1,5 @@
 //! Bitcoin output script descriptors: BIP-379 (miniscript), BIP-380 to
-//! BIP-387, BIP-389 and BIP-390.
+//! BIP-387, BIP-389, BIP-390 and BIP-392 (silent payments).
 //!
 //! A descriptor such as
 //! `wpkh([d34db33f/84h/0h/0h]xpub.../<0;1>/*)#checksum` names a set of
@@ -46,6 +46,19 @@
 //!   and `multi()` directly inside `wsh()` (and `pk()`, `pkh()`,
 //!   `multi_a()` as `tr()` leaves) are the descriptor fragments, which
 //!   produce the same scripts.
+//!
+//! - BIP-392 `sp()` silent payment descriptors: `sp(KEY)` with an
+//!   `spscan`/`spspend` key (bech32m, `tspscan`/`tspspend` on test
+//!   networks, optionally with a key origin), and `sp(SCAN,SPEND)` with a
+//!   single private scan key (WIF or `xprv`) and any single compressed
+//!   spend key, `musig()` included. They name no script:
+//!   [`Descriptor::silent_payment_keys`] gives the scan and spend keys and
+//!   [`Descriptor::silent_payment_address`] the `sp1`/`tsp1` address
+//!   (BIP-352), while [`Descriptor::derive`] fails with
+//!   [`DescriptorError::NoScript`]. Breaking BIP-392's rules fails with
+//!   [`DescriptorError::SilentPayment`]. The `spscan`/`spspend` payload
+//!   follows the 5-bit version `q`, as BIP-352 addresses do (and as
+//!   BIP-329's `spscan` example decodes).
 //!
 //! Unknown fragments fail with [`DescriptorError::UnknownFragment`].
 //!
@@ -100,8 +113,11 @@ use crate::pushbytes::push_bytes;
 use crate::taproot::{MAX_TAPROOT_DEPTH, TapLeaf, p2tr_script_pubkey, tap_tree_root};
 
 pub mod miniscript;
+mod sp;
 #[cfg(test)]
 mod tests;
+
+pub use sp::SilentPaymentDescriptorKeys;
 
 use miniscript::{MiniscriptContext, Ms};
 
@@ -164,6 +180,16 @@ pub enum DescriptorError {
     /// a key twice, may exceed the context's resource limits (ops, stack
     /// size), or cannot be satisfied.
     InsaneMiniscript,
+    /// A malformed BIP-392 `sp()` descriptor or key: `sp(KEY)` without an
+    /// `spscan`/`spspend` key, `sp(KEY,KEY)` whose scan key is not a single
+    /// private key or whose keys are ranged or multipath, an
+    /// `spscan`/`spspend` key in the two-key form or outside `sp()`, a
+    /// malformed `spscan`/`spspend` encoding; or the silent payment keys of
+    /// a descriptor that is not `sp()`.
+    SilentPayment,
+    /// The descriptor has no script of its own: `sp()` outputs depend on the
+    /// inputs of the paying transaction (BIP-352).
+    NoScript,
 }
 
 impl fmt::Display for DescriptorError {
@@ -188,6 +214,8 @@ impl fmt::Display for DescriptorError {
             DescriptorError::MultipleScripts => "combo() produces several scripts",
             DescriptorError::Musig => "invalid musig() key expression",
             DescriptorError::InsaneMiniscript => "miniscript is not sane",
+            DescriptorError::SilentPayment => "invalid sp() silent payment descriptor",
+            DescriptorError::NoScript => "sp() descriptors have no fixed script",
         })
     }
 }
@@ -294,6 +322,9 @@ enum KeyCtx {
     Segwit,
     /// Below `tr()`: x-only.
     Tap,
+    /// In `sp()`: compressed only, `musig()` and `spscan`/`spspend` keys
+    /// allowed.
+    Sp,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -400,6 +431,13 @@ enum KeyKind {
     Musig {
         keys: Vec<Key>,
         deriv: Option<Deriv>,
+    },
+    /// A BIP-392 `spscan` (or, with the spend secret, `spspend`) key.
+    Sp {
+        scan: SecpPrivateKey,
+        spend: SecpPublicKey,
+        spend_secret: Option<SecpPrivateKey>,
+        testnet: bool,
     },
 }
 
@@ -523,8 +561,8 @@ fn encode_wif(key: &SecpPrivateKey, compressed: bool, testnet: bool) -> Zeroizin
 /// (compressed keys, sorted and aggregated at derivation) and optional
 /// BIP-328 derivation steps after the closing parenthesis.
 fn parse_musig(body: &str, ctx: KeyCtx) -> Result<Key, Error> {
-    if ctx != KeyCtx::Tap {
-        // outside tr()/rawtr(), and nested in another musig()
+    if !matches!(ctx, KeyCtx::Tap | KeyCtx::Sp) {
+        // outside tr()/rawtr()/sp(), and nested in another musig()
         return err(DescriptorError::Context);
     }
     let mut depth = 0usize;
@@ -615,7 +653,15 @@ fn parse_key(s: &str, ctx: KeyCtx) -> Result<Key, Error> {
     let head = split.next().unwrap_or("");
     let steps: Vec<&str> = split.collect();
 
-    let kind = if head.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let kind = if let Some(sp) = sp::decode_key(head) {
+        if ctx != KeyCtx::Sp {
+            return err(DescriptorError::SilentPayment);
+        }
+        if !steps.is_empty() {
+            return err(DescriptorError::KeyDerivation);
+        }
+        sp?
+    } else if head.bytes().all(|b| b.is_ascii_hexdigit()) {
         if !steps.is_empty() {
             return err(DescriptorError::KeyDerivation);
         }
@@ -721,6 +767,7 @@ impl Key {
                 .derive_path(deriv.steps(branch, index)?)?
                 .public_key()
                 .clone(),
+            KeyKind::Sp { spend, .. } => spend.clone(),
             KeyKind::Musig { keys, deriv } => {
                 let mut pks = keys
                     .iter()
@@ -808,6 +855,22 @@ impl Key {
                 }
                 deriv.write(out);
             }
+            KeyKind::Sp {
+                scan,
+                spend,
+                spend_secret,
+                testnet,
+            } => {
+                if public {
+                    // the public form leaves the scan secret out: the scan
+                    // and spend public keys (not a valid key expression)
+                    Key::write_pub(out, &scan.public_key(), true, false);
+                    out.push(',');
+                    Key::write_pub(out, spend, true, false);
+                } else {
+                    sp::write_key(out, scan, spend, spend_secret.as_ref(), *testnet);
+                }
+            }
             KeyKind::Musig { keys, deriv } => {
                 out.push_str("musig(");
                 for (i, k) in keys.iter().enumerate() {
@@ -833,6 +896,18 @@ impl Key {
             KeyKind::Musig { keys, deriv } => KeyKind::Musig {
                 keys: keys.iter().map(Key::to_public).collect::<Result<_, _>>()?,
                 deriv: deriv.clone(),
+            },
+            // spspend becomes spscan: watching needs the scan secret
+            KeyKind::Sp {
+                scan,
+                spend,
+                testnet,
+                ..
+            } => KeyKind::Sp {
+                scan: scan.clone(),
+                spend: spend.clone(),
+                spend_secret: None,
+                testnet: *testnet,
             },
             KeyKind::Wif {
                 key, compressed, ..
@@ -961,6 +1036,8 @@ enum Node {
     Raw(Vec<u8>),
     /// A sane miniscript, below `wsh()` or in a `tr()` leaf.
     Miniscript(Box<Ms>),
+    /// BIP-392 `sp(KEY)` (an `spscan`/`spspend` key) or `sp(SCAN,SPEND)`.
+    Sp(Key, Option<Box<Key>>),
 }
 
 #[derive(Clone)]
@@ -1146,6 +1223,14 @@ fn parse_script(s: &str, ctx: Ctx) -> Result<Node, Error> {
             Node::Tr(parse_key(key, KeyCtx::Tap)?, tree)
         }
         "rawtr" if ctx == Ctx::Top => Node::RawTr(parse_key(one_arg(&args)?, KeyCtx::Tap)?),
+        "sp" if ctx == Ctx::Top => match args.as_slice() {
+            [k] => sp::node(parse_key(k, KeyCtx::Sp)?, None)?,
+            [scan, spend] => sp::node(
+                parse_key(scan, KeyCtx::Sp)?,
+                Some(parse_key(spend, KeyCtx::Sp)?),
+            )?,
+            _ => return err(DescriptorError::Syntax),
+        },
         "addr" if ctx == Ctx::Top => {
             let a = one_arg(&args)?;
             let decoded = ["bitcoin", "bitcoin-testnet", "bitcoin-regtest"]
@@ -1165,7 +1250,7 @@ fn parse_script(s: &str, ctx: Ctx) -> Result<Node, Error> {
             let h = one_arg(&args)?;
             Node::Raw(hexstr::decode(h).ok_or(Error::InvalidData)?)
         }
-        "wpkh" | "combo" | "sh" | "wsh" | "tr" | "rawtr" | "addr" | "raw" => {
+        "wpkh" | "combo" | "sh" | "wsh" | "tr" | "rawtr" | "addr" | "raw" | "sp" => {
             return err(DescriptorError::Context);
         }
         _ => return err(DescriptorError::UnknownFragment),
@@ -1262,6 +1347,12 @@ impl Node {
                 }
             }
             Node::Miniscript(m) => m.for_each_key(f),
+            Node::Sp(scan, spend) => {
+                scan.visit(f);
+                if let Some(k) = spend {
+                    k.visit(f);
+                }
+            }
             Node::Addr(..) | Node::Raw(_) => {}
         }
     }
@@ -1295,6 +1386,13 @@ impl Node {
             Node::Addr(a, s) => Node::Addr(a.clone(), s.clone()),
             Node::Raw(s) => Node::Raw(s.clone()),
             Node::Miniscript(m) => Node::Miniscript(Box::new(m.map_keys(f)?)),
+            Node::Sp(scan, spend) => Node::Sp(
+                f(scan)?,
+                match spend {
+                    Some(k) => Some(Box::new(f(k)?)),
+                    None => None,
+                },
+            ),
         })
     }
 
@@ -1360,6 +1458,10 @@ impl Node {
                 out.push(')');
             }
             Node::Miniscript(m) => m.write(out, public),
+            Node::Sp(scan, spend) => match spend {
+                Some(k) => call(out, "sp", &[scan, k.as_ref()]),
+                None => call(out, "sp", &[scan]),
+            },
         }
     }
 
@@ -1417,6 +1519,7 @@ impl Node {
             }
             Node::Addr(_, s) | Node::Raw(s) => s.clone(),
             Node::Miniscript(m) => m.script(branch, index)?,
+            Node::Sp(..) => return err(DescriptorError::NoScript),
             Node::Combo(_) => return err(DescriptorError::MultipleScripts),
         })
     }
@@ -1584,11 +1687,15 @@ impl Descriptor {
             .collect()
     }
 
-    /// Whether any key is a private key (WIF or `xprv`/`tprv`).
+    /// Whether any key is a private key (WIF, `xprv`/`tprv`, or the
+    /// `spscan`/`spspend` keys of `sp()`, which hold the scan secret).
     pub fn has_private_keys(&self) -> bool {
         let mut private = false;
         self.node.for_each_key(&mut |k| {
-            private |= matches!(k.kind, KeyKind::Wif { .. } | KeyKind::Xprv { .. });
+            private |= matches!(
+                k.kind,
+                KeyKind::Wif { .. } | KeyKind::Xprv { .. } | KeyKind::Sp { .. }
+            );
         });
         private
     }
@@ -1600,10 +1707,18 @@ impl Descriptor {
     /// origin: `pkh(xprv.../1h/0)` becomes `pkh([fingerprint/1h]xpub.../0)`.
     /// Hardened steps after a multipath step, or a hardened wildcard, stay
     /// on the `xpub`, which then cannot derive them.
+    ///
+    /// An `sp()` descriptor keeps its scan secret, which watching for
+    /// payments needs (BIP-392): `sp(spspend...)` becomes `sp(spscan...)`,
+    /// and `sp(SCAN,SPEND)` keeps its private scan key.
     pub fn to_public(&self) -> Result<Descriptor, Error> {
-        Ok(Descriptor {
-            node: self.node.map_keys(&mut Key::to_public)?,
-        })
+        let node = match &self.node {
+            Node::Sp(scan, Some(spend)) => {
+                Node::Sp(scan.clone(), Some(Box::new(spend.to_public()?)))
+            }
+            n => n.map_keys(&mut Key::to_public)?,
+        };
+        Ok(Descriptor { node })
     }
 
     /// The outputs for multipath `branch` (0 without a multipath step) and
@@ -1614,8 +1729,8 @@ impl Descriptor {
     ///
     /// Fails with [`Error::IndexOutOfRange`] for a branch beyond
     /// [`multipath_len`](Self::multipath_len) or an index of 2^31 or more,
-    /// and with [`Error::HardenedFromPublic`] for a hardened step under an
-    /// `xpub`.
+    /// with [`Error::HardenedFromPublic`] for a hardened step under an
+    /// `xpub`, and with [`DescriptorError::NoScript`] for `sp()`.
     pub fn derive(&self, branch: usize, index: u32) -> Result<Vec<DerivedScript>, Error> {
         if branch >= self.multipath_len() || index >= HARDENED {
             return Err(Error::IndexOutOfRange);

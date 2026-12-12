@@ -361,6 +361,11 @@ fn unsupported() {
     assert_eq!(
         Descriptor::parse("sp(a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd)")
             .unwrap_err(),
+        Error::InvalidKey
+    );
+    assert_eq!(
+        Descriptor::parse("foo(a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd)")
+            .unwrap_err(),
         Error::Descriptor(DescriptorError::UnknownFragment)
     );
     assert_eq!(
@@ -390,6 +395,228 @@ fn unsupported() {
     assert_eq!(
         d.script_pubkey(0, 0).unwrap_err(),
         Error::Descriptor(DescriptorError::MultipleScripts)
+    );
+}
+
+/// An `spscan` (or `spspend`) key for these secrets.
+fn sp_key(scan: &[u8; 32], spend: &[u8; 32], spend_secret: bool, testnet: bool) -> String {
+    let scan = SecpPrivateKey::from_bytes(scan).unwrap();
+    let spend = SecpPrivateKey::from_bytes(spend).unwrap();
+    let mut s = String::new();
+    sp::write_key(
+        &mut s,
+        &scan,
+        &spend.public_key(),
+        spend_secret.then_some(&spend),
+        testnet,
+    );
+    s
+}
+
+#[test]
+fn bip392_examples() {
+    // bip-0392.mediawiki "Examples" (bips commit
+    // a7f91321f25b5be8d93e901775621c21519e80b7), the concrete ones
+    let wif = "L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY1";
+    let spend = "0260b2003c386519fc9eadf2b5cf124dd8eea4c4e68d5e154050a9346ea98ce600";
+    let d = Descriptor::parse(&format!("sp({wif},{spend})")).unwrap();
+    assert!(d.is_silent_payment());
+    assert_eq!(d.to_string_without_checksum(), format!("sp({wif},{spend})"));
+    let keys = d.silent_payment_keys().unwrap();
+    // the public key of this WIF key, as Bitcoin Core's descriptor tests pair
+    // them (descriptor_tests.cpp line 1066)
+    assert_eq!(
+        hexstr::encode(keys.scan_key()),
+        "03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd"
+    );
+    assert_eq!(hexstr::encode(keys.spend_key), spend);
+    assert!(keys.spend_secret.is_none() && keys.keys().is_none());
+    assert!(!keys.testnet);
+    assert!(d.silent_payment_address(None).unwrap().starts_with("sp1q"));
+    // sp() has no script of its own
+    assert_eq!(
+        d.derive(0, 0).unwrap_err(),
+        Error::Descriptor(DescriptorError::NoScript)
+    );
+    assert_eq!(
+        d.script_pubkey(0, 0).unwrap_err(),
+        Error::Descriptor(DescriptorError::NoScript)
+    );
+
+    // a MuSig2 aggregate spend key: the participants, sorted and aggregated
+    let (p1, p2) = (
+        "03dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+        "023590a94e768f8e1815c2f24b4d80a8e3149316c3518ce7b7ad338368d038ca66",
+    );
+    let d = Descriptor::parse(&format!("sp({wif},musig({p1},{p2}))")).unwrap();
+    let mut pks = [p1, p2].map(|p| <[u8; 33]>::try_from(hexstr::decode(p).unwrap()).unwrap());
+    musig2::key_sort(&mut pks);
+    let agg = KeyAggContext::new(&pks).unwrap().plain_pubkey();
+    assert_eq!(d.silent_payment_keys().unwrap().spend_key, agg);
+    let again = Descriptor::parse(&d.to_string()).unwrap();
+    assert_eq!(again.to_string(), d.to_string());
+
+    // the invalid examples that are written out
+    assert!(Descriptor::parse("sp()").is_err());
+    assert_eq!(
+        Descriptor::parse(&format!(
+            "sp(5KYZdUEo39z3FPrtuX2QbbwGnNP5zTd7yyr2SC1j299sBCnWjss,{spend})"
+        ))
+        .unwrap_err(),
+        Error::Descriptor(DescriptorError::UncompressedKey)
+    );
+}
+
+#[test]
+fn bip392_rules() {
+    // the example spscan key of bip-0329.mediawiki (same bips commit)
+    let spscan = "spscan1q5zs2pg9q5zs2pg9q5zs2pg9q5zs2pg9q5zs2pg9q5zs2pg9q5zsq9q6qjevn2kmdrnpuxt0v6h2kr2a2epkr0g6nk55ftf0xcxtddazgkrth3e";
+    let d = Descriptor::parse(&format!("sp({spscan})")).unwrap();
+    assert_eq!(d.to_string_without_checksum(), format!("sp({spscan})"));
+    let keys = d.silent_payment_keys().unwrap();
+    assert_eq!(*keys.scan_secret, [0xa0; 32]);
+    assert_eq!(
+        hexstr::encode(keys.spend_key),
+        "0283409659355b6d1cc3c32decd5d561abaac86c37a353b52895a5e6c196d6f448"
+    );
+    assert!(keys.spend_secret.is_none());
+    // upper case reads the same
+    let upper = Descriptor::parse(&format!("sp({})", spscan.to_ascii_uppercase())).unwrap();
+    assert_eq!(upper.to_string(), d.to_string());
+    // with a key origin
+    let o = Descriptor::parse(&format!("sp([deadbeef/352h/0h/0h]{spscan})")).unwrap();
+    assert_eq!(
+        o.to_string_without_checksum(),
+        format!("sp([deadbeef/352h/0h/0h]{spscan})")
+    );
+    // the same keys in the two-key form give the same address
+    let scan = SecpPrivateKey::from_bytes(&[0xa0; 32]).unwrap();
+    let pair = Descriptor::parse(&format!(
+        "sp({},{})",
+        encode_wif(&scan, true, false).as_str(),
+        hexstr::encode(keys.spend_key)
+    ))
+    .unwrap();
+    assert_eq!(
+        pair.silent_payment_address(None).unwrap(),
+        d.silent_payment_address(None).unwrap()
+    );
+    assert_eq!(
+        pair.silent_payment_address(Some(1)).unwrap(),
+        d.silent_payment_address(Some(1)).unwrap()
+    );
+
+    // what BIP-392 rejects
+    let xpub = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+    for bad in [
+        format!("sp({xpub})"),
+        format!("sp({xpub},{xpub})"),
+        format!("sp({spscan},{spscan})"),
+        format!("sp({xprv},{spscan})"),
+        format!("sp({xprv}/*,{xpub})"),
+        format!("sp({xprv},{xpub}/<0;1>)"),
+        format!("sp({xprv},{xprv},{xprv})"),
+        format!("pk({spscan})"),
+    ] {
+        let e = Descriptor::parse(&bad).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                Error::Descriptor(DescriptorError::SilentPayment | DescriptorError::Syntax)
+            ),
+            "{bad}: {e:?}"
+        );
+    }
+    for bad in [format!("sh(sp({spscan}))"), format!("wsh(sp({spscan}))")] {
+        assert_eq!(
+            Descriptor::parse(&bad).unwrap_err(),
+            Error::Descriptor(DescriptorError::Context),
+            "{bad}"
+        );
+    }
+    // a hardened step below a public spend key cannot be derived
+    assert_eq!(
+        Descriptor::parse(&format!("sp({xprv}/1h/0,{xpub}/0h/0)")).unwrap_err(),
+        Error::HardenedFromPublic
+    );
+    // a bad checksum
+    let mut broken = spscan.to_string();
+    broken.pop();
+    broken.push('f');
+    assert_eq!(
+        Descriptor::parse(&format!("sp({broken})")).unwrap_err(),
+        Error::BadChecksum
+    );
+    // extended keys: the scan and spend keys are derived along their paths
+    let d = Descriptor::parse(&format!(
+        "sp([deadbeef/352h/0h/0h]{xprv}/1h/0,[deadbeef/352h/0h/0h]{xprv}/0h/0)"
+    ))
+    .unwrap();
+    let keys = d.silent_payment_keys().unwrap();
+    let master = match ExtendedKey::decode(xprv).unwrap().1 {
+        ExtendedKey::Private(k) => k,
+        _ => unreachable!(),
+    };
+    let derive = |path: [u32; 2]| {
+        master
+            .derive_path(path)
+            .unwrap()
+            .private_key()
+            .secret_bytes()
+    };
+    assert_eq!(*keys.scan_secret, *derive([1 | HARDENED, 0]));
+    assert_eq!(
+        **keys.spend_secret.as_ref().unwrap(),
+        *derive([HARDENED, 0])
+    );
+    assert!(keys.keys().is_some());
+    // the public form keeps the scan key private
+    let public = d.to_public().unwrap();
+    assert!(public.has_private_keys());
+    let pk = public.silent_payment_keys().unwrap();
+    assert_eq!(*pk.scan_secret, *keys.scan_secret);
+    assert_eq!(pk.spend_key, keys.spend_key);
+    assert!(pk.spend_secret.is_none());
+}
+
+#[test]
+fn bip392_bip352_address() {
+    // the receiving keys of the silentpayments module example (from the
+    // BIP-352 test vectors), and the address BIP-352 gives for them
+    let scan =
+        hexstr::decode("0f694e068028a717f8af6b9411f9a133dd3565258714cc226594b34db90c1f2c").unwrap();
+    let spend =
+        hexstr::decode("9d6ad855ce3417ef84e836892e5a56392bfba05fa5d97ccea30e266f540e08b3").unwrap();
+    let (scan, spend): ([u8; 32], [u8; 32]) = (scan.try_into().unwrap(), spend.try_into().unwrap());
+    let want = "sp1qqgste7k9hx0qftg6qmwlkqtwuy6cycyavzmzj85c6qdfhjdpdjtdgqjuexzk6murw56suy3e0rd2cgqvycxttddwsvgxe2usfpxumr70xc9pkqwv";
+    let spspend = sp_key(&scan, &spend, true, false);
+    assert!(spspend.starts_with("spspend1q"));
+    let d = Descriptor::parse(&format!("sp({spspend})")).unwrap();
+    assert_eq!(d.silent_payment_address(None).unwrap(), want);
+    let keys = d.silent_payment_keys().unwrap();
+    assert_eq!(*keys.spend_secret.unwrap(), spend);
+    // spspend becomes spscan in the public form
+    let public = d.to_public().unwrap();
+    assert_eq!(
+        public.to_string_without_checksum(),
+        format!("sp({})", sp_key(&scan, &spend, false, false))
+    );
+    assert_eq!(public.silent_payment_address(None).unwrap(), want);
+    // the Debug form shows no secret
+    let dbg = format!("{d:?}");
+    assert!(!dbg.contains("spspend") && !dbg.contains("spscan"), "{dbg}");
+    // testnet keys give a tsp1 address
+    let t = Descriptor::parse(&format!("sp({})", sp_key(&scan, &spend, false, true))).unwrap();
+    assert!(t.to_string().starts_with("sp(tspscan1q"));
+    assert!(t.silent_payment_address(None).unwrap().starts_with("tsp1q"));
+    // not an sp() descriptor
+    assert_eq!(
+        Descriptor::parse("raw(00)")
+            .unwrap()
+            .silent_payment_keys()
+            .unwrap_err(),
+        Error::Descriptor(DescriptorError::SilentPayment)
     );
 }
 
