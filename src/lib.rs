@@ -138,7 +138,7 @@
 //!   control blocks), `psbt` (BIP-174 creator, updater, signer, combiner,
 //!   finalizer and extractor, including taproot script paths) and `evmraw`
 //!   (legacy/EIP-2930/EIP-1559 signing, encoding, hashing and sender
-//!   recovery), `zcashtx` (v5/v6 transaction serialization, ZIP-244 ids and
+//!   recovery; EIP-7702 authorizations), `zcashtx` (v5/v6 transaction serialization, ZIP-244 ids and
 //!   sighashes, signing), `trontx` (protobuf encoding and parsing, ids,
 //!   signing, signer recovery);
 //! - `btcmessage` signed messages: digests, signing, key recovery and
@@ -332,6 +332,8 @@ pub use cardanotx::{
 };
 #[cfg(all(feature = "alloc", feature = "evm"))]
 pub use evmabi::{AbiBuffer, AbiValue, evm_call};
+#[cfg(feature = "evm")]
+pub use evmraw::EvmAuthorization;
 #[cfg(all(feature = "alloc", feature = "evm"))]
 pub use evmraw::EvmTxType;
 #[cfg(all(feature = "alloc", feature = "evm"))]

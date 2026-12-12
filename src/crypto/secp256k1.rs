@@ -36,7 +36,7 @@ fn is_valid_scalar_be(v: &[u8; 32]) -> bool {
     v.iter().any(|&b| b != 0) && v[..] < ORDER[..]
 }
 
-fn is_over_half_order(s_be: &[u8; 32]) -> bool {
+pub(crate) fn is_over_half_order(s_be: &[u8; 32]) -> bool {
     // Equal-length big-endian comparison is numeric comparison.
     s_be[..] > HALF_ORDER[..]
 }

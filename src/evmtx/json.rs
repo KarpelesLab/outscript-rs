@@ -71,6 +71,69 @@ struct EvmTxJson {
         skip_serializing_if = "Option::is_none"
     )]
     access_list: Option<Vec<AccessListEntryJson>>,
+    #[serde(
+        rename = "maxFeePerBlobGas",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    max_fee_per_blob_gas: String,
+    #[serde(
+        rename = "blobVersionedHashes",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    blob_versioned_hashes: Option<Vec<String>>,
+    #[serde(
+        rename = "authorizationList",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    authorization_list: Option<Vec<AuthorizationJson>>,
+}
+
+/// An EIP-7702 authorization, as nodes give it.
+#[derive(Serialize, Deserialize)]
+struct AuthorizationJson {
+    #[serde(rename = "chainId")]
+    chain_id: String,
+    address: String,
+    nonce: String,
+    #[serde(rename = "yParity")]
+    y_parity: String,
+    r: String,
+    s: String,
+}
+
+impl AuthorizationJson {
+    fn from_authorization(a: &EvmAuthorization) -> AuthorizationJson {
+        let big = |b: &[u8; 32]| hex0x_big(&U256::from_be_bytes(b).unwrap_or(U256::ZERO));
+        AuthorizationJson {
+            chain_id: hex0x_big(&a.chain_id),
+            address: format!("0x{}", hexstr::encode(a.address)),
+            nonce: hex0x_u64(a.nonce),
+            y_parity: hex0x_u64(u64::from(a.y_parity)),
+            r: big(&a.r),
+            s: big(&a.s),
+        }
+    }
+
+    fn to_authorization(&self) -> Result<EvmAuthorization, Error> {
+        let mut address = [0u8; 20];
+        let body = self
+            .address
+            .strip_prefix("0x")
+            .ok_or(Error::InvalidAddress)?;
+        hexstr::decode_to_slice(body, &mut address).ok_or(Error::InvalidAddress)?;
+        let nonce = parse_u64_auto(&self.nonce).map_err(|_| Error::InvalidData)?;
+        let mut a = EvmAuthorization::new(parse_big_auto(&self.chain_id)?, address, nonce);
+        a.y_parity = parse_u64_auto(&self.y_parity)
+            .ok()
+            .and_then(|v| u8::try_from(v).ok())
+            .ok_or(Error::InvalidV)?;
+        a.r = parse_big_auto(&self.r)?.to_be_bytes();
+        a.s = parse_big_auto(&self.s)?.to_be_bytes();
+        Ok(a)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -145,6 +208,23 @@ impl Serialize for EvmTx {
             obj.gas_fee_cap = hex0x_big(&self.gas_fee_cap);
             obj.gas_tip_cap = hex0x_big(&self.gas_tip_cap);
         }
+        if self.tx_type == EvmTxType::Eip4844 {
+            obj.max_fee_per_blob_gas = hex0x_big(&self.max_fee_per_blob_gas);
+            obj.blob_versioned_hashes = Some(
+                self.blob_versioned_hashes
+                    .iter()
+                    .map(|h| format!("0x{}", hexstr::encode(h)))
+                    .collect(),
+            );
+        }
+        if self.tx_type == EvmTxType::Eip7702 {
+            obj.authorization_list = Some(
+                self.authorization_list
+                    .iter()
+                    .map(AuthorizationJson::from_authorization)
+                    .collect(),
+            );
+        }
         if self.signed {
             obj.from = self.sender_address().unwrap_or_default();
             obj.v = hex0x_big(&self.y);
@@ -169,15 +249,21 @@ impl<'de> Deserialize<'de> for EvmTx {
                 0 => EvmTxType::Legacy,
                 1 => EvmTxType::Eip2930,
                 2 => EvmTxType::Eip1559,
+                3 => EvmTxType::Eip4844,
+                4 => EvmTxType::Eip7702,
                 _ => return Err(D::Error::custom(crate::Error::UnsupportedTxType)),
             }
+        } else if o.blob_versioned_hashes.is_some() {
+            EvmTxType::Eip4844
+        } else if o.authorization_list.is_some() {
+            EvmTxType::Eip7702
         } else if !o.gas_fee_cap.is_empty() && !o.gas_tip_cap.is_empty() {
             // no type given: fee cap and tip mean EIP-1559
             EvmTxType::Eip1559
         } else {
             EvmTxType::Legacy
         };
-        if tx.tx_type == EvmTxType::Eip1559 {
+        if !matches!(tx.tx_type, EvmTxType::Legacy | EvmTxType::Eip2930) {
             if !o.gas_fee_cap.is_empty() {
                 tx.gas_fee_cap = parse_big_auto(&o.gas_fee_cap).map_err(D::Error::custom)?;
             }
@@ -191,6 +277,29 @@ impl<'de> Deserialize<'de> for EvmTx {
         }
         if let Some(access_list) = &o.access_list {
             tx.access_list = access_list_from_json(access_list).map_err(D::Error::custom)?;
+        }
+        if !o.max_fee_per_blob_gas.is_empty() {
+            tx.max_fee_per_blob_gas =
+                parse_big_auto(&o.max_fee_per_blob_gas).map_err(D::Error::custom)?;
+        }
+        if let Some(hashes) = &o.blob_versioned_hashes {
+            tx.blob_versioned_hashes = hashes
+                .iter()
+                .map(|h| {
+                    let mut out = [0u8; 32];
+                    let body = h.strip_prefix("0x").ok_or(crate::Error::InvalidData)?;
+                    hexstr::decode_to_slice(body, &mut out).ok_or(crate::Error::InvalidData)?;
+                    Ok(out)
+                })
+                .collect::<Result<_, crate::Error>>()
+                .map_err(D::Error::custom)?;
+        }
+        if let Some(list) = &o.authorization_list {
+            tx.authorization_list = list
+                .iter()
+                .map(AuthorizationJson::to_authorization)
+                .collect::<Result<_, _>>()
+                .map_err(D::Error::custom)?;
         }
         if !o.input.is_empty() {
             let h = o

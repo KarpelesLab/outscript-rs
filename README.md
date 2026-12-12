@@ -335,7 +335,7 @@ let mut tx = EvmTx::eip1559(
     20_000_000_000u64,
     1_000_000_000u64,
 );
-// also: EvmTx::legacy / EvmTx::eip2930, .with_data(..), .with_access_list(..);
+// also: EvmTx::legacy / eip2930 / eip4844 / eip7702, .with_data(..), .with_access_list(..);
 // EvmTx is #[non_exhaustive], so other fields are set by assignment
 tx.call("approve(address,uint256)", &[/* AbiValue... */]).unwrap();
 tx.sign(&key).unwrap();
@@ -355,6 +355,29 @@ instead of being signed without EIP-155 replay protection. A legacy
 transaction meant to be valid on every chain is signed with the explicitly
 named `sign_unprotected`; existing unprotected transactions are still parsed
 and their sender recovered. The same holds for `evmraw::RawEvmTx`.
+
+EIP-4844 blob transactions and EIP-7702 set-code transactions are built,
+signed, parsed and serialized by `EvmTx` (not by the heap-free `RawEvmTx`).
+A blob transaction names its blobs by their versioned hashes, in the
+canonical form that is signed, hashed and included in blocks; the network
+form with the blobs, commitments and proofs is not handled. The
+authorizations of a set-code transaction are `EvmAuthorization`s, signed by
+each delegating account and checked with `recover_authority`, without a heap:
+
+```rust
+use outscript::{EvmAuthorization, EvmTx};
+
+// the account delegates its code to a contract, on mainnet, at its nonce 0
+let mut auth = EvmAuthorization::new(1u64, delegate, 0);
+auth.sign(&account_key)?; // sign_any_chain for chain id 0, valid everywhere
+// chain id, nonce, to, value, gas limit, max fee, max priority fee, authorizations
+let mut tx = EvmTx::eip7702(1, 4, "0x<account>", 0u64, 100_000, 20_000_000_000u64, 1_000_000_000u64, vec![auth]);
+tx.sign(&sponsor_key)?;
+
+// chain id, nonce, to, value, gas limit, max fee, max priority fee,
+// max fee per blob gas, versioned hashes
+let tx = EvmTx::eip4844(1, 5, "0x<to>", 0u64, 21_000, 20_000_000_000u64, 1_000_000_000u64, 1_000_000_000u64, hashes);
+```
 
 ### Solana transactions
 
@@ -754,7 +777,9 @@ Without `alloc` you still get:
   serialization, txid), `zcashtx::ZcashTx` (v5 and v6 serialization, ZIP-244 ids
   and sighashes, signing), `trontx::TronTx` (protobuf encoding and parsing,
   ids, signing, signer recovery) and `evmraw::RawEvmTx`
-  (legacy/EIP-2930/EIP-1559 signing, encoding, hash, sender recovery).
+  (legacy/EIP-2930/EIP-1559 signing, encoding, hash, sender recovery), with
+  `evmraw::EvmAuthorization` (EIP-7702 authorizations, signed and their
+  authority recovered).
 - **Signed messages** — `btcmessage`: digests, signing, key recovery and
   verification of Bitcoin-family signed messages (BIP-137 headers).
 - **Utilities** — Solana keys/PDAs/compact-u16, EVM ABI selectors and ERC-20

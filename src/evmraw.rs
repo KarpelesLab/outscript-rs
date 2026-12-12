@@ -2,7 +2,10 @@
 //! streams its RLP encoding straight into keccak-256 or a caller buffer.
 //!
 //! Supports legacy, EIP-2930 and EIP-1559 transactions with an empty access
-//! list (`EvmTx`, which needs `bignum`, also carries access lists).
+//! list (`EvmTx`, which needs `alloc`, also carries access lists, and EIP-4844
+//! and EIP-7702 transactions). The EIP-7702 authorizations that such a
+//! transaction carries are signed and their authority recovered here, without
+//! a heap: see [`EvmAuthorization`].
 //! [`RawEvmTx::sign`] requires a chain id, so that the signature is bound to
 //! one network; a legacy transaction without EIP-155 replay protection is
 //! signed with the explicit [`RawEvmTx::sign_unprotected`], and one that
@@ -15,6 +18,7 @@ use purecrypto::hash::{Digest, Keccak256};
 use crate::crypto::secp256k1::{SecpPrivateKey, recover_public_key};
 use crate::hash::ether_hash;
 use crate::sink::{Counter, HashSink, Sink, SliceSink};
+use crate::u256::U256;
 
 /// EVM transaction type.
 ///
@@ -30,6 +34,8 @@ pub enum EvmTxType {
     Eip1559,
     /// EIP-4844 blob transaction.
     Eip4844,
+    /// EIP-7702 set-code transaction.
+    Eip7702,
 }
 
 impl EvmTxType {
@@ -39,6 +45,7 @@ impl EvmTxType {
             EvmTxType::Eip2930 => 1,
             EvmTxType::Eip1559 => 2,
             EvmTxType::Eip4844 => 3,
+            EvmTxType::Eip7702 => 4,
         }
     }
 }
@@ -152,7 +159,7 @@ impl RawEvmTx<'_> {
                 rlp_bytes(s, self.data);
                 s.put(&[0xc0]); // empty access list
             }
-            EvmTxType::Eip4844 => unreachable!("rejected by encode"),
+            EvmTxType::Eip4844 | EvmTxType::Eip7702 => unreachable!("rejected by encode"),
         }
         if let Some(sig) = sig {
             rlp_uint(s, &sig.v.to_be_bytes());
@@ -163,7 +170,7 @@ impl RawEvmTx<'_> {
 
     /// Writes the full encoding: optional type byte, then the RLP list.
     fn encode<S: Sink>(&self, s: &mut S, sig: Option<&EvmSignature>) -> Result<(), Error> {
-        if self.tx_type == EvmTxType::Eip4844 {
+        if matches!(self.tx_type, EvmTxType::Eip4844 | EvmTxType::Eip7702) {
             return Err(Error::UnsupportedTxType);
         }
         let eip155_suffix =
@@ -296,6 +303,157 @@ impl RawEvmTx<'_> {
         let mut h = HashSink(Keccak256::new());
         self.encode(&mut h, Some(sig))?;
         Ok(h.0.finalize())
+    }
+}
+
+/// The magic byte that starts the message an EIP-7702 authorization signs.
+const AUTHORIZATION_MAGIC: u8 = 0x05;
+
+/// An EIP-7702 authorization: the account that signs it (its authority)
+/// delegates its code to `address`, the code of a contract.
+///
+/// It is signed by the authority's key, which need not be the key of the
+/// transaction that carries it: one account can sponsor the delegation of
+/// another. An authorization with `chain_id` 0 is valid on every chain;
+/// [`sign`](Self::sign) refuses it, and
+/// [`sign_any_chain`](Self::sign_any_chain) makes it on purpose. Delegating
+/// to the zero address clears the delegation.
+///
+/// ```
+/// use outscript::crypto::secp256k1::SecpPrivateKey;
+/// use outscript::evmraw::EvmAuthorization;
+///
+/// let key = SecpPrivateKey::from_bytes(&[7; 32]).unwrap();
+/// // the delegate's code, on mainnet, at the authority's next nonce
+/// let mut auth = EvmAuthorization::new(1u64, [0x69; 20], 0);
+/// auth.sign(&key).unwrap();
+/// let authority = auth.recover_authority().unwrap();
+/// assert_eq!(authority, outscript::hash::ether_hash(
+///     &key.public_key().serialize_uncompressed()));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EvmAuthorization {
+    /// The chain the authorization is for, or 0 for every chain.
+    pub chain_id: U256,
+    /// The address whose code the authority delegates to.
+    pub address: [u8; 20],
+    /// The authority's nonce when the authorization is processed.
+    pub nonce: u64,
+    /// The signature's y-parity: 0 or 1.
+    pub y_parity: u8,
+    /// The signature's `r`, big-endian.
+    pub r: [u8; 32],
+    /// The signature's `s`, big-endian.
+    pub s: [u8; 32],
+}
+
+impl EvmAuthorization {
+    /// An unsigned authorization, its signature zero.
+    pub fn new(chain_id: impl Into<U256>, address: [u8; 20], nonce: u64) -> EvmAuthorization {
+        EvmAuthorization {
+            chain_id: chain_id.into(),
+            address,
+            nonce,
+            y_parity: 0,
+            r: [0; 32],
+            s: [0; 32],
+        }
+    }
+
+    /// Writes `[chain_id, address, nonce]`, then the signature when `signed`.
+    fn write_fields<S: Sink>(&self, s: &mut S, signed: bool) {
+        rlp_uint(s, &self.chain_id.to_be_bytes());
+        rlp_bytes(s, &self.address);
+        rlp_uint(s, &self.nonce.to_be_bytes());
+        if signed {
+            rlp_uint(s, &[self.y_parity]);
+            rlp_uint(s, &self.r);
+            rlp_uint(s, &self.s);
+        }
+    }
+
+    fn write_list<S: Sink>(&self, s: &mut S, signed: bool) {
+        let mut body = Counter::default();
+        self.write_fields(&mut body, signed);
+        let (h, n) = rlp_header(0xc0, body.0);
+        s.put(&h[..n]);
+        self.write_fields(s, signed);
+    }
+
+    /// The digest the authority signs:
+    /// `keccak256(0x05 || rlp([chain_id, address, nonce]))`.
+    pub fn signing_hash(&self) -> [u8; 32] {
+        let mut h = HashSink(Keccak256::new());
+        h.put(&[AUTHORIZATION_MAGIC]);
+        self.write_list(&mut h, false);
+        h.0.finalize()
+    }
+
+    /// Signs the authorization with the authority's key, for the one chain
+    /// it names: a `chain_id` of 0 fails with [`Error::MissingChainId`].
+    pub fn sign(&mut self, key: &SecpPrivateKey) -> Result<(), Error> {
+        if self.chain_id.is_zero() {
+            return Err(Error::MissingChainId);
+        }
+        self.sign_as_is(key);
+        Ok(())
+    }
+
+    /// Signs an authorization **valid on every chain**: `chain_id` must be 0
+    /// ([`Error::InvalidData`] otherwise).
+    ///
+    /// Anyone can then submit it on every EVM chain that implements
+    /// EIP-7702, where it delegates the authority's account to `address` as
+    /// soon as the account's nonce there is `nonce`. Use it only when that
+    /// is the intent; otherwise set the chain id and call
+    /// [`sign`](Self::sign).
+    pub fn sign_any_chain(&mut self, key: &SecpPrivateKey) -> Result<(), Error> {
+        if !self.chain_id.is_zero() {
+            return Err(Error::InvalidData);
+        }
+        self.sign_as_is(key);
+        Ok(())
+    }
+
+    fn sign_as_is(&mut self, key: &SecpPrivateKey) {
+        let (r, s, recid) = key.sign_recoverable(&self.signing_hash());
+        self.y_parity = recid;
+        self.r = r;
+        self.s = s;
+    }
+
+    /// Recovers the authority: the address of the account that signed.
+    ///
+    /// The signature must be one that EIP-7702 accepts: a y-parity of 0 or 1
+    /// ([`Error::InvalidV`] otherwise), and `s` in the lower half of the
+    /// curve order ([`Error::InvalidSignature`] otherwise).
+    pub fn recover_authority(&self) -> Result<[u8; 20], Error> {
+        if self.y_parity > 1 {
+            return Err(Error::InvalidV);
+        }
+        if crate::crypto::secp256k1::is_over_half_order(&self.s) {
+            return Err(Error::InvalidSignature);
+        }
+        let pubkey = recover_public_key(&self.r, &self.s, self.y_parity, &self.signing_hash())
+            .map_err(|_| Error::Recovery)?;
+        Ok(ether_hash(&pubkey.serialize_uncompressed()))
+    }
+
+    /// The length of the signed authorization's RLP encoding, the list
+    /// `[chain_id, address, nonce, y_parity, r, s]`.
+    pub fn encoded_len(&self) -> usize {
+        let mut c = Counter::default();
+        self.write_list(&mut c, true);
+        c.0
+    }
+
+    /// Writes the signed authorization's RLP encoding into `out`, returning
+    /// the number of bytes written.
+    pub fn encode_to_slice(&self, out: &mut [u8]) -> Result<usize, Error> {
+        let mut s = SliceSink::new(out);
+        self.write_list(&mut s, true);
+        s.finish().ok_or(Error::BufferTooSmall)
     }
 }
 

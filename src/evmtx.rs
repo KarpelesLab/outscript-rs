@@ -1,5 +1,11 @@
-//! EVM transactions: legacy, EIP-2930, EIP-1559, EIP-4844. Build, sign,
-//! serialize, parse and recover sender. Port of `evmtx.go`.
+//! EVM transactions: legacy, EIP-2930, EIP-1559, EIP-4844 and EIP-7702.
+//! Build, sign, serialize, parse and recover sender. Port of `evmtx.go`.
+//!
+//! An EIP-4844 transaction is handled in its canonical form, the one that is
+//! signed, hashed and included in blocks: it names its blobs by their
+//! versioned hashes. The network form that `eth_sendRawTransaction` takes
+//! also carries the blobs, their KZG commitments and proofs; it is not built
+//! or parsed here.
 
 pub use crate::Error;
 
@@ -10,7 +16,7 @@ use crate::u256::U256;
 use crate::address::eip55;
 use crate::crypto::secp256k1::{SecpPrivateKey, recover_public_key};
 use crate::evmabi::{AbiValue, evm_call};
-pub use crate::evmraw::EvmTxType;
+pub use crate::evmraw::{EvmAuthorization, EvmTxType};
 use crate::hash::keccak256_once;
 use crate::rlp::{self, RlpItem};
 
@@ -21,8 +27,8 @@ mod json;
 ///
 /// The struct is `#[non_exhaustive]`, so new fields can be added without
 /// breaking callers: outside this crate, build one with [`EvmTx::eip1559`],
-/// [`EvmTx::erc20_transfer`], [`EvmTx::legacy`] or [`EvmTx::eip2930`] (plus
-/// the `with_*` methods), or start from [`EvmTx::default`] and set the
+/// [`EvmTx::erc20_transfer`], [`EvmTx::legacy`], [`EvmTx::eip2930`],
+/// [`EvmTx::eip4844`] or [`EvmTx::eip7702`] (plus the `with_*` methods), or start from [`EvmTx::default`] and set the
 /// fields you need, the chain id among them: [`EvmTx::sign`] refuses a
 /// transaction without one.
 ///
@@ -72,10 +78,18 @@ pub struct EvmTx {
     pub r: U256,
     /// Signature s.
     pub s: U256,
-    /// The access list of an EIP-2930 or EIP-1559 transaction, as its RLP
-    /// entries: each a list of a 20-byte address and a list of 32-byte
-    /// storage keys. Empty for none; must be empty for a legacy transaction.
+    /// The access list of a typed transaction, as its RLP entries: each a
+    /// list of a 20-byte address and a list of 32-byte storage keys. Empty
+    /// for none; must be empty for a legacy transaction.
     pub access_list: Vec<RlpItem>,
+    /// Max fee per blob gas (EIP-4844 only).
+    pub max_fee_per_blob_gas: U256,
+    /// The versioned hashes of the blobs (EIP-4844 only, which needs at
+    /// least one; each is a version byte, `0x01` for KZG, and the end of
+    /// the SHA-256 of the blob's commitment).
+    pub blob_versioned_hashes: Vec<[u8; 32]>,
+    /// The signed authorizations (EIP-7702 only, which needs at least one).
+    pub authorization_list: Vec<EvmAuthorization>,
 }
 
 impl Default for EvmTx {
@@ -95,6 +109,9 @@ impl Default for EvmTx {
             r: U256::ZERO,
             s: U256::ZERO,
             access_list: Vec::new(),
+            max_fee_per_blob_gas: U256::ZERO,
+            blob_versioned_hashes: Vec::new(),
+            authorization_list: Vec::new(),
         }
     }
 }
@@ -165,6 +182,91 @@ impl EvmTx {
         EvmTx {
             tx_type: EvmTxType::Eip2930,
             ..EvmTx::legacy(chain_id, nonce, to, value, gas, gas_price)
+        }
+    }
+
+    /// An unsigned EIP-4844 (type 3) blob transaction: as [`EvmTx::eip1559`],
+    /// paying at most `max_fee_per_blob_gas` per blob gas for the blobs
+    /// named by their `blob_versioned_hashes`. A blob transaction cannot
+    /// create a contract: `to` is an address.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eip4844(
+        chain_id: u64,
+        nonce: u64,
+        to: &str,
+        value: impl Into<U256>,
+        gas: u64,
+        max_fee_per_gas: impl Into<U256>,
+        max_priority_fee_per_gas: impl Into<U256>,
+        max_fee_per_blob_gas: impl Into<U256>,
+        blob_versioned_hashes: Vec<[u8; 32]>,
+    ) -> EvmTx {
+        EvmTx {
+            tx_type: EvmTxType::Eip4844,
+            max_fee_per_blob_gas: max_fee_per_blob_gas.into(),
+            blob_versioned_hashes,
+            ..EvmTx::eip1559(
+                chain_id,
+                nonce,
+                to,
+                value,
+                gas,
+                max_fee_per_gas,
+                max_priority_fee_per_gas,
+            )
+        }
+    }
+
+    /// An unsigned EIP-7702 (type 4) set-code transaction: as
+    /// [`EvmTx::eip1559`], carrying the signed `authorization_list` that
+    /// delegates the code of each authority (see [`EvmAuthorization`]). A
+    /// set-code transaction cannot create a contract: `to` is an address.
+    ///
+    /// ```
+    /// use outscript::crypto::secp256k1::SecpPrivateKey;
+    /// use outscript::{EvmAuthorization, EvmTx};
+    ///
+    /// let account = SecpPrivateKey::from_bytes(&[7; 32]).unwrap();
+    /// let sponsor = SecpPrivateKey::from_bytes(&[8; 32]).unwrap();
+    /// // the account delegates its code, and the sponsor pays for it
+    /// let mut auth = EvmAuthorization::new(1u64, [0x69; 20], 0);
+    /// auth.sign(&account).unwrap();
+    /// let mut tx = EvmTx::eip7702(
+    ///     1,                                            // chain id
+    ///     12,                                           // sponsor's nonce
+    ///     "0x2AeB8ADD8337360E088B7D9ce4e857b9BE60f3a7", // to
+    ///     0u64,                                         // value, in wei
+    ///     100_000,                                      // gas limit
+    ///     20_000_000_000u64,                            // max fee per gas
+    ///     1_000_000_000u64,                             // max priority fee per gas
+    ///     vec![auth],
+    /// );
+    /// tx.sign(&sponsor).unwrap();
+    /// assert_eq!(tx.to_bytes().unwrap()[0], 0x04);
+    /// ```
+    #[allow(clippy::too_many_arguments)]
+    pub fn eip7702(
+        chain_id: u64,
+        nonce: u64,
+        to: &str,
+        value: impl Into<U256>,
+        gas: u64,
+        max_fee_per_gas: impl Into<U256>,
+        max_priority_fee_per_gas: impl Into<U256>,
+        authorization_list: Vec<EvmAuthorization>,
+    ) -> EvmTx {
+        EvmTx {
+            tx_type: EvmTxType::Eip7702,
+            authorization_list,
+            ..EvmTx::eip1559(
+                chain_id,
+                nonce,
+                to,
+                value,
+                gas,
+                max_fee_per_gas,
+                max_priority_fee_per_gas,
+            )
         }
     }
 
@@ -313,12 +415,43 @@ fn field_sig(item: &RlpItem) -> Result<U256, Error> {
     U256::from_be_bytes(field_int(item)?).map_err(|_| Error::InvalidSignature)
 }
 
+/// A signed authorization, `[chain_id, address, nonce, y_parity, r, s]`.
+fn authorization_item(a: &EvmAuthorization) -> RlpItem {
+    RlpItem::List(vec![
+        RlpItem::u256(a.chain_id),
+        RlpItem::Bytes(a.address.to_vec()),
+        RlpItem::uint(a.nonce),
+        RlpItem::uint(u64::from(a.y_parity)),
+        RlpItem::u256(U256::from_be_bytes(&a.r).unwrap_or(U256::ZERO)),
+        RlpItem::u256(U256::from_be_bytes(&a.s).unwrap_or(U256::ZERO)),
+    ])
+}
+
+fn field_authorization(item: &RlpItem) -> Result<EvmAuthorization, Error> {
+    let Some([chain_id, address, nonce, y_parity, r, s]) = item.as_list() else {
+        return Err(Error::InvalidData);
+    };
+    let mut a = EvmAuthorization::new(
+        field_u256(chain_id)?,
+        field_bytes(address)?
+            .try_into()
+            .map_err(|_| Error::InvalidAddress)?,
+        field_u64(nonce)?,
+    );
+    a.y_parity = match field_int(y_parity)? {
+        [] => 0,
+        &[v] => v,
+        _ => return Err(Error::InvalidV),
+    };
+    a.r = field_sig(r)?.to_be_bytes();
+    a.s = field_sig(s)?.to_be_bytes();
+    Ok(a)
+}
+
 impl EvmTx {
     /// Returns the RLP fields for the transaction (excluding signature fields).
     pub fn rlp_fields(&self) -> Result<Vec<RlpItem>, Error> {
-        if self.tx_type == EvmTxType::Legacy && !self.access_list.is_empty() {
-            return Err(Error::InvalidData);
-        }
+        self.check_type_fields()?;
         check_access_list(&self.access_list)?;
         Ok(match self.tx_type {
             EvmTxType::Legacy => vec![
@@ -339,19 +472,60 @@ impl EvmTx {
                 RlpItem::Bytes(self.data.clone()),
                 RlpItem::List(self.access_list.clone()),
             ],
-            EvmTxType::Eip1559 => vec![
-                RlpItem::uint(self.chain_id),
-                RlpItem::uint(self.nonce),
-                RlpItem::u256(self.gas_tip_cap),
-                RlpItem::u256(self.gas_fee_cap),
-                RlpItem::uint(self.gas),
-                to_item(&self.to)?,
-                RlpItem::u256(self.value),
-                RlpItem::Bytes(self.data.clone()),
-                RlpItem::List(self.access_list.clone()),
-            ],
-            EvmTxType::Eip4844 => return Err(Error::UnsupportedTxType),
+            EvmTxType::Eip1559 | EvmTxType::Eip4844 | EvmTxType::Eip7702 => {
+                let to = to_item(&self.to)?;
+                if self.tx_type != EvmTxType::Eip1559 && to.as_bytes() == Some(&[]) {
+                    // neither creates a contract
+                    return Err(Error::InvalidAddress);
+                }
+                let mut f = vec![
+                    RlpItem::uint(self.chain_id),
+                    RlpItem::uint(self.nonce),
+                    RlpItem::u256(self.gas_tip_cap),
+                    RlpItem::u256(self.gas_fee_cap),
+                    RlpItem::uint(self.gas),
+                    to,
+                    RlpItem::u256(self.value),
+                    RlpItem::Bytes(self.data.clone()),
+                    RlpItem::List(self.access_list.clone()),
+                ];
+                match self.tx_type {
+                    EvmTxType::Eip4844 => {
+                        f.push(RlpItem::u256(self.max_fee_per_blob_gas));
+                        f.push(RlpItem::List(
+                            self.blob_versioned_hashes
+                                .iter()
+                                .map(|h| RlpItem::Bytes(h.to_vec()))
+                                .collect(),
+                        ));
+                    }
+                    EvmTxType::Eip7702 => f.push(RlpItem::List(
+                        self.authorization_list
+                            .iter()
+                            .map(authorization_item)
+                            .collect(),
+                    )),
+                    _ => {}
+                }
+                f
+            }
         })
+    }
+
+    /// Checks the fields that only some transaction types have: they are
+    /// empty on the others, and a blob or set-code transaction has at least
+    /// one blob or authorization.
+    fn check_type_fields(&self) -> Result<(), Error> {
+        let blob = self.tx_type == EvmTxType::Eip4844;
+        let set_code = self.tx_type == EvmTxType::Eip7702;
+        if (self.tx_type == EvmTxType::Legacy && !self.access_list.is_empty())
+            || (blob == self.blob_versioned_hashes.is_empty())
+            || (!blob && !self.max_fee_per_blob_gas.is_zero())
+            || (set_code == self.authorization_list.is_empty())
+        {
+            return Err(Error::InvalidData);
+        }
+        Ok(())
     }
 
     /// Returns the bytes signed to produce the signature.
@@ -398,16 +572,25 @@ impl EvmTx {
     ///
     /// The encoding must be well formed, so that the parsed transaction
     /// serializes back to the same bytes: integer fields have no leading zero
-    /// byte, `to` is empty or 20 bytes, `r` and `s` are at most 32 bytes, and
-    /// the access list of a typed transaction (kept in
-    /// [`access_list`](Self::access_list)) is a list of
-    /// `[address, [storage key, ...]]` entries.
+    /// byte, `to` is empty or 20 bytes (always 20 for EIP-4844 and EIP-7702),
+    /// `r` and `s` are at most 32 bytes, the access list of a typed
+    /// transaction (kept in [`access_list`](Self::access_list)) is a list of
+    /// `[address, [storage key, ...]]` entries, a blob transaction names at
+    /// least one blob by a 32-byte hash, and a set-code transaction carries
+    /// at least one authorization, each `[chain_id, address, nonce,
+    /// y_parity, r, s]`.
+    ///
+    /// The authorizations' signatures are not checked here: an invalid one
+    /// is skipped when the transaction is processed, not refused; see
+    /// [`EvmAuthorization::recover_authority`].
     pub fn parse_transaction(buf: &[u8]) -> Result<EvmTx, Error> {
         let (tx_type, payload) = match buf.first() {
             None => return Err(Error::UnexpectedEof),
             Some(&b) if b >= 0x80 => (EvmTxType::Legacy, buf),
             Some(1) => (EvmTxType::Eip2930, &buf[1..]),
             Some(2) => (EvmTxType::Eip1559, &buf[1..]),
+            Some(3) => (EvmTxType::Eip4844, &buf[1..]),
+            Some(4) => (EvmTxType::Eip7702, &buf[1..]),
             Some(_) => return Err(Error::UnsupportedTxType),
         };
         let dec = rlp::decode(payload).map_err(Error::from)?;
@@ -417,6 +600,8 @@ impl EvmTx {
         let unsigned_len = match tx_type {
             EvmTxType::Legacy => 6,
             EvmTxType::Eip2930 => 8,
+            EvmTxType::Eip4844 => 11,
+            EvmTxType::Eip7702 => 10,
             _ => 9,
         };
         let signed = match list.len() {
@@ -435,7 +620,8 @@ impl EvmTx {
             tx.chain_id = field_u64(next()?)?;
         }
         tx.nonce = field_u64(next()?)?;
-        if tx_type == EvmTxType::Eip1559 {
+        let dynamic_fee = !matches!(tx_type, EvmTxType::Legacy | EvmTxType::Eip2930);
+        if dynamic_fee {
             tx.gas_tip_cap = field_u256(next()?)?;
         }
         tx.gas_fee_cap = field_u256(next()?)?;
@@ -448,6 +634,25 @@ impl EvmTx {
             check_access_list(access_list)?;
             tx.access_list = access_list.to_vec();
         }
+        if tx_type == EvmTxType::Eip4844 {
+            tx.max_fee_per_blob_gas = field_u256(next()?)?;
+            let hashes = next()?.as_list().ok_or(Error::InvalidData)?;
+            tx.blob_versioned_hashes = hashes
+                .iter()
+                .map(|h| field_bytes(h)?.try_into().map_err(|_| Error::InvalidData))
+                .collect::<Result<_, _>>()?;
+        }
+        if tx_type == EvmTxType::Eip7702 {
+            let list = next()?.as_list().ok_or(Error::InvalidData)?;
+            tx.authorization_list = list
+                .iter()
+                .map(field_authorization)
+                .collect::<Result<_, _>>()?;
+        }
+        if matches!(tx_type, EvmTxType::Eip4844 | EvmTxType::Eip7702) && tx.to == "0x" {
+            return Err(Error::InvalidAddress);
+        }
+        tx.check_type_fields()?;
         if signed {
             // a v of more than 32 bytes is no recovery id
             tx.y = U256::from_be_bytes(field_int(next()?)?).map_err(|_| Error::InvalidV)?;
@@ -1293,7 +1498,7 @@ mod tests {
         assert!(!tx.signed);
         let tx: EvmTx = serde_json::from_str(r#"{"gasPrice":"0x2"}"#).unwrap();
         assert_eq!(tx.tx_type, EvmTxType::Legacy);
-        assert!(serde_json::from_str::<EvmTx>(r#"{"type":"0x3"}"#).is_err());
+        assert!(serde_json::from_str::<EvmTx>(r#"{"type":"0x5"}"#).is_err());
 
         // a legacy transaction's chain id comes from v when not given
         let mut tx = EvmTx {
@@ -1337,5 +1542,378 @@ mod tests {
         assert_eq!(tx.sender_address().unwrap(), SENDER);
         tx.chain_id = 1;
         assert_eq!(tx.sender_address(), Err(Error::InvalidV));
+    }
+
+    /// A mainnet transaction of `kind` as a node gives it: its JSON, and its
+    /// raw encoding (`eth_getRawTransactionByHash`).
+    fn mainnet(kind: &str) -> (serde_json::Value, Vec<u8>) {
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/evm_typed_mainnet.json")).unwrap();
+        let j = all[kind].clone();
+        let raw = hex::decode(&j["raw"].as_str().unwrap()[2..]).unwrap();
+        (j, raw)
+    }
+
+    fn h32(s: &str) -> [u8; 32] {
+        hex::decode(s.trim_start_matches("0x"))
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    /// Checks a parsed mainnet transaction against what the node says of it.
+    fn check_mainnet(kind: &str, tx_type: EvmTxType) -> EvmTx {
+        let (j, raw) = mainnet(kind);
+        let tx = EvmTx::parse_transaction(&raw).unwrap();
+        assert_eq!(tx.tx_type, tx_type);
+        assert!(tx.signed);
+        assert_eq!(tx.to_bytes().unwrap(), raw);
+        assert_eq!(
+            format!("0x{}", hex::encode(tx.hash().unwrap())),
+            j["hash"].as_str().unwrap()
+        );
+        assert_eq!(
+            tx.sender_address().unwrap().to_lowercase(),
+            j["from"].as_str().unwrap()
+        );
+        assert_eq!(tx.to, j["to"].as_str().unwrap());
+        assert_eq!(format!("{:#x}", tx.gas_fee_cap), j["maxFeePerGas"]);
+        assert_eq!(format!("{:#x}", tx.gas_tip_cap), j["maxPriorityFeePerGas"]);
+        assert_eq!(format!("{:#x}", tx.nonce), j["nonce"]);
+        // the node's JSON gives the same transaction, and ours reads back
+        #[cfg(feature = "serde")]
+        {
+            let from_node: EvmTx = serde_json::from_value(j.clone()).unwrap();
+            assert_eq!(from_node.tx_type, tx_type);
+            assert_eq!(from_node.to_bytes().unwrap(), raw);
+            let mut no_type = j.clone();
+            no_type.as_object_mut().unwrap().remove("type");
+            let inferred: EvmTx = serde_json::from_value(no_type).unwrap();
+            assert_eq!(inferred.to_bytes().unwrap(), raw);
+            let ours = serde_json::to_value(&tx).unwrap();
+            for key in [
+                "type",
+                "maxFeePerBlobGas",
+                "blobVersionedHashes",
+                "authorizationList",
+            ] {
+                assert_eq!(ours.get(key), j.get(key), "{key}");
+            }
+            let back: EvmTx = serde_json::from_value(ours).unwrap();
+            assert_eq!(back.to_bytes().unwrap(), raw);
+        }
+        tx
+    }
+
+    #[test]
+    fn eip4844_mainnet() {
+        let tx = check_mainnet("eip4844", EvmTxType::Eip4844);
+        assert_eq!(tx.max_fee_per_blob_gas, U256::from(1_000_000_000u64));
+        assert_eq!(
+            tx.blob_versioned_hashes,
+            [h32(
+                "012a14620978049bf8f016dc98f214d0361f37422aa3fa5fe3b32ddb587f782c"
+            )]
+        );
+        assert!(tx.authorization_list.is_empty());
+    }
+
+    #[test]
+    fn eip7702_mainnet() {
+        let tx = check_mainnet("eip7702", EvmTxType::Eip7702);
+        let [auth] = tx.authorization_list.as_slice() else {
+            panic!("{:?}", tx.authorization_list);
+        };
+        assert_eq!(auth.chain_id, U256::ONE);
+        assert_eq!(
+            hex::encode(auth.address),
+            "69e6bd1c4082403fc7917a61f6216552fc1a541d"
+        );
+        assert_eq!(auth.nonce, 0);
+        assert_eq!(auth.y_parity, 1);
+        // the authority is the account the transaction calls, whose code on
+        // mainnet is the delegation 0xef0100 || 69e6bd1c...
+        assert_eq!(
+            eip55(&auth.recover_authority().unwrap()).to_lowercase(),
+            tx.to
+        );
+        // the heap-free encoding of the authorization is the one in the list
+        let mut buf = [0u8; 128];
+        let n = auth.encode_to_slice(&mut buf).unwrap();
+        assert_eq!(n, auth.encoded_len());
+        assert_eq!(&buf[..n], authorization_item(auth).encode());
+        assert_eq!(
+            auth.encode_to_slice(&mut buf[..n - 1]),
+            Err(Error::BufferTooSmall)
+        );
+    }
+
+    fn signed_auth(chain_id: u64) -> EvmAuthorization {
+        let mut a = EvmAuthorization::new(chain_id, [0x69; 20], 3);
+        if chain_id == 0 {
+            a.sign_any_chain(&key()).unwrap();
+        } else {
+            a.sign(&key()).unwrap();
+        }
+        a
+    }
+
+    #[test]
+    fn eip4844_eip7702_sign_parse() {
+        let hashes = vec![[1u8; 32], h32(&format!("01{}", "ab".repeat(31)))];
+        let blob = EvmTx::eip4844(1, 7, TO, 5u64, 21_000, 30u64, 2u64, 9u64, hashes.clone());
+        let set_code = EvmTx::eip7702(
+            1,
+            7,
+            TO,
+            5u64,
+            80_000,
+            30u64,
+            2u64,
+            vec![signed_auth(1), signed_auth(0)],
+        )
+        .with_data([1, 2, 3]);
+        for (mut tx, tx_type) in [(blob, 3u8), (set_code, 4)] {
+            let unsigned = tx.to_bytes().unwrap();
+            assert_eq!(unsigned[0], tx_type);
+            let parsed = EvmTx::parse_transaction(&unsigned).unwrap();
+            assert!(!parsed.signed);
+            assert_eq!(parsed.to_bytes().unwrap(), unsigned);
+            tx.sign(&key()).unwrap();
+            assert!(tx.y.to_u64().unwrap() <= 1);
+            assert_eq!(tx.sender_address().unwrap(), SENDER);
+            let signed = tx.to_bytes().unwrap();
+            let parsed = EvmTx::parse_transaction(&signed).unwrap();
+            assert_eq!(parsed.tx_type, tx.tx_type);
+            assert_eq!(parsed.blob_versioned_hashes, tx.blob_versioned_hashes);
+            assert_eq!(parsed.authorization_list, tx.authorization_list);
+            assert_eq!(parsed.to_bytes().unwrap(), signed);
+            assert_eq!(parsed.sender_address().unwrap(), SENDER);
+            // the heap-free form does not take them
+            let (raw, sig) = to_raw(&tx);
+            assert_eq!(raw.signing_hash(), Err(Error::UnsupportedTxType));
+            assert_eq!(raw.tx_hash(&sig), Err(Error::UnsupportedTxType));
+            assert_eq!(raw.sign(&key()), Err(Error::UnsupportedTxType));
+            // nor is either a legacy transaction without a chain id
+            let mut t = tx.clone();
+            t.chain_id = 0;
+            assert_eq!(t.sign(&key()), Err(Error::MissingChainId));
+            assert_eq!(t.sign_unprotected(&key()), Err(Error::UnsupportedTxType));
+            #[cfg(feature = "serde")]
+            {
+                let back: EvmTx =
+                    serde_json::from_str(&serde_json::to_string(&tx).unwrap()).unwrap();
+                assert_eq!(back.to_bytes().unwrap(), signed);
+            }
+        }
+        assert_eq!(
+            EvmTx::parse_transaction(&[0x05, 0xc0]).map(drop),
+            Err(Error::UnsupportedTxType)
+        );
+    }
+
+    /// The fields of one type are refused on the others, a blob or set-code
+    /// transaction needs a blob or an authorization, and neither creates a
+    /// contract.
+    #[test]
+    fn eip4844_eip7702_fields_checked() {
+        let blob = || EvmTx::eip4844(1, 7, TO, 5u64, 21_000, 30u64, 2u64, 9u64, vec![[1; 32]]);
+        let set_code = || EvmTx::eip7702(1, 7, TO, 0u64, 80_000, 30u64, 2u64, vec![signed_auth(1)]);
+        let refused = |tx: EvmTx, err: Error| {
+            assert_eq!(tx.sign_bytes(), Err(err), "{tx:?}");
+            let mut tx = tx;
+            assert_eq!(tx.sign(&key()), Err(err));
+            assert!(!tx.signed);
+        };
+        refused(
+            EvmTx {
+                blob_versioned_hashes: vec![],
+                ..blob()
+            },
+            Error::InvalidData,
+        );
+        refused(
+            EvmTx {
+                authorization_list: vec![],
+                ..set_code()
+            },
+            Error::InvalidData,
+        );
+        refused(
+            EvmTx {
+                to: "0x".into(),
+                ..blob()
+            },
+            Error::InvalidAddress,
+        );
+        refused(
+            EvmTx {
+                to: "0x".into(),
+                ..set_code()
+            },
+            Error::InvalidAddress,
+        );
+        for tx_type in [
+            EvmTxType::Legacy,
+            EvmTxType::Eip2930,
+            EvmTxType::Eip1559,
+            EvmTxType::Eip7702,
+        ] {
+            let tx = EvmTx {
+                tx_type,
+                authorization_list: vec![],
+                ..blob()
+            };
+            refused(tx.clone(), Error::InvalidData);
+            refused(
+                EvmTx {
+                    blob_versioned_hashes: vec![],
+                    ..tx
+                },
+                Error::InvalidData,
+            );
+        }
+        let plain = EvmTx::eip1559(1, 7, TO, 5u64, 21_000, 30u64, 2u64);
+        plain.sign_bytes().unwrap();
+        refused(
+            EvmTx {
+                max_fee_per_blob_gas: U256::ONE,
+                ..plain.clone()
+            },
+            Error::InvalidData,
+        );
+        refused(
+            EvmTx {
+                authorization_list: vec![signed_auth(1)],
+                ..plain.clone()
+            },
+            Error::InvalidData,
+        );
+        refused(
+            EvmTx {
+                blob_versioned_hashes: vec![[1; 32]],
+                ..plain
+            },
+            Error::InvalidData,
+        );
+
+        // parsing: build the fields by hand from a valid transaction
+        let fields = |tx: &EvmTx| tx.rlp_fields().unwrap();
+        let parse = |tx_type: u8, f: Vec<RlpItem>| parse_list(&[tx_type], f).map(drop);
+        assert_eq!(parse(3, fields(&blob())), Ok(()));
+        assert_eq!(parse(4, fields(&set_code())), Ok(()));
+        let with = |tx: &EvmTx, i: usize, item: RlpItem| {
+            let mut f = fields(tx);
+            f[i] = item;
+            f
+        };
+        // contract creation
+        assert_eq!(
+            parse(3, with(&blob(), 5, bytes(&[]))),
+            Err(Error::InvalidAddress)
+        );
+        assert_eq!(
+            parse(4, with(&set_code(), 5, bytes(&[]))),
+            Err(Error::InvalidAddress)
+        );
+        // no blob, no authorization
+        assert_eq!(
+            parse(3, with(&blob(), 10, RlpItem::List(vec![]))),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(
+            parse(4, with(&set_code(), 9, RlpItem::List(vec![]))),
+            Err(Error::InvalidData)
+        );
+        // a blob hash that is not 32 bytes, or not a byte string
+        for bad in [bytes(&[1; 31]), bytes(&[1; 33]), RlpItem::List(vec![])] {
+            assert_eq!(
+                parse(3, with(&blob(), 10, RlpItem::List(vec![bad]))),
+                Err(Error::InvalidData)
+            );
+        }
+        // an authorization of the wrong shape
+        let auth_with = |i: usize, item: RlpItem| {
+            let mut a = authorization_item(&signed_auth(1))
+                .as_list()
+                .unwrap()
+                .to_vec();
+            if i == a.len() {
+                a.push(item);
+            } else {
+                a[i] = item;
+            }
+            parse(
+                4,
+                with(&set_code(), 9, RlpItem::List(vec![RlpItem::List(a)])),
+            )
+        };
+        assert_eq!(auth_with(6, bytes(&[])), Err(Error::InvalidData));
+        assert_eq!(auth_with(1, bytes(&[0x69; 19])), Err(Error::InvalidAddress));
+        assert_eq!(auth_with(1, RlpItem::List(vec![])), Err(Error::InvalidData));
+        assert_eq!(auth_with(2, bytes(&[0, 1])), Err(Error::NonCanonical));
+        assert_eq!(auth_with(3, bytes(&[1, 0])), Err(Error::InvalidV));
+        assert_eq!(auth_with(4, bytes(&[1; 33])), Err(Error::InvalidSignature));
+        // a y-parity that fits a byte parses, and is refused at recovery
+        assert_eq!(auth_with(3, bytes(&[2])), Ok(()));
+        // field counts
+        let mut f = fields(&blob());
+        f.pop();
+        assert_eq!(parse(3, f), Err(Error::InvalidFieldCount));
+        let mut f = fields(&set_code());
+        f.push(RlpItem::List(vec![]));
+        assert_eq!(parse(4, f), Err(Error::InvalidFieldCount));
+    }
+
+    #[test]
+    fn authorization_sign_recover() {
+        let sender = crate::hash::ether_hash(&key().public_key().serialize_uncompressed());
+        let mut a = EvmAuthorization::new(0u64, [0x69; 20], 3);
+        assert_eq!(a.sign(&key()), Err(Error::MissingChainId));
+        a.sign_any_chain(&key()).unwrap();
+        assert_eq!(a.recover_authority(), Ok(sender));
+        let mut b = EvmAuthorization::new(U256::MAX, [0x69; 20], u64::MAX);
+        assert_eq!(b.sign_any_chain(&key()), Err(Error::InvalidData));
+        b.sign(&key()).unwrap();
+        assert_eq!(b.recover_authority(), Ok(sender));
+        // the signature covers every field
+        for other in [
+            EvmAuthorization {
+                chain_id: U256::ONE,
+                ..b
+            },
+            EvmAuthorization {
+                address: [0x6a; 20],
+                ..b
+            },
+            EvmAuthorization { nonce: 0, ..b },
+        ] {
+            assert_ne!(other.recover_authority(), Ok(sender));
+        }
+        // the digest is keccak256(0x05 || rlp([chain_id, address, nonce]))
+        let mut msg = vec![0x05];
+        msg.extend(rlp::encode_list(&[
+            RlpItem::uint(0),
+            bytes(&[0x69; 20]),
+            RlpItem::uint(3),
+        ]));
+        assert_eq!(a.signing_hash(), keccak256_once(&msg));
+        // a y-parity other than 0 or 1, or a high s, is refused
+        assert_eq!(
+            EvmAuthorization { y_parity: 2, ..a }.recover_authority(),
+            Err(Error::InvalidV)
+        );
+        let n = h32("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+        let high_s = (U256::from_be_bytes(&n)
+            .unwrap()
+            .checked_sub(U256::from_be_bytes(&a.s).unwrap()))
+        .unwrap()
+        .to_be_bytes();
+        let flipped = EvmAuthorization {
+            s: high_s,
+            y_parity: 1 - a.y_parity,
+            ..a
+        };
+        assert_eq!(flipped.recover_authority(), Err(Error::InvalidSignature));
     }
 }
