@@ -35,6 +35,7 @@ All cryptography is provided by the pure-Rust
 | Tron | T... base58check | `trontx::TronTx` (TRX, TRC-10, TRC-20 / smart-contract calls) |
 | Monero | standard, integrated and subaddresses (mainnet, testnet, stagenet) | `monero::Transaction`, `monero::TransactionBuilder` (RingCT, CLSAG, Bulletproofs+) |
 | Zano | standard, integrated and auditable | `zano::Transaction`, offline signing of wallet-prepared transactions |
+| XRP Ledger | classic `r...` and X-addresses (`X...` / `T...`, with destination tags) | `xrp::XrpTx` (Payment, TrustSet, AccountSet; XRP, issued currencies and MPTs; single and multi-signing) |
 
 Segwit addresses use the prefix (human-readable part) of their network:
 
@@ -710,6 +711,45 @@ Or sign the bytes as they are: `sign_txid(&sha256(raw_data), &key)`, then
 Addresses go through `tron::address_from_str` / `address_to_slice` (raw
 21-byte form) or `decode_tron_address` / `parse_tron_address` (as an `Out`).
 
+### XRP Ledger
+
+The `xrp` module covers XRP Ledger accounts and the transactions a wallet
+sends. Accounts are the RIPEMD-160 of the SHA-256 of a 33-byte public key
+(compressed secp256k1, or Ed25519 behind an `0xED` byte), written as classic
+`r...` addresses or as X-addresses that carry a destination tag. Family seeds
+(`s...`, `sEd...`) derive keys as rippled and `ripple-keypairs` do. Addresses,
+seeds, keys, signing and amounts need no heap.
+
+```rust
+use outscript::xrp::{IssuedAmount, XAddress, XrpAmount, XrpPrivateKey, XrpSeed, XrpTx, address_from_str};
+
+let key = XrpPrivateKey::from_seed(&"sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r".parse::<XrpSeed>()?)?;
+let to = address_from_str("rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN")?;
+
+// 1 XRP (in drops), fee 12 drops, account sequence 7
+let mut tx = XrpTx::payment(key.account_id(), to, XrpAmount::Drops(1_000_000), 12, 7);
+tx.last_ledger_sequence = Some(90_000_000);
+tx.sign(&key)?;
+let blob = tx.encode()?;  // tx_blob, for `submit`
+let id = tx.hash()?;      // the transaction id
+
+// an X-address is an account and a destination tag in one string
+let x: XAddress = "XVLhHMPHU98es4dbozjVtdWzVrDjtV8AqEL4xcZj5whKbmc".parse()?;
+assert_eq!(x.tag, Some(0));
+```
+
+`XrpTx` encodes and decodes rippled's canonical binary form (fields sorted by
+type and field code) for `Payment` (XRP, issued-currency and MPT amounts,
+`SendMax`, `DeliverMin`, paths, `InvoiceID`), `TrustSet` and `AccountSet`,
+with the common fields (`Flags`, `LastLedgerSequence`, `SourceTag` /
+`DestinationTag`, `TicketSequence`, `NetworkID`, memos). A blob with a field
+it does not model is refused rather than half-read. The single signature
+covers `STX\0` and the signing fields (secp256k1 signs their SHA-512Half,
+DER with a low S; Ed25519 the bytes); `multisign` and `add_signer` build
+multi-signed transactions (`SMT\0` and the signer's account), and `verify`
+checks either kind. With `serde`, `XrpTx` reads and writes the `tx_json` form
+(a node's `DeliverMax` is read as `Amount`).
+
 ### Moving PSBTs around: UR and BBQr
 
 Air-gapped signers take PSBTs in and out as QR codes, in one of two text
@@ -822,6 +862,7 @@ from `purecrypto`. All chains are enabled by default.
 | `zcash-orchard-prover` | `orchard::halo2`, `orchard::circuit`, `orchard::builder`: Orchard Action proofs (create and verify, embedded verifying keys) and a shielded bundle builder. Needs no parameter files; not in the default set | `zcash-orchard`, `alloc` |
 | `monero` | `monero`: addresses, keys, mnemonic seeds (12 languages), scanning over the whole chain history, CLSAG, fee estimates, and with `alloc` transactions, verification of every signature and range-proof type, Bulletproofs+, decoy selection and transaction building | `ed25519` |
 | `zano` | `zano`: addresses, wallet keys, scanning, and with `alloc` transactions of every mainnet era, full transaction verification (incl. assets and PoS proofs), proofs and offline signing | `ed25519` |
+| `xrp` | `xrp`: classic and X-addresses, family seeds and keys, signing, amounts (XRP, issued currencies, MPTs), and with `alloc` `XrpTx` (Payment, TrustSet, AccountSet: binary codec, signing, multi-signing, ids; with `serde` the `tx_json` form) | `secp256k1`, `ed25519` |
 
 The transports are features too, independent of any chain and enabled by
 default:
