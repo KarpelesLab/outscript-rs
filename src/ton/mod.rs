@@ -13,9 +13,12 @@
 //!   - `boc`: bags of cells (`b5ee9c72`, with or without index and CRC32C);
 //!   - `message`: `StateInit`, internal messages (TON transfers with a
 //!     comment, TEP-74 jetton transfers), external messages and the
-//!     TEP-467 normalized message hash;
+//!     TEP-467 normalized message hash, and the reading of any message
+//!     with any address kind (`addr_var`, anycast);
 //!   - `wallet`: wallet v4r2 and v5r1 addresses from a public key, and
-//!     their signed transfer requests (the first one deploying the wallet).
+//!     their signed transfer requests (the first one deploying the wallet);
+//!     v5r1 extended actions (extensions, signature mode), its signed
+//!     internal and extension requests, and the parsing of its requests.
 //!
 //! A TON wallet key is an ed25519 key: the private key is the RFC 8032
 //! seed of [`crypto::ed25519`](crate::crypto::ed25519).

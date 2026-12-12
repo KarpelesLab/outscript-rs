@@ -18,7 +18,9 @@
 //! sizes must add up to the input, no trailing byte, every reference to a
 //! later cell, data without an overlong completion tag, level masks as
 //! computed, the index (if any) matching the cells and the CRC32C (if any)
-//! matching. Absent cells are not supported.
+//! matching. Absent cells (`absent` above zero, cells given only by their
+//! hashes) are refused with [`Error::UnsupportedField`], as the node's
+//! deserializer refuses them (`"TODO: absent cells"` in `boc.cpp`).
 
 use alloc::collections::BTreeMap;
 

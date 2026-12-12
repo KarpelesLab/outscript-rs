@@ -13,7 +13,17 @@
 //!   commit above), and real mainnet transactions;
 //! - wallets, messages, jettons: mainnet accounts and transactions
 //!   fetched from toncenter (see the header of
-//!   `testdata/toncenter_mainnet.txt`).
+//!   `testdata/toncenter_mainnet.txt`);
+//! - v5r1 extended actions: ton-org/ton
+//!   `src/wallets/v5r1/WalletV5R1Actions.spec.ts` at
+//!   311dc3313dd31e44781551b398b92256518b2c61, with the layouts of
+//!   ton-blockchain/wallet-contract-v5 `types.tlb` at
+//!   4fab977f4fae3a37c1aac216ed2b7e611a9bc2af;
+//! - message addresses: ton-core `src/boc/BitReader.spec.ts` ("should
+//!   read anycat address") and `src/types/Message.spec.ts` at the ton-core
+//!   commit above, and the layouts of xssnick/tonutils-go
+//!   `tvm/cell/slice_test.go` (`TestSlice_LoadAddrVariants`) at
+//!   b4dc4a3234723f3ae8618baa25402e4882c470f5.
 
 use super::address::{Address, FriendlyAddress, crc16_xmodem};
 use super::mnemonic;
@@ -1025,5 +1035,470 @@ mod with_alloc {
             "x{C_}"
         );
         assert!(Cell::new_exotic(&[9; 33], 264, Vec::new()).is_err());
+    }
+}
+
+#[cfg(feature = "alloc")]
+mod v5_actions_and_messages {
+    use super::super::cell::{Cell, CellBuilder};
+    use super::super::message::{Anycast, Message, MessageInfo, MsgAddress};
+    use super::super::wallet::{
+        self, ExtendedAction, SendMessage, V5R1Auth, V5R1Request, WalletV5R1,
+    };
+    use super::*;
+    use std::vec::Vec;
+
+    fn mock_address() -> Address {
+        Address::new(0, [0x11; 32])
+    }
+
+    fn uint8_zero_body() -> Cell {
+        let mut b = CellBuilder::new();
+        b.store_uint(0, 8).unwrap();
+        b.build().unwrap()
+    }
+
+    /// `mockMessageRelaxed1` of WalletV5R1Actions.spec.ts: an external-out
+    /// message, no addresses, created at 0, body `uint8 0`.
+    fn mock_message_1() -> Cell {
+        Message::new(
+            MessageInfo::ExternalOut {
+                src: MsgAddress::None,
+                dest: MsgAddress::None,
+                created_lt: 0,
+                created_at: 0,
+            },
+            uint8_zero_body(),
+        )
+        .to_cell()
+        .unwrap()
+    }
+
+    /// `mockMessageRelaxed2`: an internal message to `0:22..22` of 1
+    /// nanoton, IHR and forward fees 1, created at lt 12345, time 123456.
+    fn mock_message_2() -> Cell {
+        Message::new(
+            MessageInfo::Internal {
+                ihr_disabled: true,
+                bounce: false,
+                bounced: false,
+                src: MsgAddress::None,
+                dest: Address::new(0, [0x22; 32]).into(),
+                value: 1,
+                extra_currencies: None,
+                ihr_fee: 1,
+                fwd_fee: 1,
+                created_lt: 12345,
+                created_at: 123456,
+            },
+            uint8_zero_body(),
+        )
+        .to_cell()
+        .unwrap()
+    }
+
+    fn inner(messages: &[SendMessage], actions: &[ExtendedAction]) -> Cell {
+        let mut b = CellBuilder::new();
+        wallet::store_inner_request(&mut b, messages, actions, 0).unwrap();
+        b.build().unwrap()
+    }
+
+    /// "Should serialize extended out list and produce the expected boc"
+    /// and "... for complex structures".
+    #[test]
+    fn extended_out_list_ton_vectors() {
+        let m1 = SendMessage::new(3, mock_message_1());
+        let m2 = SendMessage::new(0, mock_message_2());
+        for (messages, actions, boc) in [
+            (
+                std::vec![m1.clone()],
+                std::vec![
+                    ExtendedAction::AddExtension(mock_address()),
+                    ExtendedAction::SetSignatureAllowed(false),
+                ],
+                "b5ee9c72410105010046000245c0a000888888888888888888888888888888888888888888888888888888888888888c0104020a0ec3c86d0302030000001cc000000000000000000000000000000304409c06218f",
+            ),
+            (
+                std::vec![m1, m2],
+                std::vec![
+                    ExtendedAction::AddExtension(mock_address()),
+                    ExtendedAction::SetSignatureAllowed(false),
+                    ExtendedAction::RemoveExtension(mock_address()),
+                ],
+                "b5ee9c724101080100ab000245c0a000888888888888888888888888888888888888888888888888888888888888888c0301010304400200450380022222222222222222222222222222222222222222222222222222222222222230020a0ec3c86d0005040068420011111111111111111111111111111111111111111111111111111111111111110808404404000000000000c0e40007890000020a0ec3c86d030706001cc0000000000000000000000000000000a78e5373",
+            ),
+        ] {
+            let expected = Cell::from_boc(&unhex(boc)).unwrap();
+            let cell = inner(&messages, &actions);
+            assert_eq!(cell, expected);
+            let mut s = expected.parse();
+            let (m, a) = wallet::load_inner_request(&mut s).unwrap();
+            assert_eq!(m, messages);
+            assert_eq!(a, actions);
+            // and the messages read back as messages
+            for sm in &m {
+                let parsed = Message::from_cell(&sm.message).unwrap();
+                assert_eq!(parsed.to_cell().unwrap(), sm.message);
+            }
+        }
+    }
+
+    /// Single actions, as WalletV5R1Actions.spec.ts serializes them.
+    #[test]
+    fn extended_action_layouts() {
+        for (action, tag, tail_bits) in [
+            (ExtendedAction::SetSignatureAllowed(true), 0x04u8, 1usize),
+            (ExtendedAction::SetSignatureAllowed(false), 0x04, 1),
+            (ExtendedAction::AddExtension(mock_address()), 0x02, 267),
+            (ExtendedAction::RemoveExtension(mock_address()), 0x03, 267),
+        ] {
+            let cell = inner(&[], &[action]);
+            let mut s = cell.parse();
+            assert!(!s.load_bit().unwrap()); // no out list
+            assert!(s.load_bit().unwrap()); // has_other_actions
+            assert_eq!(s.load_uint(8).unwrap(), tag as u128);
+            assert_eq!(s.remaining_bits(), tail_bits);
+            match action {
+                ExtendedAction::SetSignatureAllowed(on) => assert_eq!(s.load_bit().unwrap(), on),
+                _ => assert_eq!(s.load_address().unwrap(), Some(mock_address())),
+            }
+        }
+    }
+
+    #[test]
+    fn v5r1_requests_round_trip() {
+        let seed = [9u8; 32];
+        let pk = crate::crypto::ed25519::public_from_seed(&seed);
+        let w = WalletV5R1::new(pk, 0, wallet::MAINNET_GLOBAL_ID);
+        let msgs = [
+            SendMessage::new(1, mock_message_2()),
+            SendMessage::new(0, mock_message_2()),
+        ];
+        let actions = [
+            ExtendedAction::AddExtension(mock_address()),
+            ExtendedAction::RemoveExtension(Address::new(0, [0x33; 32])),
+            ExtendedAction::SetSignatureAllowed(true),
+        ];
+        // external: modes get +2
+        let u = w.request(4, 1_900_000_000, &msgs, &actions).unwrap();
+        let body = u.sign(&seed).unwrap();
+        let r = V5R1Request::parse(&body).unwrap();
+        let V5R1Auth::SignedExternal {
+            wallet_id,
+            valid_until,
+            seqno,
+            signature,
+        } = r.auth
+        else {
+            panic!("not external");
+        };
+        assert_eq!(
+            (wallet_id, valid_until, seqno),
+            (w.wallet_id, 1_900_000_000, 4)
+        );
+        assert_eq!(r.messages[0].mode, 3);
+        assert_eq!(r.messages[1].mode, 2);
+        assert_eq!(r.actions, actions);
+        assert_eq!(r.unsigned_body(), Some(&u));
+        assert!(u.verify(&body, &pk));
+        assert_eq!(u.with_signature(&signature).unwrap(), body);
+        // internal: modes kept
+        let u = w.internal_request(5, 7, &msgs, &actions[..1]).unwrap();
+        let body = u.sign(&seed).unwrap();
+        let r = V5R1Request::parse(&body).unwrap();
+        assert!(matches!(r.auth, V5R1Auth::SignedInternal { seqno: 5, .. }));
+        assert_eq!(r.messages, msgs);
+        assert_eq!(r.actions, &actions[..1]);
+        assert!(r.unsigned_body().unwrap().verify(&body, &pk));
+        // extension: no signature
+        let body = WalletV5R1::extension_request(77, &msgs[..1], &actions).unwrap();
+        let mut s = body.parse();
+        assert_eq!(s.load_uint(32).unwrap(), 0x6578746e);
+        let r = V5R1Request::parse(&body).unwrap();
+        assert_eq!(r.auth, V5R1Auth::Extension { query_id: 77 });
+        assert_eq!(r.messages, &msgs[..1]);
+        assert_eq!(r.actions, actions);
+        assert!(r.unsigned_body().is_none());
+        let body = WalletV5R1::extension_request(0, &[], &[]).unwrap();
+        let r = V5R1Request::parse(&body).unwrap();
+        assert!(r.messages.is_empty() && r.actions.is_empty());
+        // the plain transfer is a request without actions
+        assert_eq!(
+            w.transfer(1, 2, &msgs).unwrap(),
+            w.request(1, 2, &msgs, &[]).unwrap()
+        );
+        // rejects
+        let mut b = CellBuilder::new();
+        b.store_uint(0x1234, 32).unwrap();
+        assert_eq!(
+            V5R1Request::parse(&b.build().unwrap()),
+            Err(Error::InvalidData)
+        );
+        let mut b = CellBuilder::new();
+        b.store_uint(0x6578746e, 32)
+            .unwrap()
+            .store_uint(0, 64)
+            .unwrap()
+            .store_bit(false)
+            .unwrap()
+            .store_bit(true)
+            .unwrap()
+            .store_uint(0x05, 8)
+            .unwrap();
+        assert_eq!(
+            V5R1Request::parse(&b.build().unwrap()),
+            Err(Error::UnsupportedField)
+        );
+    }
+
+    /// The mainnet v5r1 requests read back as requests whose signature
+    /// verifies.
+    #[test]
+    fn v5r1_mainnet_requests_parse() {
+        const FIXTURES: &str = include_str!("testdata/toncenter_mainnet.txt");
+        let fx = |key: &str| {
+            FIXTURES
+                .lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix(": "))
+                .unwrap()
+        };
+        let data = Cell::from_boc_base64(fx("v5_data")).unwrap();
+        let mut s = data.parse();
+        s.skip_bits(1 + 32 + 32).unwrap();
+        let pk = s.load_array::<32>().unwrap();
+        for prefix in ["v5_deploy", "v5_tx"] {
+            let tx = Cell::from_boc_base64(fx(&std::format!("{prefix}_boc"))).unwrap();
+            let in_msg = tx.refs()[0]
+                .parse()
+                .load_maybe_ref()
+                .unwrap()
+                .unwrap()
+                .clone();
+            let msg = Message::from_cell(&in_msg).unwrap();
+            assert_eq!(msg.to_cell().unwrap(), in_msg);
+            let MessageInfo::ExternalIn { dest, .. } = &msg.info else {
+                panic!("not external");
+            };
+            assert_eq!(dest.address(), Some(addr_of(fx("v5_address"))));
+            let r = V5R1Request::parse(&msg.body).unwrap();
+            assert!(matches!(r.auth, V5R1Auth::SignedExternal { .. }));
+            assert!(!r.messages.is_empty());
+            assert!(r.unsigned_body().unwrap().verify(&msg.body, &pk));
+            for m in &r.messages {
+                let parsed = Message::from_cell(&m.message).unwrap();
+                assert!(matches!(parsed.info, MessageInfo::Internal { .. }));
+                assert_eq!(parsed.to_cell().unwrap(), m.message);
+            }
+        }
+    }
+
+    fn addr_of(s: &str) -> Address {
+        s.parse().unwrap()
+    }
+
+    /// ton-core BitReader.spec.ts "should read anycat address": the
+    /// anycast prefix rewrites the account id's first bits.
+    #[test]
+    fn anycast_ton_core() {
+        let mut b = CellBuilder::new();
+        b.store_uint(0b10, 2)
+            .unwrap()
+            .store_bit(true)
+            .unwrap()
+            .store_uint(2, 5)
+            .unwrap()
+            .store_uint(1, 2)
+            .unwrap()
+            .store_int(0, 8)
+            .unwrap()
+            .store_uint(0, 128)
+            .unwrap()
+            .store_uint(1, 128)
+            .unwrap();
+        let cell = b.build().unwrap();
+        let a = MsgAddress::load(&mut cell.parse()).unwrap();
+        assert_eq!(
+            a.address().unwrap().to_string(),
+            "0:4000000000000000000000000000000000000000000000000000000000000001"
+        );
+        let MsgAddress::Std { anycast, .. } = &a else {
+            panic!("not std");
+        };
+        assert_eq!(*anycast, Some(Anycast::new(2, 1).unwrap()));
+        let mut back = CellBuilder::new();
+        a.store(&mut back).unwrap();
+        assert_eq!(back.build().unwrap(), cell);
+        // the plain loader still refuses it
+        assert_eq!(cell.parse().load_address(), Err(Error::UnsupportedField));
+    }
+
+    /// The address kinds of tonutils-go's `TestSlice_LoadAddrVariants`,
+    /// built bit by bit as that test does, read and written back.
+    #[test]
+    fn address_kinds_tonutils() {
+        let ext = MsgAddress::External {
+            bits: std::vec![0xaa, 0xbb, 0xc0],
+            bit_len: 20,
+        };
+        let var = MsgAddress::Var {
+            anycast: None,
+            workchain: -1,
+            bits: std::vec![0xde, 0xad, 0xb0],
+            bit_len: 20,
+        };
+        for a in [&ext, &var] {
+            let mut b = CellBuilder::new();
+            a.store(&mut b).unwrap();
+            let cell = b.build().unwrap();
+            assert_eq!(&MsgAddress::load(&mut cell.parse()).unwrap(), a);
+            assert_eq!(a.address(), None);
+        }
+        // std with anycast: depth 3, prefix 101, workchain 0xff
+        let mut b = CellBuilder::new();
+        b.store_uint(0b10, 2)
+            .unwrap()
+            .store_bit(true)
+            .unwrap()
+            .store_uint(3, 5)
+            .unwrap()
+            .store_uint(0b101, 3)
+            .unwrap()
+            .store_uint(0xff, 8)
+            .unwrap()
+            .store_bytes(&[0xab; 32])
+            .unwrap();
+        let cell = b.build().unwrap();
+        let a = MsgAddress::load(&mut cell.parse()).unwrap();
+        assert_eq!(
+            a,
+            MsgAddress::Std {
+                anycast: Some(Anycast::new(3, 0b101).unwrap()),
+                workchain: -1,
+                hash: [0xab; 32],
+            }
+        );
+        let mut back = CellBuilder::new();
+        a.store(&mut back).unwrap();
+        assert_eq!(back.build().unwrap(), cell);
+        // var with anycast: depth 3, prefix 101, 20 bits, workchain -1
+        let mut b = CellBuilder::new();
+        b.store_uint(0b11, 2)
+            .unwrap()
+            .store_bit(true)
+            .unwrap()
+            .store_uint(3, 5)
+            .unwrap()
+            .store_uint(0b101, 3)
+            .unwrap()
+            .store_uint(20, 9)
+            .unwrap()
+            .store_int(-1, 32)
+            .unwrap()
+            .store_bits(&[0xf0, 0x0d, 0x50], 20)
+            .unwrap();
+        let cell = b.build().unwrap();
+        let a = MsgAddress::load(&mut cell.parse()).unwrap();
+        assert_eq!(
+            a,
+            MsgAddress::Var {
+                anycast: Some(Anycast::new(3, 0b101).unwrap()),
+                workchain: -1,
+                bits: std::vec![0xf0, 0x0d, 0x50],
+                bit_len: 20,
+            }
+        );
+        let mut back = CellBuilder::new();
+        a.store(&mut back).unwrap();
+        assert_eq!(back.build().unwrap(), cell);
+        // bad anycast depths
+        assert!(Anycast::new(0, 0).is_err());
+        assert!(Anycast::new(31, 0).is_err());
+        assert!(Anycast::new(2, 4).is_err());
+        let mut b = CellBuilder::new();
+        b.store_uint(0b10, 2)
+            .unwrap()
+            .store_bit(true)
+            .unwrap()
+            .store_uint(0, 5)
+            .unwrap()
+            .store_zeros(8 + 256)
+            .unwrap();
+        assert_eq!(
+            MsgAddress::load(&mut b.build().unwrap().parse()),
+            Err(Error::InvalidData)
+        );
+    }
+
+    /// A message with `addr_var` and anycast addresses reads and writes
+    /// back, and its normalized hash reads its destination.
+    #[test]
+    fn message_with_var_addresses() {
+        let dest = MsgAddress::Var {
+            anycast: Some(Anycast::new(3, 0b101).unwrap()),
+            workchain: 7,
+            bits: std::vec![0x12, 0x34, 0x50],
+            bit_len: 20,
+        };
+        let info = MessageInfo::ExternalIn {
+            src: MsgAddress::External {
+                bits: std::vec![0xaa],
+                bit_len: 8,
+            },
+            dest: dest.clone(),
+            import_fee: 5,
+        };
+        let m = Message::new(info, uint8_zero_body());
+        let cell = m.to_cell().unwrap();
+        let back = Message::from_cell(&cell).unwrap();
+        assert_eq!(back, m);
+        assert!(super::super::message::normalized_hash(&cell).is_ok());
+        // an internal message may not go to an external address
+        let bad = Message::new(
+            MessageInfo::Internal {
+                ihr_disabled: true,
+                bounce: true,
+                bounced: false,
+                src: MsgAddress::None,
+                dest: MsgAddress::None,
+                value: 0,
+                extra_currencies: None,
+                ihr_fee: 0,
+                fwd_fee: 0,
+                created_lt: 0,
+                created_at: 0,
+            },
+            Cell::empty(),
+        );
+        assert_eq!(
+            Message::from_cell(&bad.to_cell().unwrap()),
+            Err(Error::InvalidAddress)
+        );
+    }
+
+    /// ton-core Message.spec.ts "should handle edge case with extra
+    /// currency": reads and stores back identically.
+    #[test]
+    fn message_extra_currency_ton_core() {
+        let tx = "te6cckEBBwEA3QADs2gB7ix8WDhQdzzFOCf6hmZ2Dzw2vFNtbavUArvbhXqqqmEAMpuMhx8zp7O3wqMokkuyFkklKpftc4Dh9_5bvavmCo-UXR6uVOIGMkCwAAAAAAC3GwLLUHl_4AYCAQCA_____________________________________________________________________________________gMBPAUEAwFDoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOAUACAAAAAAAAAANoAAAAAEIDF-r-4Q";
+        let std: std::string::String = tx
+            .chars()
+            .map(|c| match c {
+                '-' => '+',
+                '_' => '/',
+                c => c,
+            })
+            .collect();
+        let cell = Cell::from_boc_base64(&std).unwrap();
+        let m = Message::from_cell(&cell).unwrap();
+        let MessageInfo::Internal {
+            extra_currencies, ..
+        } = &m.info
+        else {
+            panic!("not internal");
+        };
+        assert!(extra_currencies.is_some());
+        assert!(m.init.is_some());
+        assert_eq!(m.to_cell().unwrap(), cell);
+        let _: Vec<u8> = cell.to_boc();
     }
 }

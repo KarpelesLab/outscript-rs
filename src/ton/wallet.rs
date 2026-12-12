@@ -18,6 +18,15 @@
 //!   out_msg:^MessageRelaxed` (up to 255), the last action in the outer
 //!   cell. External requests must set send mode `+2` (ignore errors), so
 //!   [`WalletV5R1::transfer`] adds it, as ton-core does.
+//!   `has_extended_actions` set, the first extended action follows inline
+//!   and the next ones chain through references ([`ExtendedAction`]: add or
+//!   remove an extension, allow or forbid signatures).
+//!
+//! A v5r1 wallet also takes requests in internal messages: signed ones
+//! (`0x73696e74`, [`WalletV5R1::internal_request`]) and, from one of its
+//! extensions, unsigned ones (`0x6578746e query_id:uint64`,
+//! [`WalletV5R1::extension_request`]). [`V5R1Request::parse`] reads any of
+//! the three.
 //!
 //! The signature covers the hash of the request cell without it
 //! ([`UnsignedBody::signing_hash`]), so the key may sign elsewhere
@@ -28,9 +37,12 @@
 //! (`src/wallets/v4/WalletContractV4.ts`,
 //! `src/wallets/v5r1/WalletContractV5R1.ts`,
 //! `src/wallets/signing/createWalletTransfer.ts`), and
-//! ton-blockchain/wallet-contract-v5 (`contracts/wallet_v5.fc`).
+//! ton-blockchain/wallet-contract-v5 at
+//! 4fab977f4fae3a37c1aac216ed2b7e611a9bc2af (`contracts/wallet_v5.fc`,
+//! `types.tlb`).
 
 use super::address::Address;
+use super::cell::CellSlice;
 use super::cell::{Cell, CellBuilder};
 use super::message::{ExternalMessage, InternalMessage, StateInit};
 pub use crate::Error;
@@ -90,8 +102,19 @@ pub const TESTNET_GLOBAL_ID: i32 = -3;
 /// The op code of a v5r1 request signed for an external message
 /// (`"sign"`).
 pub const V5R1_OP_SIGNED_EXTERNAL: u32 = 0x7369_676e;
+/// The op code of a v5r1 request signed for an internal message
+/// (`"sint"`).
+pub const V5R1_OP_SIGNED_INTERNAL: u32 = 0x7369_6e74;
+/// The op code of a v5r1 request from one of its extensions (`"extn"`).
+pub const V5R1_OP_EXTENSION_ACTION: u32 = 0x6578_746e;
 /// The tag of an `action_send_msg` out action.
 pub const ACTION_SEND_MSG: u32 = 0x0ec3_c86d;
+/// The tag of the v5r1 extended action adding an extension.
+pub const ACTION_ADD_EXTENSION: u8 = 0x02;
+/// The tag of the v5r1 extended action removing an extension.
+pub const ACTION_REMOVE_EXTENSION: u8 = 0x03;
+/// The tag of the v5r1 extended action allowing or forbidding signatures.
+pub const ACTION_SET_SIGNATURE_ALLOWED: u8 = 0x04;
 
 /// Send mode `+1`: pay the forwarding fees from the wallet's balance,
 /// apart from the value.
@@ -383,33 +406,86 @@ impl WalletV5R1 {
         valid_until: u32,
         messages: &[SendMessage],
     ) -> Result<UnsignedBody, Error> {
-        if messages.len() > 255 {
-            return Err(Error::TooLarge);
-        }
+        self.request(seqno, valid_until, messages, &[])
+    }
+
+    /// A signed-external request with extended actions after the
+    /// messages, as [`transfer`](Self::transfer) otherwise. The contract
+    /// only takes [`ExtendedAction::SetSignatureAllowed`] from an
+    /// extension.
+    pub fn request(
+        &self,
+        seqno: u32,
+        valid_until: u32,
+        messages: &[SendMessage],
+        actions: &[ExtendedAction],
+    ) -> Result<UnsignedBody, Error> {
+        self.signed_request(
+            V5R1_OP_SIGNED_EXTERNAL,
+            seqno,
+            valid_until,
+            messages,
+            actions,
+        )
+    }
+
+    /// A request signed for an internal message to the wallet (from any
+    /// sender, which pays its gas): as [`request`](Self::request), but the
+    /// send modes are kept as given.
+    pub fn internal_request(
+        &self,
+        seqno: u32,
+        valid_until: u32,
+        messages: &[SendMessage],
+        actions: &[ExtendedAction],
+    ) -> Result<UnsignedBody, Error> {
+        self.signed_request(
+            V5R1_OP_SIGNED_INTERNAL,
+            seqno,
+            valid_until,
+            messages,
+            actions,
+        )
+    }
+
+    fn signed_request(
+        &self,
+        op: u32,
+        seqno: u32,
+        valid_until: u32,
+        messages: &[SendMessage],
+        actions: &[ExtendedAction],
+    ) -> Result<UnsignedBody, Error> {
         let mut b = CellBuilder::new();
-        b.store_uint(V5R1_OP_SIGNED_EXTERNAL as u128, 32)?
+        b.store_uint(op as u128, 32)?
             .store_uint(self.wallet_id as u128, 32)?
             .store_uint(valid_until as u128, 32)?
             .store_uint(seqno as u128, 32)?;
-        let out_list = if messages.is_empty() {
-            None
+        let force = if op == V5R1_OP_SIGNED_EXTERNAL {
+            SEND_MODE_IGNORE_ERRORS
         } else {
-            let mut list = Cell::empty();
-            for m in messages {
-                let mut c = CellBuilder::new();
-                c.store_ref(list)?
-                    .store_uint(ACTION_SEND_MSG as u128, 32)?
-                    .store_uint((m.mode | SEND_MODE_IGNORE_ERRORS) as u128, 8)?
-                    .store_ref(m.message.clone())?;
-                list = c.build()?;
-            }
-            Some(list)
+            0
         };
-        b.store_maybe_ref(out_list)?.store_bit(false)?;
+        store_inner_request(&mut b, messages, actions, force)?;
         Ok(UnsignedBody {
             signing: b.build()?,
             signature_at_tail: true,
         })
+    }
+
+    /// The body of an internal message from one of the wallet's extensions
+    /// (it needs no signature: the sender is the authority), with the
+    /// messages' send modes as given.
+    pub fn extension_request(
+        query_id: u64,
+        messages: &[SendMessage],
+        actions: &[ExtendedAction],
+    ) -> Result<Cell, Error> {
+        let mut b = CellBuilder::new();
+        b.store_uint(V5R1_OP_EXTENSION_ACTION as u128, 32)?
+            .store_uint(query_id as u128, 64)?;
+        store_inner_request(&mut b, messages, actions, 0)?;
+        b.build()
     }
 
     /// The external message carrying a signed `body` to the wallet, with
@@ -468,4 +544,273 @@ pub fn stablecoin_jetton_wallet_address(
         .store_address(owner)?
         .store_address(master)?;
     StateInit::new(wallet_code.clone(), b.build()?).address(Address::BASECHAIN)
+}
+
+/// An extended action of a v5r1 request (`ExtendedAction` of the
+/// wallet's `types.tlb`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum ExtendedAction {
+    /// `action_add_ext#02 addr:MsgAddressInt`: add an extension (in the
+    /// wallet's workchain).
+    AddExtension(Address),
+    /// `action_delete_ext#03 addr:MsgAddressInt`: remove an extension.
+    RemoveExtension(Address),
+    /// `action_set_signature_auth_allowed#04 allowed:(## 1)`: allow or
+    /// forbid signed requests (only from an extension).
+    SetSignatureAllowed(bool),
+}
+
+impl ExtendedAction {
+    fn store(&self, b: &mut CellBuilder) -> Result<(), Error> {
+        match self {
+            ExtendedAction::AddExtension(a) => {
+                b.store_uint(ACTION_ADD_EXTENSION as u128, 8)?
+                    .store_address(a)?;
+            }
+            ExtendedAction::RemoveExtension(a) => {
+                b.store_uint(ACTION_REMOVE_EXTENSION as u128, 8)?
+                    .store_address(a)?;
+            }
+            ExtendedAction::SetSignatureAllowed(allowed) => {
+                b.store_uint(ACTION_SET_SIGNATURE_ALLOWED as u128, 8)?
+                    .store_bit(*allowed)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn load(s: &mut CellSlice<'_>) -> Result<Self, Error> {
+        let tag = s.load_uint(8)? as u8;
+        let addr = |s: &mut CellSlice<'_>| s.load_address()?.ok_or(Error::InvalidAddress);
+        Ok(match tag {
+            ACTION_ADD_EXTENSION => ExtendedAction::AddExtension(addr(s)?),
+            ACTION_REMOVE_EXTENSION => ExtendedAction::RemoveExtension(addr(s)?),
+            ACTION_SET_SIGNATURE_ALLOWED => ExtendedAction::SetSignatureAllowed(s.load_bit()?),
+            _ => return Err(Error::UnsupportedField),
+        })
+    }
+}
+
+/// Appends a v5r1 `InnerRequest`: the messages as a `Maybe ^OutList` (the
+/// first message deepest), each mode or-ed with `force_mode`, then
+/// `has_other_actions` and the extended actions, the first inline and the
+/// rest chained through references (as ton-org/ton's
+/// `storeOutListExtendedV5R1`).
+pub(super) fn store_inner_request(
+    b: &mut CellBuilder,
+    messages: &[SendMessage],
+    actions: &[ExtendedAction],
+    force_mode: u8,
+) -> Result<(), Error> {
+    if messages.len() > 255 {
+        return Err(Error::TooLarge);
+    }
+    let out_list = if messages.is_empty() {
+        None
+    } else {
+        let mut list = Cell::empty();
+        for m in messages {
+            let mut c = CellBuilder::new();
+            c.store_ref(list)?
+                .store_uint(ACTION_SEND_MSG as u128, 32)?
+                .store_uint((m.mode | force_mode) as u128, 8)?
+                .store_ref(m.message.clone())?;
+            list = c.build()?;
+        }
+        Some(list)
+    };
+    b.store_maybe_ref(out_list)?;
+    let Some((first, rest)) = actions.split_first() else {
+        b.store_bit(false)?;
+        return Ok(());
+    };
+    b.store_bit(true)?;
+    first.store(b)?;
+    let mut tail: Option<Cell> = None;
+    for a in rest.iter().rev() {
+        let mut c = CellBuilder::new();
+        a.store(&mut c)?;
+        if let Some(t) = tail.take() {
+            c.store_ref(t)?;
+        }
+        tail = Some(c.build()?);
+    }
+    if let Some(t) = tail {
+        b.store_ref(t)?;
+    }
+    Ok(())
+}
+
+/// Reads a v5r1 `InnerRequest` (the rest of `s`): the messages, in
+/// order, and the extended actions.
+pub(super) fn load_inner_request(
+    s: &mut CellSlice<'_>,
+) -> Result<(Vec<SendMessage>, Vec<ExtendedAction>), Error> {
+    let mut messages = Vec::new();
+    if let Some(list) = s.load_maybe_ref()? {
+        let mut c = list;
+        loop {
+            let mut l = c.parse();
+            if l.is_empty() {
+                break;
+            }
+            if messages.len() == 255 {
+                return Err(Error::TooLarge);
+            }
+            let prev = l.load_ref()?;
+            if l.load_uint(32)? != ACTION_SEND_MSG as u128 {
+                return Err(Error::UnsupportedField);
+            }
+            let mode = l.load_uint(8)? as u8;
+            let message = l.load_ref()?.clone();
+            l.end_parse()?;
+            messages.push(SendMessage::new(mode, message));
+            c = prev;
+        }
+        if messages.is_empty() {
+            return Err(Error::InvalidData);
+        }
+        messages.reverse();
+    }
+    let mut actions = Vec::new();
+    if s.load_bit()? {
+        let mut cur = s.clone();
+        loop {
+            actions.push(ExtendedAction::load(&mut cur)?);
+            if cur.remaining_refs() == 0 {
+                break;
+            }
+            let next = cur.load_ref()?;
+            cur.end_parse()?;
+            cur = next.parse();
+        }
+        cur.end_parse()?;
+        *s = cur;
+    } else {
+        s.end_parse()?;
+    }
+    Ok((messages, actions))
+}
+
+/// How a v5r1 request is authorized, with its signed fields.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum V5R1Auth {
+    /// A signed request in an external message.
+    SignedExternal {
+        /// The wallet id.
+        wallet_id: u32,
+        /// The unix time it expires at.
+        valid_until: u32,
+        /// The wallet's sequence number it is for.
+        seqno: u32,
+        /// The ed25519 signature.
+        signature: [u8; 64],
+    },
+    /// A signed request in an internal message.
+    SignedInternal {
+        /// The wallet id.
+        wallet_id: u32,
+        /// The unix time it expires at.
+        valid_until: u32,
+        /// The wallet's sequence number it is for.
+        seqno: u32,
+        /// The ed25519 signature.
+        signature: [u8; 64],
+    },
+    /// A request from an extension, in an internal message.
+    Extension {
+        /// Any 64-bit id.
+        query_id: u64,
+    },
+}
+
+/// A v5r1 request body, as read by [`V5R1Request::parse`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct V5R1Request {
+    /// How it is authorized.
+    pub auth: V5R1Auth,
+    /// The messages to send, in order.
+    pub messages: Vec<SendMessage>,
+    /// The extended actions, in order.
+    pub actions: Vec<ExtendedAction>,
+    unsigned: Option<UnsignedBody>,
+}
+
+impl V5R1Request {
+    /// Reads a v5r1 request body: signed external, signed internal or
+    /// from an extension. Fails with [`Error::InvalidData`] for another op
+    /// code, [`Error::UnsupportedField`] for an action the contract does
+    /// not take, and [`Error::TrailingData`] for bits after the request.
+    pub fn parse(body: &Cell) -> Result<Self, Error> {
+        let mut s = body.parse();
+        let op = s.load_uint(32)? as u32;
+        match op {
+            V5R1_OP_EXTENSION_ACTION => {
+                let query_id = s.load_uint(64)? as u64;
+                let (messages, actions) = load_inner_request(&mut s)?;
+                Ok(V5R1Request {
+                    auth: V5R1Auth::Extension { query_id },
+                    messages,
+                    actions,
+                    unsigned: None,
+                })
+            }
+            V5R1_OP_SIGNED_EXTERNAL | V5R1_OP_SIGNED_INTERNAL => {
+                // the signature is the last 512 bits of the root cell
+                let n = body
+                    .bit_len()
+                    .checked_sub(512)
+                    .ok_or(Error::UnexpectedEof)?;
+                let mut sig = body.parse();
+                sig.skip_bits(n)?;
+                let signature = sig.load_array::<64>()?;
+                let mut b = CellBuilder::new();
+                b.store_bits(body.data(), n)?;
+                for r in body.refs() {
+                    b.store_ref(r.clone())?;
+                }
+                let signing = b.build()?;
+                let mut s = signing.parse();
+                s.skip_bits(32)?;
+                let wallet_id = s.load_uint(32)? as u32;
+                let valid_until = s.load_uint(32)? as u32;
+                let seqno = s.load_uint(32)? as u32;
+                let (messages, actions) = load_inner_request(&mut s)?;
+                let auth = if op == V5R1_OP_SIGNED_EXTERNAL {
+                    V5R1Auth::SignedExternal {
+                        wallet_id,
+                        valid_until,
+                        seqno,
+                        signature,
+                    }
+                } else {
+                    V5R1Auth::SignedInternal {
+                        wallet_id,
+                        valid_until,
+                        seqno,
+                        signature,
+                    }
+                };
+                Ok(V5R1Request {
+                    auth,
+                    messages,
+                    actions,
+                    unsigned: Some(UnsignedBody {
+                        signing,
+                        signature_at_tail: true,
+                    }),
+                })
+            }
+            _ => Err(Error::InvalidData),
+        }
+    }
+
+    /// The request without its signature, to check the signature with
+    /// ([`UnsignedBody::verify`]); `None` for an extension's request.
+    pub fn unsigned_body(&self) -> Option<&UnsignedBody> {
+        self.unsigned.as_ref()
+    }
 }

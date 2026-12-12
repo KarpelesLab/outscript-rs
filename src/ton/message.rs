@@ -1,6 +1,8 @@
 //! Messages: `StateInit`, internal messages (TON transfers with a comment,
 //! TEP-74 jetton transfers), external messages and the TEP-467 normalized
-//! message hash.
+//! message hash, and the reading of any message ([`Message`], with every
+//! address kind of [`MsgAddress`]: `addr_none`, `addr_extern`, `addr_std`
+//! and `addr_var`, with anycast).
 //!
 //! The layouts follow `block.tlb`, and where TL-B leaves a choice (a
 //! `StateInit` or a body inline or in a reference) they make ton-core's
@@ -477,4 +479,508 @@ pub fn normalized_hash(message: &Cell) -> Result<[u8; 32], Error> {
         s.to_cell()?
     };
     Ok(normalized_cell(&dest, &body)?.hash())
+}
+
+/// The anycast information of an internal address: the first `depth` bits
+/// of the account id are rewritten with `rewrite_pfx` (`anycast_info$_
+/// depth:(#<= 30) { depth >= 1 } rewrite_pfx:(bits depth)`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct Anycast {
+    /// The prefix length, 1 to 30 bits.
+    pub depth: u8,
+    /// The prefix, in the low `depth` bits.
+    pub rewrite_pfx: u32,
+}
+
+impl Anycast {
+    /// Anycast information; fails with [`Error::InvalidData`] unless
+    /// `depth` is 1 to 30 and `rewrite_pfx` fits in it.
+    pub fn new(depth: u8, rewrite_pfx: u32) -> Result<Self, Error> {
+        if !(1..=30).contains(&depth) || rewrite_pfx >> depth != 0 {
+            return Err(Error::InvalidData);
+        }
+        Ok(Anycast { depth, rewrite_pfx })
+    }
+
+    fn load(s: &mut CellSlice<'_>) -> Result<Option<Anycast>, Error> {
+        if !s.load_bit()? {
+            return Ok(None);
+        }
+        let depth = s.load_uint(5)? as u8;
+        if !(1..=30).contains(&depth) {
+            return Err(Error::InvalidData);
+        }
+        let rewrite_pfx = s.load_uint(depth as usize)? as u32;
+        Ok(Some(Anycast { depth, rewrite_pfx }))
+    }
+
+    fn store(anycast: &Option<Anycast>, b: &mut CellBuilder) -> Result<(), Error> {
+        match anycast {
+            None => {
+                b.store_bit(false)?;
+            }
+            Some(a) => {
+                Anycast::new(a.depth, a.rewrite_pfx)?;
+                b.store_bit(true)?
+                    .store_uint(a.depth as u128, 5)?
+                    .store_uint(a.rewrite_pfx as u128, a.depth as usize)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Any `MsgAddress` of `block.tlb`: `addr_none`, `addr_extern`, and the
+/// internal `addr_std` and `addr_var`, with their optional anycast.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum MsgAddress {
+    /// `addr_none$00`.
+    None,
+    /// `addr_extern$01 len:(## 9) external_address:(bits len)`: the bits,
+    /// left-aligned and zero-padded, and their count.
+    External {
+        /// The address bits.
+        bits: Vec<u8>,
+        /// How many bits.
+        bit_len: u16,
+    },
+    /// `addr_std$10 anycast:(Maybe Anycast) workchain_id:int8
+    /// address:bits256`, as stored (see [`address`](Self::address) for
+    /// the rewritten account).
+    Std {
+        /// The anycast information.
+        anycast: Option<Anycast>,
+        /// The workchain.
+        workchain: i8,
+        /// The account id.
+        hash: [u8; 32],
+    },
+    /// `addr_var$11 anycast:(Maybe Anycast) addr_len:(## 9)
+    /// workchain_id:int32 address:(bits addr_len)`.
+    Var {
+        /// The anycast information.
+        anycast: Option<Anycast>,
+        /// The workchain.
+        workchain: i32,
+        /// The address bits, left-aligned and zero-padded.
+        bits: Vec<u8>,
+        /// How many bits.
+        bit_len: u16,
+    },
+}
+
+impl From<Address> for MsgAddress {
+    fn from(a: Address) -> Self {
+        MsgAddress::Std {
+            anycast: None,
+            workchain: a.workchain,
+            hash: a.hash,
+        }
+    }
+}
+
+/// Reads `n` bits, left-aligned and zero-padded.
+fn load_bits(s: &mut CellSlice<'_>, n: usize) -> Result<Vec<u8>, Error> {
+    if n > s.remaining_bits() {
+        return Err(Error::UnexpectedEof);
+    }
+    let mut out = vec![0u8; n.div_ceil(8)];
+    for i in 0..n {
+        if s.load_bit()? {
+            out[i / 8] |= 0x80 >> (i % 8);
+        }
+    }
+    Ok(out)
+}
+
+impl MsgAddress {
+    /// The standard address, for `addr_std`: with anycast, the account id
+    /// with its first `depth` bits replaced by the rewrite prefix (as
+    /// ton-core's `loadAddress` reads it). `None` for the other kinds.
+    pub fn address(&self) -> Option<Address> {
+        let MsgAddress::Std {
+            anycast,
+            workchain,
+            hash,
+        } = self
+        else {
+            return None;
+        };
+        let mut hash = *hash;
+        if let Some(a) = anycast {
+            for i in 0..a.depth as usize {
+                let bit = a.rewrite_pfx >> (a.depth as usize - 1 - i) & 1 != 0;
+                let mask = 0x80 >> (i % 8);
+                if bit {
+                    hash[i / 8] |= mask;
+                } else {
+                    hash[i / 8] &= !mask;
+                }
+            }
+        }
+        Some(Address::new(*workchain, hash))
+    }
+
+    /// Reads a `MsgAddress`.
+    pub fn load(s: &mut CellSlice<'_>) -> Result<Self, Error> {
+        Ok(match s.load_uint(2)? {
+            0b00 => MsgAddress::None,
+            0b01 => {
+                let bit_len = s.load_uint(9)? as u16;
+                MsgAddress::External {
+                    bits: load_bits(s, bit_len as usize)?,
+                    bit_len,
+                }
+            }
+            0b10 => {
+                let anycast = Anycast::load(s)?;
+                let workchain = s.load_int(8)? as i8;
+                MsgAddress::Std {
+                    anycast,
+                    workchain,
+                    hash: s.load_array()?,
+                }
+            }
+            _ => {
+                let anycast = Anycast::load(s)?;
+                let bit_len = s.load_uint(9)? as u16;
+                let workchain = s.load_int(32)? as i32;
+                MsgAddress::Var {
+                    anycast,
+                    workchain,
+                    bits: load_bits(s, bit_len as usize)?,
+                    bit_len,
+                }
+            }
+        })
+    }
+
+    /// Appends the address. Fails with [`Error::InvalidLength`] if a bit
+    /// count does not fit 9 bits or its bytes.
+    pub fn store(&self, b: &mut CellBuilder) -> Result<(), Error> {
+        match self {
+            MsgAddress::None => {
+                b.store_uint(0b00, 2)?;
+            }
+            MsgAddress::External { bits, bit_len } => {
+                if *bit_len >= 1 << 9 {
+                    return Err(Error::InvalidLength);
+                }
+                b.store_uint(0b01, 2)?
+                    .store_uint(*bit_len as u128, 9)?
+                    .store_bits(bits, *bit_len as usize)?;
+            }
+            MsgAddress::Std {
+                anycast,
+                workchain,
+                hash,
+            } => {
+                b.store_uint(0b10, 2)?;
+                Anycast::store(anycast, b)?;
+                b.store_int(*workchain as i128, 8)?.store_bytes(hash)?;
+            }
+            MsgAddress::Var {
+                anycast,
+                workchain,
+                bits,
+                bit_len,
+            } => {
+                if *bit_len >= 1 << 9 {
+                    return Err(Error::InvalidLength);
+                }
+                b.store_uint(0b11, 2)?;
+                Anycast::store(anycast, b)?;
+                b.store_uint(*bit_len as u128, 9)?
+                    .store_int(*workchain as i128, 32)?
+                    .store_bits(bits, *bit_len as usize)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_internal(&self) -> bool {
+        matches!(self, MsgAddress::Std { .. } | MsgAddress::Var { .. })
+    }
+
+    fn is_external_or_none(&self) -> bool {
+        matches!(self, MsgAddress::None | MsgAddress::External { .. })
+    }
+}
+
+/// The header of a message (`CommonMsgInfo`, or `CommonMsgInfoRelaxed`
+/// where an internal source may be `addr_none`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum MessageInfo {
+    /// `int_msg_info$0`.
+    Internal {
+        /// Instant hypercube routing disabled.
+        ihr_disabled: bool,
+        /// Whether the message bounces on failure.
+        bounce: bool,
+        /// Whether this is a bounced message.
+        bounced: bool,
+        /// The source (`addr_none` in a wallet's outgoing message).
+        src: MsgAddress,
+        /// The destination.
+        dest: MsgAddress,
+        /// The value, in nanotons.
+        value: u128,
+        /// The extra currencies dictionary, if not empty.
+        extra_currencies: Option<Cell>,
+        /// The IHR fee.
+        ihr_fee: u128,
+        /// The forwarding fee.
+        fwd_fee: u128,
+        /// The logical time it was created at.
+        created_lt: u64,
+        /// The unix time it was created at.
+        created_at: u32,
+    },
+    /// `ext_in_msg_info$10`: an inbound external message.
+    ExternalIn {
+        /// The source (`addr_none` or `addr_extern`).
+        src: MsgAddress,
+        /// The destination.
+        dest: MsgAddress,
+        /// The import fee.
+        import_fee: u128,
+    },
+    /// `ext_out_msg_info$11`: an outbound external message (an event).
+    ExternalOut {
+        /// The source.
+        src: MsgAddress,
+        /// The destination (`addr_none` or `addr_extern`).
+        dest: MsgAddress,
+        /// The logical time it was created at.
+        created_lt: u64,
+        /// The unix time it was created at.
+        created_at: u32,
+    },
+}
+
+impl MessageInfo {
+    /// Reads the header; fails with [`Error::InvalidAddress`] for an
+    /// address of the wrong kind (an external destination of an internal
+    /// message, say).
+    pub fn load(s: &mut CellSlice<'_>) -> Result<Self, Error> {
+        let info = if !s.load_bit()? {
+            let ihr_disabled = s.load_bit()?;
+            let bounce = s.load_bit()?;
+            let bounced = s.load_bit()?;
+            let src = MsgAddress::load(s)?;
+            let dest = MsgAddress::load(s)?;
+            let value = s.load_coins()?;
+            let extra_currencies = s.load_maybe_ref()?.cloned();
+            let ihr_fee = s.load_coins()?;
+            let fwd_fee = s.load_coins()?;
+            let created_lt = s.load_uint(64)? as u64;
+            let created_at = s.load_uint(32)? as u32;
+            if !dest.is_internal() || !(src.is_internal() || src == MsgAddress::None) {
+                return Err(Error::InvalidAddress);
+            }
+            MessageInfo::Internal {
+                ihr_disabled,
+                bounce,
+                bounced,
+                src,
+                dest,
+                value,
+                extra_currencies,
+                ihr_fee,
+                fwd_fee,
+                created_lt,
+                created_at,
+            }
+        } else if !s.load_bit()? {
+            let src = MsgAddress::load(s)?;
+            let dest = MsgAddress::load(s)?;
+            let import_fee = s.load_coins()?;
+            if !src.is_external_or_none() || !dest.is_internal() {
+                return Err(Error::InvalidAddress);
+            }
+            MessageInfo::ExternalIn {
+                src,
+                dest,
+                import_fee,
+            }
+        } else {
+            let src = MsgAddress::load(s)?;
+            let dest = MsgAddress::load(s)?;
+            let created_lt = s.load_uint(64)? as u64;
+            let created_at = s.load_uint(32)? as u32;
+            if !(src.is_internal() || src == MsgAddress::None) || !dest.is_external_or_none() {
+                return Err(Error::InvalidAddress);
+            }
+            MessageInfo::ExternalOut {
+                src,
+                dest,
+                created_lt,
+                created_at,
+            }
+        };
+        Ok(info)
+    }
+
+    /// Appends the header.
+    pub fn store(&self, b: &mut CellBuilder) -> Result<(), Error> {
+        match self {
+            MessageInfo::Internal {
+                ihr_disabled,
+                bounce,
+                bounced,
+                src,
+                dest,
+                value,
+                extra_currencies,
+                ihr_fee,
+                fwd_fee,
+                created_lt,
+                created_at,
+            } => {
+                b.store_bit(false)?
+                    .store_bit(*ihr_disabled)?
+                    .store_bit(*bounce)?
+                    .store_bit(*bounced)?;
+                src.store(b)?;
+                dest.store(b)?;
+                b.store_coins(*value)?
+                    .store_maybe_ref(extra_currencies.clone())?
+                    .store_coins(*ihr_fee)?
+                    .store_coins(*fwd_fee)?
+                    .store_uint(*created_lt as u128, 64)?
+                    .store_uint(*created_at as u128, 32)?;
+            }
+            MessageInfo::ExternalIn {
+                src,
+                dest,
+                import_fee,
+            } => {
+                b.store_uint(0b10, 2)?;
+                src.store(b)?;
+                dest.store(b)?;
+                b.store_coins(*import_fee)?;
+            }
+            MessageInfo::ExternalOut {
+                src,
+                dest,
+                created_lt,
+                created_at,
+            } => {
+                b.store_uint(0b11, 2)?;
+                src.store(b)?;
+                dest.store(b)?;
+                b.store_uint(*created_lt as u128, 64)?
+                    .store_uint(*created_at as u128, 32)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The bits and references read from `start` up to `end`, as a cell.
+fn read_between(start: &CellSlice<'_>, end: &CellSlice<'_>) -> Result<Cell, Error> {
+    let bits = start.remaining_bits() - end.remaining_bits();
+    let refs = start.remaining_refs() - end.remaining_refs();
+    let mut t = start.clone();
+    let mut b = CellBuilder::new();
+    for _ in 0..bits {
+        b.store_bit(t.load_bit()?)?;
+    }
+    for _ in 0..refs {
+        b.store_ref(t.load_ref()?.clone())?;
+    }
+    b.build()
+}
+
+/// Any message (`Message Any`, or `MessageRelaxed Any`), as read from a
+/// cell: its header, its `StateInit` and its body, each with where it was
+/// (inline or in a reference) so that [`to_cell`](Self::to_cell) gives
+/// the same cell back.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct Message {
+    /// The header.
+    pub info: MessageInfo,
+    /// The `StateInit` cell, if any.
+    pub init: Option<Cell>,
+    /// Whether the `StateInit` is in a reference.
+    pub init_in_ref: bool,
+    /// The body (an empty cell for none).
+    pub body: Cell,
+    /// Whether the body is in a reference.
+    pub body_in_ref: bool,
+}
+
+impl Message {
+    /// A message with no `StateInit` and `body` inline.
+    pub fn new(info: MessageInfo, body: Cell) -> Self {
+        Message {
+            info,
+            init: None,
+            init_in_ref: false,
+            body,
+            body_in_ref: false,
+        }
+    }
+
+    /// Reads a message cell, any address kind included (`addr_var`,
+    /// anycast). Fails with [`Error::TrailingData`] if a body in a
+    /// reference is followed by more data.
+    pub fn from_cell(cell: &Cell) -> Result<Self, Error> {
+        let mut s = cell.parse();
+        let info = MessageInfo::load(&mut s)?;
+        let (init, init_in_ref) = if s.load_bit()? {
+            if s.load_bit()? {
+                (Some(s.load_ref()?.clone()), true)
+            } else {
+                let start = s.clone();
+                skip_state_init(&mut s)?;
+                (Some(read_between(&start, &s)?), false)
+            }
+        } else {
+            (None, false)
+        };
+        let (body, body_in_ref) = if s.load_bit()? {
+            let b = s.load_ref()?.clone();
+            s.end_parse()?;
+            (b, true)
+        } else {
+            (s.to_cell()?, false)
+        };
+        Ok(Message {
+            info,
+            init,
+            init_in_ref,
+            body,
+            body_in_ref,
+        })
+    }
+
+    /// The message cell.
+    pub fn to_cell(&self) -> Result<Cell, Error> {
+        let mut b = CellBuilder::new();
+        self.info.store(&mut b)?;
+        match &self.init {
+            None => {
+                b.store_bit(false)?;
+            }
+            Some(init) if self.init_in_ref => {
+                b.store_bit(true)?
+                    .store_bit(true)?
+                    .store_ref(init.clone())?;
+            }
+            Some(init) => {
+                b.store_bit(true)?.store_bit(false)?.store_cell(init)?;
+            }
+        }
+        if self.body_in_ref {
+            b.store_bit(true)?.store_ref(self.body.clone())?;
+        } else {
+            b.store_bit(false)?.store_cell(&self.body)?;
+        }
+        b.build()
+    }
 }
