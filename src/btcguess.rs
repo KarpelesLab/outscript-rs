@@ -15,7 +15,8 @@ use crate::pushbytes::parse_push_bytes;
 pub struct ScriptGuess<'a> {
     /// The full public key, if it appears directly in the script.
     pub pubkey: Option<&'a [u8]>,
-    /// The public-key (or script) hash: 20 bytes, or 32 for P2WSH/P2TR.
+    /// The public-key (or script) hash: 20 bytes, or 32 for P2WSH, P2TR and
+    /// Bitcoin Cash P2SH32.
     pub pubkey_hash: Option<InlineBytes<32>>,
 }
 
@@ -42,6 +43,8 @@ pub fn guess_out_script(script: &[u8]) -> ScriptGuess<'_> {
         [0x76, 0xa9, 0x14, h @ .., 0x88, 0xac] if h.len() == 20 => ScriptGuess::hash(h),
         // P2SH: a9 14 <20> 87
         [0xa9, 0x14, h @ .., 0x87] if h.len() == 20 => ScriptGuess::hash(h),
+        // Bitcoin Cash P2SH32: aa 20 <32> 87
+        [0xaa, 0x20, h @ .., 0x87] if h.len() == 32 => ScriptGuess::hash(h),
         // P2PK: 21 <33> ac  OR  41 <65> ac
         [0x21, pk @ .., 0xac] if pk.len() == 33 => ScriptGuess::pubkey(pk),
         [0x41, pk @ .., 0xac] if pk.len() == 65 => ScriptGuess::pubkey(pk),
@@ -114,6 +117,13 @@ mod tests {
         p2tr[..2].copy_from_slice(&[0x51, 0x20]);
         p2tr[2..].copy_from_slice(&h32);
         assert_eq!(&*guess_out_script(&p2tr).pubkey_hash.unwrap(), &h32);
+
+        let mut p2sh32 = [0u8; 35];
+        p2sh32[..2].copy_from_slice(&[0xaa, 0x20]);
+        p2sh32[2..34].copy_from_slice(&h32);
+        p2sh32[34] = 0x87;
+        assert_eq!(&*guess_out_script(&p2sh32).pubkey_hash.unwrap(), &h32);
+        assert_eq!(guess_out_script(&p2sh32[..34]), ScriptGuess::default());
 
         let mut p2pk = [0u8; 35];
         p2pk[0] = 0x21;

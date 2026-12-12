@@ -438,9 +438,12 @@ fn size_from_bits(bits: u8) -> usize {
 /// bytes written. `prefix` may include a trailing colon (e.g.
 /// "bitcoincash:"); the output is `prefix:payload`.
 ///
-/// `version_type` is the 4-bit address type (0 is P2PKH, 1 is P2SH); a value
+/// `version_type` is the 4-bit address type (0 is P2PKH, 1 is P2SH, and
+/// CHIP-2022-02-CashTokens adds 2 and 3, their token-aware forms); a value
 /// above 15 does not fit the version byte and fails with
-/// [`Error::InvalidVersionByte`].
+/// [`Error::InvalidVersionByte`]. The hash is one of the eight sizes the size
+/// bits encode (20, 24, 28, 32, 40, 48, 56 or 64 bytes:
+/// [`Error::InvalidHashLength`] otherwise).
 pub fn cashaddr_encode_to_slice(
     prefix: &str,
     version_type: u8,
@@ -481,7 +484,9 @@ pub fn cashaddr_encode_to_slice(
 
 /// Decodes a Bitcoin Cash CashAddr, verifying the expected prefix, and writes
 /// the hash into `out` (64 bytes always suffice). Returns the type (0 is P2PKH,
-/// 1 is P2SH) and the hash length.
+/// 1 is P2SH, 2 and 3 their token-aware forms) and the hash length, which
+/// must be the one the version byte's size bits give
+/// ([`Error::InvalidHashLength`] otherwise).
 ///
 /// The address may be all lower-case or all upper-case; a mixed-case one is
 /// rejected with [`Error::MixedCase`].
@@ -745,5 +750,126 @@ mod tests {
         assert_eq!(typ, 0);
         let re = cashaddr_encode("bitcoincash:", 0, &hash).unwrap();
         assert_eq!(re, CASHADDR);
+    }
+
+    /// Every vector of the CashAddr test set: the specification's table of
+    /// 160- to 512-bit payloads (types 0, 1 and 15, prefixes `bitcoincash`,
+    /// `bchtest`, `pref` and `prefix`), extended by CHIP-2022-02-CashTokens
+    /// with the token-aware types 2 and 3 and P2SH32. Source:
+    /// bitjson/cashtokens `test-vectors/cashaddr.json` at commit
+    /// 41d2444c17bbfb456d4061953a3ed0e32161571b (a superset of
+    /// bitcoincashorg/bitcoincash.org `spec/cashaddr.md` at commit
+    /// a86ce75cbdce8b14fa90b2315ebc7f0d78e6c9cb).
+    #[test]
+    fn cashaddr_spec_vectors() {
+        let vectors: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../testdata/cashaddr.json")).unwrap();
+        assert_eq!(vectors.len(), 67);
+        for v in vectors {
+            let addr = v["cashaddr"].as_str().unwrap();
+            let typ = v["type"].as_u64().unwrap() as u8;
+            let size = v["payloadSize"].as_u64().unwrap() as usize;
+            let payload = hex::decode(v["payload"].as_str().unwrap()).unwrap();
+            assert_eq!(payload.len(), size, "{addr}");
+            let (prefix, body) = addr.split_once(':').unwrap();
+
+            let mut out = [0u8; 128];
+            let n = cashaddr_encode_to_slice(prefix, typ, &payload, &mut out).unwrap();
+            assert_eq!(&out[..n], addr.as_bytes());
+
+            let mut hash = [0u8; 64];
+            for form in [addr, body, &addr.to_ascii_uppercase()] {
+                assert_eq!(
+                    cashaddr_decode_to_slice(prefix, form, &mut hash),
+                    Ok((typ, size)),
+                    "{form}"
+                );
+                assert_eq!(&hash[..size], &payload[..]);
+            }
+            // the checksum covers the prefix
+            let other = if prefix == "bchtest" {
+                "bchreg"
+            } else {
+                "bchtest"
+            };
+            assert_eq!(
+                cashaddr_decode_to_slice(other, body, &mut hash),
+                Err(Error::InvalidChecksum),
+                "{addr}"
+            );
+
+            // the same payload under every other size bit is rejected
+            let version = (typ << 3) | size_bits(size).unwrap();
+            for bits in 0..8u8 {
+                let bad = (version & !7) | bits;
+                if bad == version {
+                    continue;
+                }
+                let n = encode_with_version_byte(prefix, bad, &payload, &mut out);
+                let forged = core::str::from_utf8(&out[..n]).unwrap();
+                assert_eq!(
+                    cashaddr_decode_to_slice(prefix, forged, &mut hash),
+                    Err(Error::InvalidHashLength),
+                    "{forged}"
+                );
+            }
+            // and so is the reserved high bit
+            let n = encode_with_version_byte(prefix, version | 0x80, &payload, &mut out);
+            let forged = core::str::from_utf8(&out[..n]).unwrap();
+            assert_eq!(
+                cashaddr_decode_to_slice(prefix, forged, &mut hash),
+                Err(Error::InvalidVersionByte),
+                "{forged}"
+            );
+        }
+    }
+
+    /// A CashAddr with an arbitrary version byte (valid checksum).
+    fn encode_with_version_byte(prefix: &str, version: u8, hash: &[u8], out: &mut [u8]) -> usize {
+        let mut w = SliceWriter { out, pos: 0 };
+        w.push_slice(prefix.as_bytes()).unwrap();
+        w.push(b':').unwrap();
+        let mut chk = cashaddr_prefix_polymod(prefix);
+        convert_bits(
+            core::iter::once(version).chain(hash.iter().copied()),
+            8,
+            5,
+            true,
+            |v| {
+                chk = cashaddr_polymod_step(chk, v);
+                w.push(CHARSET[v as usize])
+            },
+        )
+        .unwrap();
+        for _ in 0..8 {
+            chk = cashaddr_polymod_step(chk, 0);
+        }
+        chk ^= 1;
+        for i in 0..8 {
+            w.push(CHARSET[((chk >> (5 * (7 - i))) & 0x1f) as usize])
+                .unwrap();
+        }
+        w.pos
+    }
+
+    /// The checksum vectors of the CashAddr specification (payloads that are
+    /// not valid on purpose): bitcoincash.org `spec/cashaddr.md` at commit
+    /// a86ce75cbdce8b14fa90b2315ebc7f0d78e6c9cb.
+    #[test]
+    fn cashaddr_spec_checksums() {
+        for addr in [
+            "prefix:x64nx6hz",
+            "p:gpf8m4h7",
+            "bitcoincash:qpzry9x8gf2tvdw0s3jn54khce6mua7lcw20ayyn",
+            "bchtest:testnetaddress4d6njnut",
+            "bchreg:555555555555555555555555555555555555555555555udxmlmrz",
+        ] {
+            let (prefix, body) = addr.split_once(':').unwrap();
+            let mut chk = cashaddr_prefix_polymod(prefix);
+            for c in body.bytes() {
+                chk = cashaddr_polymod_step(chk, charset_rev(c).unwrap());
+            }
+            assert_eq!(chk, 1, "{addr}");
+        }
     }
 }

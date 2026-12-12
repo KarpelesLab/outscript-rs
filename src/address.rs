@@ -36,12 +36,40 @@ fn base58_versions(network: &str) -> Option<(u8, u8)> {
         "monacoin" => (0x32, 0x37),
         "electraproto" => (0x37, 0x89),
         "dash" => (0x4c, 0x10),
-        // testnet3, testnet4, signet and regtest share one pair of versions
-        "bitcoin-testnet" | "bitcoin-regtest" => (0x6f, 0xc4),
-        "bitcoin" => (0x00, 0x05),
+        // testnet3, testnet4, signet and regtest share one pair of versions,
+        // and Bitcoin Cash's legacy addresses share Bitcoin's
+        "bitcoin-testnet" | "bitcoin-regtest" | "bitcoin-cash-testnet" | "bitcoin-cash-regtest" => {
+            (0x6f, 0xc4)
+        }
+        "bitcoin" | "bitcoin-cash" => (0x00, 0x05),
         _ => return None,
     })
 }
+
+/// The CashAddr prefix of a Bitcoin Cash network, and the network's
+/// canonical name.
+///
+/// `bitcoin-cash-testnet` (`bchtest`) covers every public test network
+/// (testnet3, testnet4 and chipnet all use it); regtest has its own prefix,
+/// `bchreg`, so it is the separate network `bitcoin-cash-regtest`.
+/// `bitcoincash` is accepted as another name for `bitcoin-cash`.
+#[cfg(feature = "bitcoin")]
+fn cashaddr_network(network: &str) -> Option<(&'static str, &'static str)> {
+    Some(match network {
+        "bitcoin-cash" | "bitcoincash" => ("bitcoincash", "bitcoin-cash"),
+        "bitcoin-cash-testnet" => ("bchtest", "bitcoin-cash-testnet"),
+        "bitcoin-cash-regtest" => ("bchreg", "bitcoin-cash-regtest"),
+        _ => return None,
+    })
+}
+
+/// The CashAddr prefixes and their networks.
+#[cfg(feature = "bitcoin")]
+const CASHADDR_NETWORKS: [(&str, &str); 3] = [
+    ("bitcoincash", "bitcoin-cash"),
+    ("bchtest", "bitcoin-cash-testnet"),
+    ("bchreg", "bitcoin-cash-regtest"),
+];
 
 /// The segwit human-readable part for a network.
 ///
@@ -119,6 +147,11 @@ fn prefixed_base58check(prefix: &[u8], data: &[u8], out: &mut [u8]) -> Result<us
 /// funds sent to such an address can be taken by anyone until a soft fork
 /// gives it a meaning; BIP-350 still asks wallets to accept them as
 /// recipients, for forward compatibility.
+///
+/// On the Bitcoin Cash networks (`bitcoin-cash`, `bitcoin-cash-testnet`,
+/// `bitcoin-cash-regtest`) `p2pkh`, `p2sh` and `p2sh32` (`OP_HASH256
+/// <32 bytes> OP_EQUAL`) render as CashAddr addresses of the plain types (0
+/// and 1); [`encode_cashaddr_to_slice`] renders the token-aware ones.
 #[cfg_attr(
     not(any(feature = "bitcoin", feature = "cardano", feature = "zcash")),
     allow(unused_variables)
@@ -175,13 +208,8 @@ pub fn encode_address_to_slice(
                 [0xa9, 0x14, hash @ .., 0x87] if p2sh && hash.len() == 20 => hash,
                 _ => return Err(Error::InvalidScript),
             };
-            if matches!(network, "bitcoin-cash" | "bitcoincash") {
-                return Ok(bech32::cashaddr_encode_to_slice(
-                    "bitcoincash:",
-                    p2sh as u8,
-                    hash,
-                    out,
-                )?);
+            if cashaddr_network(network).is_some() {
+                return encode_cashaddr_to_slice(script, network, false, out);
             }
             let (pkh, sh) = base58_versions(network).ok_or(Error::UnsupportedNetwork)?;
             Ok(encode_base58_addr_to_slice(
@@ -190,6 +218,12 @@ pub fn encode_address_to_slice(
                 out,
             )?)
         }
+        #[cfg(feature = "bitcoin")]
+        "p2sh32" => match cashaddr_network(network) {
+            Some(_) => encode_cashaddr_to_slice(script, network, false, out),
+            None if cashaddr_script(script).is_some() => Err(Error::UnsupportedNetwork),
+            None => Err(Error::InvalidScript),
+        },
         #[cfg(feature = "bitcoin")]
         "p2wpkh" | "p2wsh" | "p2tr" => {
             // The script must be the exact template of the claimed format:
@@ -221,6 +255,51 @@ pub fn encode_address_to_slice(
         },
         _ => Err(Error::UnsupportedFormat),
     }
+}
+
+/// The CashAddr type (0 for P2PKH, 1 for P2SH) and hash of a P2PKH, P2SH
+/// or P2SH32 output script.
+#[cfg(feature = "bitcoin")]
+fn cashaddr_script(script: &[u8]) -> Option<(u8, &[u8])> {
+    match script {
+        [0x76, 0xa9, 0x14, hash @ .., 0x88, 0xac] if hash.len() == 20 => Some((0, hash)),
+        [0xa9, 0x14, hash @ .., 0x87] if hash.len() == 20 => Some((1, hash)),
+        [0xaa, 0x20, hash @ .., 0x87] if hash.len() == 32 => Some((1, hash)),
+        _ => None,
+    }
+}
+
+/// Renders the CashAddr address of a Bitcoin Cash output script into `out`,
+/// returning the number of (ASCII) bytes written ([`MAX_ADDRESS_LEN`]
+/// bytes always suffice).
+///
+/// `script` is a P2PKH, P2SH or P2SH32 (`OP_HASH256 <32 bytes> OP_EQUAL`)
+/// output script ([`Error::InvalidScript`] otherwise) and `network` one of
+/// `bitcoin-cash` (`bitcoincash:`), `bitcoin-cash-testnet` (`bchtest:`) or
+/// `bitcoin-cash-regtest` (`bchreg:`). With `token_aware` the address has
+/// the CashTokens type (2 for P2PKH, 3 for P2SH, CHIP-2022-02-CashTokens),
+/// telling the sender that its wallet accepts tokens; it pays to the same
+/// script.
+#[cfg(feature = "bitcoin")]
+pub fn encode_cashaddr_to_slice(
+    script: &[u8],
+    network: &str,
+    token_aware: bool,
+    out: &mut [u8],
+) -> Result<usize, Error> {
+    let (prefix, _) = cashaddr_network(network).ok_or(Error::UnsupportedNetwork)?;
+    let (typ, hash) = cashaddr_script(script).ok_or(Error::InvalidScript)?;
+    let typ = if token_aware { typ + 2 } else { typ };
+    Ok(bech32::cashaddr_encode_to_slice(prefix, typ, hash, out)?)
+}
+
+/// The CashAddr address of a Bitcoin Cash output script: see
+/// [`encode_cashaddr_to_slice`].
+#[cfg(all(feature = "alloc", feature = "bitcoin"))]
+pub fn encode_cashaddr(script: &[u8], network: &str, token_aware: bool) -> Result<String, Error> {
+    let mut buf = [0u8; MAX_ADDRESS_LEN];
+    let n = encode_cashaddr_to_slice(script, network, token_aware, &mut buf)?;
+    Ok(String::from_utf8(buf[..n].to_vec()).expect("addresses are ASCII"))
 }
 
 /// Writes the EIP-55 checksummed hex address (`0x...`) for the 20-byte `addr`
@@ -378,6 +457,8 @@ fn network_flags(net: &str) -> &'static [&'static str] {
     match net {
         "bitcoin" => &["bitcoin"],
         "bitcoin-cash" => &["bitcoin-cash"],
+        "bitcoin-cash-testnet" => &["bitcoin-cash-testnet"],
+        "bitcoin-cash-regtest" => &["bitcoin-cash-regtest"],
         "bitcoin-testnet" => &["bitcoin-testnet"],
         "bitcoin-regtest" => &["bitcoin-regtest"],
         "litecoin" => &["litecoin"],
@@ -440,6 +521,83 @@ fn p2sh(hash: &[u8], networks: &'static [&'static str]) -> DecodedAddress {
     DecodedAddress::new("p2sh", &[&[0xa9, 0x14], hash, &[0x87]], networks)
 }
 
+/// A decoded CashAddr address: the output script it pays to, and whether it
+/// is token-aware.
+#[cfg(feature = "bitcoin")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DecodedCashAddr {
+    /// The output script (`p2pkh`, `p2sh` or `p2sh32`) and network.
+    pub address: DecodedAddress,
+    /// Whether the address has a CashTokens type (2 or 3): its wallet
+    /// accepts tokens. CHIP-2022-02-CashTokens asks wallets not to send
+    /// tokens to any other address.
+    pub token_aware: bool,
+}
+
+/// Decodes a Bitcoin Cash CashAddr address, without allocating.
+///
+/// `network` is `bitcoin-cash`, `bitcoin-cash-testnet`,
+/// `bitcoin-cash-regtest` or `"auto"`. The prefix (`bitcoincash:`,
+/// `bchtest:` or `bchreg:`) may be left out: the checksum covers it, so the
+/// address is then tried with the network's prefix (every known prefix for
+/// `"auto"`). All upper-case addresses are accepted, mixed case is not.
+///
+/// The types are those of the CashAddr specification and
+/// CHIP-2022-02-CashTokens: 0 (P2PKH, 20 bytes), 1 (P2SH: 20 bytes, or 32
+/// bytes for P2SH32, `OP_HASH256 <32 bytes> OP_EQUAL`), and their
+/// token-aware forms 2 and 3. Other hash sizes fail with
+/// [`Error::InvalidLength`], other types with
+/// [`Error::UnsupportedAddressVersion`], and size bits that do not match the
+/// payload with a [`bech32`](crate::bech32) error.
+#[cfg(feature = "bitcoin")]
+pub fn decode_cashaddr(network: &str, address: &str) -> Result<DecodedCashAddr, Error> {
+    let wanted = match network {
+        "auto" => None,
+        n => Some(cashaddr_network(n).ok_or(Error::UnsupportedNetwork)?.1),
+    };
+    let explicit = address.split_once(':').map(|(p, _)| p);
+    let mut last = Error::InvalidAddress;
+    for (prefix, net) in CASHADDR_NETWORKS {
+        match explicit {
+            Some(p) if !p.eq_ignore_ascii_case(prefix) => continue,
+            Some(_) if wanted.is_some_and(|w| w != net) => return Err(Error::NetworkMismatch),
+            None if wanted.is_some_and(|w| w != net) => continue,
+            _ => {}
+        }
+        let mut hash = [0u8; 64];
+        match bech32::cashaddr_decode_to_slice(prefix, address, &mut hash) {
+            Ok((typ, len)) => return cashaddr_output(typ, &hash[..len], network_flags(net)),
+            Err(e) => last = e.into(),
+        }
+    }
+    if explicit.is_some() && last == Error::InvalidAddress {
+        // an unknown prefix
+        return Err(Error::UnsupportedNetwork);
+    }
+    Err(last)
+}
+
+/// The output script of a decoded CashAddr type and hash.
+#[cfg(feature = "bitcoin")]
+fn cashaddr_output(
+    typ: u8,
+    hash: &[u8],
+    networks: &'static [&'static str],
+) -> Result<DecodedCashAddr, Error> {
+    let address = match (typ, hash.len()) {
+        (0 | 2, 20) => p2pkh(hash, networks),
+        (1 | 3, 20) => p2sh(hash, networks),
+        (1 | 3, 32) => DecodedAddress::new("p2sh32", &[&[0xaa, 0x20], hash, &[0x87]], networks),
+        (0..=3, _) => return Err(Error::InvalidLength),
+        (t, _) => return Err(Error::UnsupportedAddressVersion(t)),
+    };
+    Ok(DecodedCashAddr {
+        address,
+        token_aware: typ >= 2,
+    })
+}
+
 /// Decodes a Bitcoin-family address for `network`, without allocating. The
 /// special network `"auto"` detects the network from the address.
 ///
@@ -460,12 +618,17 @@ fn p2sh(hash: &[u8], networks: &'static [&'static str]) -> DecodedAddress {
 /// Electraproto addresses may be involved.
 #[cfg(feature = "bitcoin")]
 pub fn decode_bitcoin_based_address(network: &str, address: &str) -> Result<DecodedAddress, Error> {
-    // case 1: explicit bitcoincash: prefix
-    if address.starts_with("bitcoincash:") {
-        if network != "bitcoin-cash" && network != "auto" {
+    // case 1: an explicit CashAddr prefix (bitcoincash:, bchtest:, bchreg:)
+    let bch = cashaddr_network(network).is_some();
+    if let Some((prefix, _)) = address.split_once(':')
+        && let Some((_, net)) = CASHADDR_NETWORKS
+            .iter()
+            .find(|(p, _)| p.eq_ignore_ascii_case(prefix))
+    {
+        if network != "auto" && cashaddr_network(network).map(|(_, n)| n) != Some(*net) {
             return Err(Error::NetworkMismatch);
         }
-        return decode_cashaddr(address);
+        return decode_cashaddr(network, address).map(|d| d.address);
     }
 
     // attempt segwit bech32 decode
@@ -537,29 +700,14 @@ pub fn decode_bitcoin_based_address(network: &str, address: &str) -> Result<Deco
         }
     }
 
-    // bitcoincash: addr missing its prefix
-    if (network == "auto" || network == "bitcoin-cash")
-        && let Ok(a) = decode_cashaddr(address)
+    // a CashAddr address missing its prefix
+    if (network == "auto" || bch)
+        && let Ok(a) = decode_cashaddr(network, address)
     {
-        return Ok(a);
+        return Ok(a.address);
     }
 
     Err(Error::InvalidAddress)
-}
-
-#[cfg(feature = "bitcoin")]
-fn decode_cashaddr(address: &str) -> Result<DecodedAddress, Error> {
-    let mut hash = [0u8; 64];
-    let (typ, len) = bech32::cashaddr_decode_to_slice("bitcoincash:", address, &mut hash)?;
-    // only the 20-byte P2PKH/P2SH forms have an output script here
-    if len != 20 {
-        return Err(Error::InvalidLength);
-    }
-    match typ {
-        0 => Ok(p2pkh(&hash[..20], &["bitcoin-cash"])),
-        1 => Ok(p2sh(&hash[..20], &["bitcoin-cash"])),
-        n => Err(Error::UnsupportedAddressVersion(n)),
-    }
 }
 
 #[cfg(feature = "bitcoin")]
@@ -591,13 +739,7 @@ fn decode_base58_versioned(
             v => Err(Error::UnsupportedAddressVersion(v)),
         };
     }
-    // bitcoin-cash legacy addresses share bitcoin's versions
-    let lookup = if network == "bitcoin-cash" {
-        "bitcoin"
-    } else {
-        network
-    };
-    let (pkh, sh) = base58_versions(lookup).ok_or(Error::UnsupportedNetwork)?;
+    let (pkh, sh) = base58_versions(network).ok_or(Error::UnsupportedNetwork)?;
     let flags = network_flags(network);
     match version {
         v if v == pkh => Ok(p2pkh(hash, flags)),
@@ -1222,6 +1364,222 @@ pub(crate) mod tests {
         );
         assert_eq!(
             encode_address_to_slice("witness_unknown", &[0x52, 0x02, 0, 0], "dogecoin", &mut out),
+            Err(Error::UnsupportedNetwork)
+        );
+    }
+
+    /// The output script a CashAddr type and hash pay to.
+    #[cfg(feature = "bitcoin")]
+    fn cashaddr_vector_script(typ: u8, hash: &[u8]) -> Option<(&'static str, ScriptBytes)> {
+        let mut s = ScriptBytes::new();
+        let name = match (typ, hash.len()) {
+            (0 | 2, 20) => {
+                s.extend_from_slice(&[0x76, 0xa9, 0x14]).unwrap();
+                s.extend_from_slice(hash).unwrap();
+                s.extend_from_slice(&[0x88, 0xac]).unwrap();
+                "p2pkh"
+            }
+            (1 | 3, 20) => {
+                s.extend_from_slice(&[0xa9, 0x14]).unwrap();
+                s.extend_from_slice(hash).unwrap();
+                s.extend_from_slice(&[0x87]).unwrap();
+                "p2sh"
+            }
+            (1 | 3, 32) => {
+                s.extend_from_slice(&[0xaa, 0x20]).unwrap();
+                s.extend_from_slice(hash).unwrap();
+                s.extend_from_slice(&[0x87]).unwrap();
+                "p2sh32"
+            }
+            _ => return None,
+        };
+        Some((name, s))
+    }
+
+    /// Every vector of the CashAddr test set (the specification's table,
+    /// extended with the token-aware types 2 and 3 and P2SH32 by
+    /// CHIP-2022-02-CashTokens): bitjson/cashtokens
+    /// `test-vectors/cashaddr.json` at commit
+    /// 41d2444c17bbfb456d4061953a3ed0e32161571b. Those of the three Bitcoin
+    /// Cash networks with an output script decode to it and render back;
+    /// the rest (other sizes, type 15, other prefixes) are refused.
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn cashaddr_vectors_decode_to_scripts() {
+        let vectors: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../testdata/cashaddr.json")).unwrap();
+        let mut decoded = 0;
+        for v in vectors {
+            let addr = v["cashaddr"].as_str().unwrap();
+            let typ = v["type"].as_u64().unwrap() as u8;
+            let hash = hex::decode(v["payload"].as_str().unwrap()).unwrap();
+            let (prefix, body) = addr.split_once(':').unwrap();
+            let Some((_, net)) = CASHADDR_NETWORKS.iter().find(|(p, _)| *p == prefix) else {
+                assert_eq!(
+                    decode_cashaddr("auto", addr),
+                    Err(Error::UnsupportedNetwork),
+                    "{addr}"
+                );
+                assert_eq!(
+                    decode_bitcoin_based_address("auto", addr),
+                    Err(Error::InvalidAddress),
+                    "{addr}"
+                );
+                continue;
+            };
+            let got = decode_cashaddr("auto", addr);
+            let Some((name, script)) = cashaddr_vector_script(typ, &hash) else {
+                let want = if typ <= 3 {
+                    Error::InvalidLength
+                } else {
+                    Error::UnsupportedAddressVersion(typ)
+                };
+                assert_eq!(got, Err(want), "{addr}");
+                assert_eq!(decode_bitcoin_based_address(net, addr), Err(want), "{addr}");
+                continue;
+            };
+            decoded += 1;
+            let got = got.unwrap();
+            assert_eq!(got.token_aware, typ >= 2, "{addr}");
+            assert_eq!(got.address.format, name, "{addr}");
+            assert_eq!(got.address.script, script, "{addr}");
+            assert_eq!(got.address.networks, &[*net], "{addr}");
+            // the same through the generic decoder, with or without the
+            // prefix, and in upper case
+            let upper = addr.to_ascii_uppercase();
+            for (n, form) in [
+                ("auto", addr),
+                (net, addr),
+                (net, body),
+                ("auto", body),
+                (net, &upper),
+            ] {
+                let d = decode_bitcoin_based_address(n, form).unwrap();
+                assert_eq!(d, got.address, "{n} {form}");
+            }
+            // a different Bitcoin Cash network is refused
+            let other = if *net == "bitcoin-cash" {
+                "bitcoin-cash-testnet"
+            } else {
+                "bitcoin-cash"
+            };
+            assert_eq!(
+                decode_bitcoin_based_address(other, addr),
+                Err(Error::NetworkMismatch)
+            );
+            assert_eq!(
+                decode_bitcoin_based_address("bitcoin", addr),
+                Err(Error::NetworkMismatch)
+            );
+            assert!(decode_bitcoin_based_address(other, body).is_err());
+
+            // rendering
+            let mut out = [0u8; MAX_ADDRESS_LEN];
+            let n = encode_cashaddr_to_slice(&script, net, typ >= 2, &mut out).unwrap();
+            assert_eq!(&out[..n], addr.as_bytes());
+            if typ < 2 {
+                let n = encode_address_to_slice(name, &script, net, &mut out).unwrap();
+                assert_eq!(&out[..n], addr.as_bytes());
+            }
+        }
+        assert_eq!(decoded, 36);
+    }
+
+    /// The legacy-to-CashAddr translation table of the CashAddr
+    /// specification (bitcoincashorg/bitcoincash.org `spec/cashaddr.md` at
+    /// commit a86ce75cbdce8b14fa90b2315ebc7f0d78e6c9cb).
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn cashaddr_legacy_translation() {
+        for (legacy, cash) in [
+            (
+                "1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu",
+                "bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a",
+            ),
+            (
+                "1KXrWXciRDZUpQwQmuM1DbwsKDLYAYsVLR",
+                "bitcoincash:qr95sy3j9xwd2ap32xkykttr4cvcu7as4y0qverfuy",
+            ),
+            (
+                "16w1D5WRVKJuZUsSRzdLp9w3YGcgoxDXb",
+                "bitcoincash:qqq3728yw0y47sqn6l2na30mcw6zm78dzqre909m2r",
+            ),
+            (
+                "3CWFddi6m4ndiGyKqzYvsFYagqDLPVMTzC",
+                "bitcoincash:ppm2qsznhks23z7629mms6s4cwef74vcwvn0h829pq",
+            ),
+            (
+                "3LDsS579y7sruadqu11beEJoTjdFiFCdX4",
+                "bitcoincash:pr95sy3j9xwd2ap32xkykttr4cvcu7as4yc93ky28e",
+            ),
+            (
+                "31nwvkZwyPdgzjBJZXfDmSWsC4ZLKpYyUw",
+                "bitcoincash:pqq3728yw0y47sqn6l2na30mcw6zm78dzq5ucqzc37",
+            ),
+        ] {
+            let a = decode_bitcoin_based_address("bitcoin-cash", legacy).unwrap();
+            let b = decode_bitcoin_based_address("bitcoin-cash", cash).unwrap();
+            assert_eq!(a, b, "{legacy}");
+            let mut out = [0u8; MAX_ADDRESS_LEN];
+            let n = encode_address_to_slice(a.format, &a.script, "bitcoin-cash", &mut out).unwrap();
+            assert_eq!(&out[..n], cash.as_bytes());
+        }
+    }
+
+    /// The Bitcoin Cash test networks: `bchtest` and `bchreg` CashAddr
+    /// prefixes, and the testnet base58 versions for legacy addresses.
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn cashaddr_test_networks() {
+        let hash = [0x5a; 20];
+        let mut p2pkh_script = [0u8; 25];
+        p2pkh_script[..3].copy_from_slice(&[0x76, 0xa9, 0x14]);
+        p2pkh_script[3..23].copy_from_slice(&hash);
+        p2pkh_script[23..].copy_from_slice(&[0x88, 0xac]);
+        let mut out = [0u8; MAX_ADDRESS_LEN];
+        for (net, prefix) in [
+            ("bitcoin-cash", "bitcoincash:q"),
+            ("bitcoin-cash-testnet", "bchtest:q"),
+            ("bitcoin-cash-regtest", "bchreg:q"),
+        ] {
+            let n = encode_address_to_slice("p2pkh", &p2pkh_script, net, &mut out).unwrap();
+            let addr = core::str::from_utf8(&out[..n]).unwrap();
+            assert!(addr.starts_with(prefix), "{addr}");
+            let d = decode_bitcoin_based_address("auto", addr).unwrap();
+            assert_eq!((d.format, d.networks), ("p2pkh", &[net][..]));
+            assert_eq!(&d.script[..], &p2pkh_script[..]);
+        }
+        // legacy testnet addresses on the Bitcoin Cash test networks
+        let n =
+            encode_address_to_slice("p2pkh", &p2pkh_script, "bitcoin-testnet", &mut out).unwrap();
+        let legacy = core::str::from_utf8(&out[..n]).unwrap();
+        for net in ["bitcoin-cash-testnet", "bitcoin-cash-regtest"] {
+            let d = decode_bitcoin_based_address(net, legacy).unwrap();
+            assert_eq!((d.format, d.networks), ("p2pkh", &[net][..]));
+        }
+        // p2sh32 has no address outside Bitcoin Cash
+        let mut p2sh32 = [0u8; 35];
+        p2sh32[..2].copy_from_slice(&[0xaa, 0x20]);
+        p2sh32[34] = 0x87;
+        assert_eq!(
+            encode_address_to_slice("p2sh32", &p2sh32, "bitcoin", &mut out),
+            Err(Error::UnsupportedNetwork)
+        );
+        assert_eq!(
+            encode_address_to_slice("p2sh32", &p2sh32[..34], "bitcoin-cash", &mut out),
+            Err(Error::InvalidScript)
+        );
+        assert_eq!(
+            encode_cashaddr_to_slice(&p2sh32, "bitcoin", true, &mut out),
+            Err(Error::UnsupportedNetwork)
+        );
+        // an unknown prefix is no CashAddr network
+        assert_eq!(
+            decode_cashaddr("auto", "prefix:qr6m7j9njldwwzlg9v7v53unlr4jkmx6eylep8ekg2"),
+            Err(Error::UnsupportedNetwork)
+        );
+        assert_eq!(
+            decode_cashaddr("bitcoin", "qr6m7j9njldwwzlg9v7v53unlr4jkmx6eylep8ekg2"),
             Err(Error::UnsupportedNetwork)
         );
     }

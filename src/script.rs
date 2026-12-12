@@ -315,7 +315,11 @@ pub fn formats_per_network(network: &str) -> Option<&'static [&'static str]> {
             "p2pkh",
         ]),
         #[cfg(feature = "bitcoin")]
-        "bitcoin-cash" => Some(&["p2puk", "p2pk", "p2pukh", "p2pkh"]),
+        // Bitcoin Cash, its test networks (testnet3, testnet4 and chipnet:
+        // `bchtest`) and regtest (`bchreg`)
+        "bitcoin-cash" | "bitcoin-cash-testnet" | "bitcoin-cash-regtest" => {
+            Some(&["p2puk", "p2pk", "p2pukh", "p2pkh"])
+        }
         #[cfg(feature = "bitcoin")]
         // Litecoin activated taproot (with MWEB) in 2022. The other segwit
         // networks (Namecoin, Monacoin, Electraproto) encode p2tr addresses

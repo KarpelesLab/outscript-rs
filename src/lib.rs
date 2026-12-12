@@ -297,6 +297,8 @@ mod sink;
 #[cfg(feature = "bitcoin")]
 pub use address::decode_bitcoin_based_address;
 pub use address::{DecodedAddress, encode_address_to_slice, encode_base58_addr_to_slice};
+#[cfg(feature = "bitcoin")]
+pub use address::{DecodedCashAddr, decode_cashaddr, encode_cashaddr_to_slice};
 #[cfg(feature = "evm")]
 pub use address::{decode_evm_address, eip55_to_slice};
 #[cfg(feature = "bitcoin")]

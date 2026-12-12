@@ -79,7 +79,7 @@ impl Out {
             #[cfg(feature = "bitcoin")]
             "p2pk" | "p2puk" => parse_push_bytes(&self.raw).map(|(pub_, _)| hash160(pub_).to_vec()),
             #[cfg(feature = "bitcoin")]
-            "p2sh" => self
+            "p2sh" | "p2sh32" => self
                 .raw
                 .get(1..)
                 .and_then(parse_push_bytes)
@@ -113,6 +113,9 @@ impl core::fmt::Display for Out {
 /// Native segwit outputs are `p2wpkh`, `p2wsh` and `p2tr`; any other
 /// witness program of version 1 to 16 and 2 to 40 bytes is
 /// `witness_unknown`, whose [`Out::address`] is its BIP-350 bech32m address.
+///
+/// Bitcoin Cash's `OP_HASH256 <32 bytes> OP_EQUAL` is `p2sh32` (its address
+/// is a CashAddr P2SH one with a 256-bit hash).
 #[cfg(feature = "bitcoin")]
 pub fn guess_out(script: &[u8], pubkey_hint: Option<&PubKey>) -> Out {
     if script.is_empty() {
@@ -173,6 +176,12 @@ pub fn guess_out(script: &[u8], pubkey_hint: Option<&PubKey>) -> Out {
         }
     } else if last == 0x87 {
         // OP_EQUAL (likely P2SH)
+        if let [0xaa, 0x20, h @ .., 0x87] = script
+            && h.len() == 32
+        {
+            // Bitcoin Cash P2SH32: OP_HASH256 <32> OP_EQUAL
+            return Out::make("p2sh32", script.to_vec(), &[]);
+        }
         if let Some((v, _)) = parse_push_bytes(&script[1..]) {
             let mut rebuilt = vec![0xa9];
             rebuilt.extend_from_slice(&push_bytes(v));
@@ -261,6 +270,35 @@ mod tests {
         }
         assert_eq!(guess_out(&[0x00], None).name, "invalid");
         assert_eq!(guess_out(&[0x51], None).name, "invalid");
+    }
+
+    /// Bitcoin Cash P2SH32 (CHIP-2022-05-Pay-to-Script-Hash-32): recognized
+    /// by its exact template, with its 32-byte hash and CashAddr address
+    /// (the CashTokens CHIP's `bitcoincash:pvqq...` vector).
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn guess_out_p2sh32() {
+        let hash = hex::decode("0000000000000000000000000000123456789000000000000000000000000000")
+            .unwrap();
+        let mut s = vec![0xaa, 0x20];
+        s.extend_from_slice(&hash);
+        s.push(0x87);
+        let out = guess_out(&s, None);
+        assert_eq!(out.name, "p2sh32");
+        assert_eq!(out.hash(), Some(hash));
+        let addr = "bitcoincash:pvqqqqqqqqqqqqqqqqqqqqqqzg69v7ysqqqqqqqqqqqqqqqqqqqqqpkp7fqn0";
+        assert_eq!(out.address(&["bitcoin-cash"]).unwrap(), addr);
+        let back = crate::parse_bitcoin_based_address("auto", addr).unwrap();
+        assert_eq!((back.name.as_str(), back.bytes()), ("p2sh32", &s[..]));
+        assert_eq!(
+            out.address(&["bitcoin"]),
+            Err(crate::Error::UnsupportedNetwork)
+        );
+        // other lengths and opcodes are not p2sh32
+        assert_eq!(guess_out(&s[1..], None).name, "invalid");
+        let mut wrong = s.clone();
+        wrong[1] = 0x21;
+        assert_eq!(guess_out(&wrong, None).name, "invalid");
     }
 
     /// BIP-350's valid scriptPubKeys, v1 and v16 programs of unusual
