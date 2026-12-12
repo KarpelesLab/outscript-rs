@@ -122,6 +122,10 @@
 //!   root key, and the SHAKE256 DRNG). With `alloc` and `bitcoin`, also
 //!   `descriptor`: BIP-380 output script descriptors (no miniscript).
 //!
+//! With `alloc`, `uri` parses and builds payment request URIs, each scheme
+//! with its chain: BIP-21/BIP-321 (`bitcoin`), EIP-681 (`evm`), ZIP-321
+//! (`zcash`), `monero:` (`monero`) and Solana Pay (`solana`).
+//!
 //! Without a feature of their own: [`bip44`] (BIP-44/49/84/86 and CIP-1852
 //! paths, SLIP-44 coin types) is always built, and `slip10` (SLIP-10 Ed25519
 //! derivation, the Solana/Stellar/Sui wallet keys) comes with `ed25519`.
@@ -298,6 +302,17 @@ pub mod reward;
 pub mod rlp;
 #[cfg(any(feature = "evm", feature = "tron"))]
 pub mod u256;
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "bitcoin",
+        feature = "evm",
+        feature = "zcash",
+        feature = "monero",
+        feature = "solana"
+    )
+))]
+pub mod uri;
 
 #[cfg(feature = "bitcoin")]
 mod btcamount;
