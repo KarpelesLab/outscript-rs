@@ -828,3 +828,53 @@ mod multisigs {
         assert_eq!(MultisigPublicKey::from_bcs(&b), Err(Error::TrailingData));
     }
 }
+
+/// Sui mainnet transactions fetched on 2026-12-13 from
+/// `https://graphql.mainnet.sui.io/graphql` (`transaction(digest:)`:
+/// digest, sender, `transactionBcs`, `signatures`), one signature each.
+#[cfg(feature = "alloc")]
+mod mainnet_signatures {
+    use super::super::multisig::*;
+    use super::super::tx::TransactionData;
+    use super::*;
+
+    fn check(text: &str) -> (GenericSignature, Address) {
+        let mut l = text.lines();
+        let (digest, sender, tx, sig) = (
+            l.next().unwrap(),
+            l.next().unwrap(),
+            l.next().unwrap(),
+            l.next().unwrap(),
+        );
+        let data = TransactionData::from_base64(tx).unwrap();
+        assert_eq!(data.to_base64(), tx);
+        assert_eq!(data.digest().to_string(), digest);
+        let sender: Address = sender.parse().unwrap();
+        assert_eq!(data.sender, sender);
+        let g: GenericSignature = sig.parse().unwrap();
+        assert_eq!(g.to_string(), sig);
+        (g, sender)
+    }
+
+    #[test]
+    fn zklogin() {
+        let (g, sender) = check(include_str!("testdata/mainnet-zklogin"));
+        assert_eq!(g.address().unwrap(), sender);
+        let GenericSignature::ZkLogin(z) = &g else {
+            panic!("zkLogin")
+        };
+        assert!(z.iss().unwrap().starts_with("https://"));
+        assert!(z.ephemeral_signature().is_ok());
+        assert_eq!(g.verify_transaction(&[]), Err(Error::UnsupportedScheme));
+    }
+
+    #[test]
+    fn mldsa65() {
+        // the sender is not the key's own address (BLAKE2b-256 of 0x07 and
+        // the key); presumably an address alias, not checked here
+        let (g, sender) = check(include_str!("testdata/mainnet-mldsa65"));
+        assert!(matches!(g, GenericSignature::MlDsa65(_)));
+        assert_ne!(g.address().unwrap(), sender);
+        assert_eq!(g.verify_transaction(&[]), Err(Error::UnsupportedScheme));
+    }
+}
