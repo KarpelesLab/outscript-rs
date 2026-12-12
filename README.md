@@ -261,6 +261,48 @@ psbt.set_tap_merkle_root(0, &root, &mut out)?;
 psbt.add_tap_leaf_script(0, &control_block[..n], &leaf_b, &mut out)?;
 ```
 
+### MuSig2 (BIP-327, BIP-373)
+
+The `musig2` module (`bitcoin`) implements MuSig2 without a heap: key sorting
+and aggregation, plain and x-only tweaks (BIP-328 derivation from the
+aggregate key, the BIP-341 taproot tweak), nonce generation and aggregation,
+partial signing and verification, signature aggregation and
+`deterministic_sign`. The secret nonce is consumed by signing, cannot be
+cloned, and is wiped on drop. The result is an ordinary BIP-340 signature for
+the (tweaked) aggregate key. It passes every BIP-327 test vector.
+
+```rust
+use outscript::musig2::{KeyAggContext, SessionContext, Tweak, nonce_agg, nonce_gen};
+
+let agg = KeyAggContext::new(&pubkeys)?; // sort them first with key_sort if agreed
+let tweaks = [Tweak::taproot(&agg.xonly_pubkey(), None)];
+// round 1: `rand` must be fresh randomness for every nonce
+let (secnonce, pubnonce) = nonce_gen(&rand, Some(&sk), &my_pk, None, Some(&sighash), None)?;
+let aggnonce = nonce_agg(&all_pubnonces)?;
+// round 2
+let session = SessionContext::new(&aggnonce, &pubkeys, &tweaks, &sighash)?;
+let psig = session.sign(secnonce, &sk)?;
+let sig = session.partial_sig_agg(&all_psigs)?; // a BIP-340 signature
+```
+
+In PSBTs, BIP-373's participant keys, public nonces and partial signatures
+are parsed, validated and combined. `Psbt::musig2_sessions` finds what an
+input needs signed (key path or script leaf, with derivation and the taproot
+tweak); `add_musig2_nonce` and `add_musig2_partial_sig` run a participant's
+two rounds, and `musig2_aggregate_to_slice` writes the final
+`PSBT_IN_TAP_KEY_SIG` / `PSBT_IN_TAP_SCRIPT_SIG` for the finalizer. The
+BIP-373 vectors' partial signatures, made by Bitcoin Core, verify and
+aggregate to the vectors' signatures.
+
+```rust
+let session = psbt.musig2_sessions(0)?.next().unwrap();
+let (psbt, secnonce) = psbt.add_musig2_nonce_to_vec(0, &session, &key, &rand)?;
+// ... once every participant's nonce is in:
+let psbt = Psbt::parse(&psbt)?.add_musig2_partial_sig_to_vec(0, &session, &key, secnonce)?;
+// ... once every partial signature is in:
+let (psbt, added) = Psbt::parse(&psbt)?.musig2_aggregate_to_vec()?;
+```
+
 ### Signed messages
 
 `btcmessage` implements Bitcoin's `signmessage` / `verifymessage`: the
@@ -378,10 +420,11 @@ Decoding enforces BIP-32's validity rules (all of its test vector 5), and
 
 The `descriptor` module (`bitcoin` + `bip32` + `alloc`) parses, writes and
 derives BIP-380 descriptors: `pk`, `pkh`, `wpkh`, `sh`, `wsh`, `multi`,
-`sortedmulti`, `combo`, `raw`, `addr` and `tr` with script trees (leaves:
-`pk`, `pkh`, `multi_a`, `sortedmulti_a`), keys with origins, `/*` ranges and
-BIP-389 `/<0;1>` multipath steps, with the descriptor checksum. Miniscript is
-not supported: its fragments are rejected with an error.
+`sortedmulti`, `combo`, `raw`, `addr`, `rawtr` and `tr` with script trees
+(leaves: `pk`, `pkh`, `multi_a`, `sortedmulti_a`), keys with origins, `/*`
+ranges, BIP-389 `/<0;1>` multipath steps and BIP-390 `musig(...)` keys (with
+`/NUM/*` derivation from the aggregate), with the descriptor checksum.
+Miniscript is not supported: its fragments are rejected with an error.
 
 ```rust
 use outscript::descriptor::Descriptor;
@@ -924,7 +967,7 @@ from `purecrypto`. All chains are enabled by default.
 
 | Feature | Enables | Curve |
 |---------|---------|-------|
-| `bitcoin` | Bitcoin-family scripts and addresses, `btcraw`, `BtcTx`, PSBT, signed messages (`btcmessage`), silent payments (`silentpayments`), script guessing, `BtcAmount`, block rewards | `secp256k1` |
+| `bitcoin` | Bitcoin-family scripts and addresses, `btcraw`, `BtcTx`, PSBT, MuSig2 (`musig2`), signed messages (`btcmessage`), silent payments (`silentpayments`), script guessing, `BtcAmount`, block rewards | `secp256k1` |
 | `evm` | EIP-55 addresses, `evmraw`, ABI helpers, the 256-bit `U256`/`I256`, signed messages and typed data (`evmmessage`: EIP-191, EIP-712), and with `alloc` `EvmTx` and the dynamic ABI encoder (`AbiValue`, `AbiBuffer`, `evm_call`) | `secp256k1` |
 | `solana` | addresses, program-derived addresses, `SolanaTx` | `ed25519` |
 | `cardano` | Shelley addresses, BIP32-Ed25519 derivation, `CardanoTx` | `ed25519` |
@@ -1031,7 +1074,8 @@ Without `alloc` you still get:
 - **Scripts and addresses** — `generate_script` for every built-in format,
   `encode_address_to_slice` to render them, and `decode_*_address` to parse
   Bitcoin-family, EVM, Tron, Massa, Solana and Cardano addresses.
-- **Transaction signing** — `psbt::Psbt` (the full BIP-174 workflow),
+- **Transaction signing** — `psbt::Psbt` (the full BIP-174 workflow, and
+  BIP-373 MuSig2 signing), `musig2` (BIP-327 MuSig2),
   `btcraw::RawTx` (legacy, BIP-143, taproot and unified sighashes,
   serialization, txid), `zcashtx::ZcashTx` (v5 and v6 serialization, ZIP-244 ids
   and sighashes, signing), `trontx::TronTx` (protobuf encoding and parsing,

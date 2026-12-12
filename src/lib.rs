@@ -41,6 +41,7 @@
 //!   Namecoin, Monacoin, Dash, Bitcoin Cash, Electraproto) — scripts,
 //!   addresses, `btcraw`, `psbt`, `taproot` (script trees and control
 //!   blocks), `silentpayments` (BIP-352 addresses, sending and scanning),
+//!   `musig2` (BIP-327 MuSig2, with BIP-373 PSBT signing),
 //!   `btcmessage` (`signmessage`/`verifymessage` signed messages
 //!   with BIP-137 headers, and BIP-322 generic signed messages, which sign
 //!   and verify with `alloc`), `btcguess`, `BtcAmount`, (with
@@ -120,7 +121,8 @@
 //!   base58check forms. Implies `secp256k1`. With it comes `bip85`
 //!   (deterministic entropy: BIP-39 mnemonics, WIF, xprv and hex from one
 //!   root key, and the SHAKE256 DRNG). With `alloc` and `bitcoin`, also
-//!   `descriptor`: BIP-380 output script descriptors (no miniscript).
+//!   `descriptor`: BIP-380 output script descriptors, with BIP-390
+//!   `musig()` keys (no miniscript).
 //!
 //! With `alloc`, `uri` parses and builds payment request URIs, each scheme
 //! with its chain: BIP-21/BIP-321 (`bitcoin`), EIP-681 (`evm`), ZIP-321
@@ -162,7 +164,8 @@
 //! - transaction signing: `btcraw` (legacy, BIP-143 and every BIP-341 taproot
 //!   sighash, serialization, txid), `taproot` (script trees, merkle roots and
 //!   control blocks), `psbt` (BIP-174 creator, updater, signer, combiner,
-//!   finalizer and extractor, including taproot script paths) and `evmraw`
+//!   finalizer and extractor, including taproot script paths, and BIP-373
+//!   MuSig2 signing), `musig2` (BIP-327 MuSig2) and `evmraw`
 //!   (legacy/EIP-2930/EIP-1559 signing, encoding, hashing and sender
 //!   recovery; EIP-7702 authorizations), `zcashtx` (v5/v6 transaction serialization, ZIP-244 ids and
 //!   sighashes, signing), `trontx` (protobuf encoding and parsing, ids,

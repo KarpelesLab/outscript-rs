@@ -27,7 +27,7 @@
 //!   `rawtr()`, as the internal key or in leaves: the participants (compressed
 //!   keys, which may be extended keys with their own derivation) are derived,
 //!   sorted with BIP-327's `KeySort` and aggregated
-//!   ([`musig2`](crate::musig2)). `musig(...)/NUM/.../*` derives from the
+//!   ([`musig2`]). `musig(...)/NUM/.../*` derives from the
 //!   aggregate's BIP-328 synthetic xpub (unhardened steps only, with
 //!   extended participants that have no wildcard or multipath step of
 //!   their own); breaking those rules fails with [`DescriptorError::Musig`],
