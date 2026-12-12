@@ -337,7 +337,7 @@ pub use evmraw::EvmAuthorization;
 #[cfg(all(feature = "alloc", feature = "evm"))]
 pub use evmraw::EvmTxType;
 #[cfg(all(feature = "alloc", feature = "evm"))]
-pub use evmtx::EvmTx;
+pub use evmtx::{EvmBlobSidecar, EvmTx};
 #[cfg(feature = "alloc")]
 pub use insertable::{Format, Insertable};
 #[cfg(all(feature = "alloc", feature = "massa"))]

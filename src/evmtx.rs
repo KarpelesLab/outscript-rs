@@ -1,11 +1,16 @@
 //! EVM transactions: legacy, EIP-2930, EIP-1559, EIP-4844 and EIP-7702.
 //! Build, sign, serialize, parse and recover sender. Port of `evmtx.go`.
 //!
-//! An EIP-4844 transaction is handled in its canonical form, the one that is
-//! signed, hashed and included in blocks: it names its blobs by their
-//! versioned hashes. The network form that `eth_sendRawTransaction` takes
-//! also carries the blobs, their KZG commitments and proofs; it is not built
-//! or parsed here.
+//! An EIP-4844 transaction has two forms. The canonical one, signed, hashed
+//! and included in blocks, names its blobs by their versioned hashes:
+//! [`EvmTx::to_bytes`], [`EvmTx::parse_transaction`] and [`EvmTx::hash`]
+//! use it. The network form that `eth_sendRawTransaction` takes also
+//! carries the blobs, their KZG commitments and proofs, in an
+//! [`EvmBlobSidecar`] (the EIP-4844 wrapper, or the EIP-7594 one with cell
+//! proofs from Osaka on): [`EvmTx::to_network_bytes`] and
+//! [`EvmTx::parse_network_transaction`] use it. The commitments and proofs
+//! come from a KZG library: computing them needs the trusted setup, which
+//! this crate does not have.
 
 pub use crate::Error;
 
@@ -22,6 +27,9 @@ use crate::rlp::{self, RlpItem};
 
 #[cfg(feature = "serde")]
 mod json;
+mod sidecar;
+
+pub use sidecar::{BLOB_SIZE, CELL_PROOFS_PER_BLOB, EvmBlobSidecar};
 
 /// An EVM transaction.
 ///
@@ -90,6 +98,12 @@ pub struct EvmTx {
     pub blob_versioned_hashes: Vec<[u8; 32]>,
     /// The signed authorizations (EIP-7702 only, which needs at least one).
     pub authorization_list: Vec<EvmAuthorization>,
+    /// The blobs, with their KZG commitments and proofs, that the network
+    /// form of a blob transaction carries (EIP-4844 only). Not part of the
+    /// canonical form: [`to_bytes`](Self::to_bytes) and
+    /// [`hash`](Self::hash) leave it out, [`to_network_bytes`](Self::to_network_bytes)
+    /// needs it.
+    pub blob_sidecar: Option<EvmBlobSidecar>,
 }
 
 impl Default for EvmTx {
@@ -112,6 +126,7 @@ impl Default for EvmTx {
             max_fee_per_blob_gas: U256::ZERO,
             blob_versioned_hashes: Vec::new(),
             authorization_list: Vec::new(),
+            blob_sidecar: None,
         }
     }
 }
@@ -333,6 +348,14 @@ impl EvmTx {
         self
     }
 
+    /// Attaches the blobs, commitments and proofs of a blob transaction,
+    /// for its network form (see [`EvmTx::to_network_bytes`]).
+    #[must_use]
+    pub fn with_blob_sidecar(mut self, sidecar: EvmBlobSidecar) -> EvmTx {
+        self.blob_sidecar = Some(sidecar);
+        self
+    }
+
     /// Sets the access list, as its RLP entries (see
     /// [`EvmTx::access_list`]). Its shape is checked when the transaction is
     /// encoded.
@@ -549,15 +572,24 @@ impl EvmTx {
         }
     }
 
-    /// Serializes the transaction.
-    pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
-        if !self.signed {
-            return self.sign_bytes();
-        }
+    /// The RLP fields of the signed transaction, signature included.
+    fn signed_fields(&self) -> Result<Vec<RlpItem>, Error> {
         let mut f = self.rlp_fields()?;
         f.push(RlpItem::u256(self.y));
         f.push(RlpItem::u256(self.r));
         f.push(RlpItem::u256(self.s));
+        Ok(f)
+    }
+
+    /// Serializes the transaction in its canonical form, the one that is
+    /// signed, hashed and included in blocks. A blob transaction's
+    /// [`blob_sidecar`](Self::blob_sidecar) is left out: see
+    /// [`to_network_bytes`](Self::to_network_bytes).
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+        if !self.signed {
+            return self.sign_bytes();
+        }
+        let f = self.signed_fields()?;
         match self.tx_type {
             EvmTxType::Legacy => Ok(rlp::encode_list(&f)),
             _ => {
@@ -580,6 +612,10 @@ impl EvmTx {
     /// at least one authorization, each `[chain_id, address, nonce,
     /// y_parity, r, s]`.
     ///
+    /// A blob transaction is read in its canonical form, without its blobs:
+    /// its network form is read by
+    /// [`parse_network_transaction`](Self::parse_network_transaction).
+    ///
     /// The authorizations' signatures are not checked here: an invalid one
     /// is skipped when the transaction is processed, not refused; see
     /// [`EvmAuthorization::recover_authority`].
@@ -597,6 +633,12 @@ impl EvmTx {
         let [RlpItem::List(list)] = dec.as_slice() else {
             return Err(Error::InvalidData);
         };
+        Self::from_fields(tx_type, list)
+    }
+
+    /// The transaction of `tx_type` whose RLP list holds `list`, signed or
+    /// not.
+    fn from_fields(tx_type: EvmTxType, list: &[RlpItem]) -> Result<EvmTx, Error> {
         let unsigned_len = match tx_type {
             EvmTxType::Legacy => 6,
             EvmTxType::Eip2930 => 8,
