@@ -460,7 +460,8 @@ impl<'p, 'a> SignCtx<'p, 'a> {
                 }
             }
 
-            // script path: every proven tapscript leaf that pushes the key and
+            // script path: every proven tapscript leaf that pushes the key (or
+            // its hash) and
             // is not signed by it yet. A script listed under several control
             // blocks is one leaf (one leaf hash), signed once.
             let mut signed_leaves = [[0u8; 32]; MAX_LEAF_SIGS];
@@ -472,8 +473,12 @@ impl<'p, 'a> SignCtx<'p, 'a> {
                 if leaf.leaf_version != TAPSCRIPT_LEAF_VERSION {
                     continue;
                 }
+                // the key, or its hash (a miniscript pk_h())
                 let mut involved = false;
-                for_each_push(leaf.script, |data| involved |= data == x_only);
+                let x_hash = hash160(&x_only);
+                for_each_push(leaf.script, |data| {
+                    involved |= data == x_only || data == x_hash
+                });
                 if !involved {
                     continue;
                 }

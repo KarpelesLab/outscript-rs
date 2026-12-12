@@ -76,15 +76,41 @@ fn write_push_header(s: &mut dyn Sink, len: usize, header: &mut [u8]) {
     s.put(header);
 }
 
+/// A final witness: borrowed items, or (from the miniscript satisfier)
+/// owned ones.
+#[allow(clippy::large_enum_variant)] // short-lived, stack-only
+enum Witness<'a> {
+    Stack(Stack<'a>),
+    #[cfg(all(feature = "alloc", feature = "bip32"))]
+    Owned(Vec<Vec<u8>>),
+}
+
+impl Witness<'_> {
+    fn is_empty(&self) -> bool {
+        match self {
+            Witness::Stack(st) => st.len == 0,
+            #[cfg(all(feature = "alloc", feature = "bip32"))]
+            Witness::Owned(items) => items.is_empty(),
+        }
+    }
+}
+
 /// A final witness: item count, then length-prefixed items.
-struct WitnessValue<'a>(Stack<'a>);
+struct WitnessValue<'a>(Witness<'a>);
 
 impl WriteValue for WitnessValue<'_> {
     fn write_value(&self, s: &mut dyn Sink) {
-        put_varint(s, self.0.len);
-        for item in self.0.items() {
-            put_varint(s, item.len());
-            s.put(item);
+        let mut put = |items: &mut dyn Iterator<Item = &[u8]>, n: usize| {
+            put_varint(s, n);
+            for item in items {
+                put_varint(s, item.len());
+                s.put(item);
+            }
+        };
+        match &self.0 {
+            Witness::Stack(st) => put(&mut st.items().iter().copied(), st.len),
+            #[cfg(all(feature = "alloc", feature = "bip32"))]
+            Witness::Owned(items) => put(&mut items.iter().map(|i| &i[..]), items.len()),
         }
     }
 }
@@ -328,9 +354,46 @@ fn tap_script_witness<'a: 'b, 'b>(
     best.map(|(_, st)| st)
 }
 
+/// The witness spending a taproot input through a miniscript leaf (one
+/// that is not a key template): the provable leaf with the smallest
+/// satisfying witness.
+#[cfg(all(feature = "alloc", feature = "bip32"))]
+fn tap_miniscript_witness(
+    psbt: &Psbt<'_>,
+    index: usize,
+    inp: &PsbtInput<'_>,
+    output_key: &[u8; 32],
+) -> Option<Vec<Vec<u8>>> {
+    let mut best: Option<(usize, Vec<Vec<u8>>)> = None;
+    for leaf in inp.tap_leaf_scripts() {
+        if leaf.leaf_version != TAPSCRIPT_LEAF_VERSION || tap_template(leaf.script).is_some() {
+            continue;
+        }
+        let Ok(cb) = ControlBlock::parse(leaf.control_block) else {
+            continue;
+        };
+        if cb.leaf_version != leaf.leaf_version || !cb.verify(leaf.script, output_key) {
+            continue;
+        }
+        let leaf_hash = cb.leaf_hash(leaf.script);
+        let Some(mut wit) =
+            crate::descriptor::psbt_miniscript_witness(psbt, index, leaf.script, Some(leaf_hash))
+        else {
+            continue;
+        };
+        wit.push(leaf.script.to_vec());
+        wit.push(leaf.control_block.to_vec());
+        let size = wit.iter().map(|w| w.len() + 1).sum();
+        if best.as_ref().is_none_or(|(s, _)| size < *s) {
+            best = Some((size, wit));
+        }
+    }
+    best.map(|(_, w)| w)
+}
+
 struct Final<'a> {
     script_sig: ScriptSigValue<'a>,
-    witness: Stack<'a>,
+    witness: Witness<'a>,
 }
 
 /// The final scriptSig and witness of input `index`, if it has enough
@@ -354,7 +417,7 @@ fn build_final<'a: 'b, 'b>(
         items: Stack::EMPTY,
         redeem: res.redeem,
     };
-    let mut witness = Stack::EMPTY;
+    let mut witness = Witness::Stack(Stack::EMPTY);
     match res.kind {
         Kind::Legacy(script) => {
             let mut ok = |pk: &[u8], sig: &[u8]| chk.ecdsa(script, false, pk, sig);
@@ -369,15 +432,32 @@ fn build_final<'a: 'b, 'b>(
             let Some(st) = satisfy(&inp, &Template::Pkh(hash), &mut ok) else {
                 return Ok(None);
             };
-            witness = st;
+            witness = Witness::Stack(st);
         }
         Kind::P2wsh(ws) => {
             let mut ok = |pk: &[u8], sig: &[u8]| chk.ecdsa(ws, true, pk, sig);
-            let Some(mut st) = template(ws).and_then(|t| satisfy(&inp, &t, &mut ok)) else {
-                return Ok(None);
-            };
-            st.push(ws);
-            witness = st;
+            match template(ws) {
+                Some(t) => {
+                    let Some(mut st) = satisfy(&inp, &t, &mut ok) else {
+                        return Ok(None);
+                    };
+                    st.push(ws);
+                    witness = Witness::Stack(st);
+                }
+                // any other witness script: a miniscript
+                #[cfg(all(feature = "alloc", feature = "bip32"))]
+                None => {
+                    let Some(mut items) =
+                        crate::descriptor::psbt_miniscript_witness(psbt, index, ws, None)
+                    else {
+                        return Ok(None);
+                    };
+                    items.push(ws.to_vec());
+                    witness = Witness::Owned(items);
+                }
+                #[cfg(not(all(feature = "alloc", feature = "bip32")))]
+                None => return Ok(None),
+            }
         }
         // the key path is the cheapest spend; otherwise a signed leaf
         Kind::P2tr(output_key) => {
@@ -388,13 +468,27 @@ fn build_final<'a: 'b, 'b>(
                     agg.tap_key_sig()
                         .filter(|sig| chk.schnorr(&output_key, sig, None))
                 });
+            let mut st = Stack::EMPTY;
             match key_sig {
-                Some(sig) => witness.push(sig),
+                Some(sig) => st.push(sig),
                 None => match tap_script_witness(&inp, &output_key, &mut chk, agg) {
-                    Some(st) => witness = st,
+                    Some(s) => st = s,
+                    // a miniscript leaf
+                    #[cfg(all(feature = "alloc", feature = "bip32"))]
+                    None => match tap_miniscript_witness(psbt, index, &inp, &output_key) {
+                        Some(items) => {
+                            return Ok(Some(Final {
+                                script_sig,
+                                witness: Witness::Owned(items),
+                            }));
+                        }
+                        None => return Ok(None),
+                    },
+                    #[cfg(not(all(feature = "alloc", feature = "bip32")))]
                     None => return Ok(None),
                 },
             }
+            witness = Witness::Stack(st);
         }
     }
     Ok(Some(Final {
@@ -547,7 +641,7 @@ impl<'a> Psbt<'a> {
                         };
                         let both = [sig_rec, wit_rec];
                         let added: &[NewRecord<'_>] =
-                            match (fin.script_sig.is_empty(), fin.witness.len == 0) {
+                            match (fin.script_sig.is_empty(), witness.0.is_empty()) {
                                 (false, false) => &both,
                                 (false, true) => &both[..1],
                                 (true, false) => &both[1..],
@@ -585,8 +679,16 @@ impl<'a> Psbt<'a> {
     /// P2WSH and P2SH-P2WSH), P2WPKH (native and P2SH-nested), and taproot:
     /// the key path when its signature is present, else the script path
     /// through a `<key> OP_CHECKSIG` or `multi_a` leaf (up to 18 keys) with
-    /// enough signatures. Finalized inputs keep only their UTXO and unknown
-    /// fields.
+    /// enough signatures. With `alloc` and `bip32`, any other P2WSH witness
+    /// script or tapscript leaf that is a miniscript (decoded from the
+    /// script with Bitcoin Core's rules, as `Miniscript::from_script` in the
+    /// `descriptor` module does) is satisfied from the input's signatures,
+    /// hash preimages (`PSBT_IN_SHA256` and the like), the input's sequence
+    /// and the transaction's locktime, with Bitcoin Core's non-malleable
+    /// satisfier; a `pk_h()` key is looked up among the keys of the input's
+    /// signatures and BIP-32 derivations. Among miniscript leaves, the one
+    /// with the smallest witness wins (key templates are tried first).
+    /// Finalized inputs keep only their UTXO and unknown fields.
     ///
     /// A MuSig2 signature (BIP-373) whose partial signatures are all in the
     /// PSBT is aggregated here, as [`Psbt::musig2_aggregate_to_slice`] would

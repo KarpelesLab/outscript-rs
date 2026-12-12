@@ -145,6 +145,7 @@ pub use infer::InferProvider;
 pub use sp::SilentPaymentDescriptorKeys;
 
 use infer::{lookup_key, script_key};
+pub(crate) use satisfy::psbt_miniscript_witness;
 
 use miniscript::{MiniscriptContext, Ms};
 

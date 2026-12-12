@@ -2,8 +2,10 @@
 //! Bitcoin Core's satisfier, with the signatures, preimages and timelocks
 //! of the PSBT.
 
-use super::miniscript::{self, HashKind, MiniscriptContext, Ms, Satisfier};
-use super::{Descriptor, DescriptorError, Error, Node, Tree, err};
+use super::miniscript::{self, HashKind, KeyLookup, MiniscriptContext, Ms, Satisfier};
+use super::{
+    Descriptor, DescriptorError, Error, Key, KeyCtx, Node, Tree, err, lookup_key, script_key,
+};
 use crate::hash::{dsha256, hash160, sha256_once};
 use crate::prelude::*;
 use crate::psbt::{Psbt, PsbtInput, input, valid_ecdsa_sig, valid_schnorr_sig};
@@ -94,6 +96,67 @@ impl Satisfier for PsbtSatisfier<'_, '_> {
             .is_none_or(|i| i.sequence == 0xffff_ffff);
         (lock < LOCKTIME_THRESHOLD) == (n < LOCKTIME_THRESHOLD) && n <= lock && !final_seq
     }
+}
+
+/// The keys of a script being decoded for a PSBT input: those in the
+/// script, and for `pk_h()` the keys the input names (in its partial
+/// signatures, BIP-32 derivations and taproot signatures and derivations),
+/// as Bitcoin Core's finalizer looks them up.
+struct PsbtKeys<'a> {
+    inp: PsbtInput<'a>,
+    ctx: KeyCtx,
+}
+
+impl KeyLookup for PsbtKeys<'_> {
+    fn pk(&self, bytes: &[u8]) -> Option<Key> {
+        script_key(bytes, self.ctx)
+    }
+
+    fn pkh(&self, hash: &[u8; 20]) -> Option<Key> {
+        let map = self.inp.map();
+        let tap_keys = map
+            .records_of(input::TAP_SCRIPT_SIG)
+            .chain(map.records_of(input::TAP_BIP32_DERIVATION))
+            .filter_map(|r| r.key_data().get(..32));
+        self.inp
+            .partial_sigs()
+            .map(|(k, _)| k)
+            .chain(
+                map.records_of(input::BIP32_DERIVATION)
+                    .map(|r| r.key_data()),
+            )
+            .chain(tap_keys)
+            .find_map(|k| {
+                let key = lookup_key(k, self.ctx)?;
+                (hash160(&key.script_bytes(0, 0).ok()?) == *hash).then_some(key)
+            })
+    }
+}
+
+/// For [`Psbt::finalize_to_slice`]: the witness elements (without the
+/// script, nor the control block) satisfying input `index` through `script`
+/// if it is a miniscript, a P2WSH witness script or (with its `leaf` hash)
+/// a tapscript leaf, from the input's signatures, preimages and timelocks.
+pub(crate) fn psbt_miniscript_witness(
+    psbt: &Psbt<'_>,
+    index: usize,
+    script: &[u8],
+    leaf: Option<[u8; 32]>,
+) -> Option<Vec<Vec<u8>>> {
+    let inp = psbt.input(index)?;
+    let (ctx, kctx) = match leaf {
+        Some(_) => (MiniscriptContext::Tapscript, KeyCtx::Tap),
+        None => (MiniscriptContext::P2wsh, KeyCtx::Segwit),
+    };
+    let ms = miniscript::decode(script, ctx, &PsbtKeys { inp, ctx: kctx })?;
+    let sat = PsbtSatisfier {
+        psbt,
+        index,
+        inp,
+        script,
+        leaf,
+    };
+    ms.satisfy(&sat, 0, 0).ok()
 }
 
 /// The miniscript a script expression stands for: itself, or a descriptor

@@ -915,6 +915,22 @@ fn verify_final(fin: &[u8], spk: &[u8]) {
     verify_input(&tx, 0, &prevouts, STANDARD_SCRIPT_VERIFY_FLAGS).unwrap();
 }
 
+/// The generic finalizer (`Psbt::finalize_to_vec`, which decodes the
+/// miniscript from the script) agrees with the descriptor's.
+fn check_generic(psbt: &[u8], by_descriptor: &Result<Vec<u8>, Error>) {
+    let (fin, n) = crate::psbt::Psbt::parse(psbt)
+        .unwrap()
+        .finalize_to_vec()
+        .unwrap();
+    match by_descriptor {
+        Ok(want) => {
+            assert_eq!(n, 1);
+            assert_eq!(&fin, want);
+        }
+        Err(_) => assert_eq!(n, 0),
+    }
+}
+
 fn xprv_secret(x: &str, path: &[u32]) -> SecpPrivateKey {
     match ExtendedKey::decode(x).unwrap().1 {
         ExtendedKey::Private(k) => k
@@ -968,6 +984,7 @@ fn miniscript_finalizer() {
         assert_eq!(n, 1);
         // without the preimage there is no satisfaction
         let r = d.finalize_psbt_input(&Psbt::parse(&signed).unwrap(), 0, 0, 0);
+        check_generic(&signed, &r);
         assert_eq!(
             r.unwrap_err(),
             Error::Descriptor(DescriptorError::Unsatisfiable),
@@ -980,6 +997,7 @@ fn miniscript_finalizer() {
             .set_input_record_to_vec(0, &k, &preimage)
             .unwrap();
         let r = d.finalize_psbt_input(&Psbt::parse(&with).unwrap(), 0, 0, 0);
+        check_generic(&with, &r);
         verify_final(&r.unwrap(), &spk);
     }
 
@@ -998,6 +1016,7 @@ fn miniscript_finalizer() {
             .unwrap();
         let (signed, _) = Psbt::parse(&updated).unwrap().sign_to_vec(&key).unwrap();
         let r = d.finalize_psbt_input(&Psbt::parse(&signed).unwrap(), 0, 0, 0);
+        check_generic(&signed, &r);
         match r {
             Ok(fin) => {
                 assert!(ok);
@@ -1037,6 +1056,7 @@ fn miniscript_finalizer() {
             .set_input_record_to_vec(0, &k, &preimage)
             .unwrap();
         let r = d.finalize_psbt_input(&Psbt::parse(&cur).unwrap(), 0, 0, 0);
+        check_generic(&cur, &r);
         match r {
             Ok(fin) => {
                 assert!(ok);
@@ -1047,6 +1067,41 @@ fn miniscript_finalizer() {
                 assert_eq!(e, Error::Descriptor(DescriptorError::Unsatisfiable));
             }
         }
+    }
+}
+
+#[test]
+fn generic_finalizer_pk_h() {
+    // a pk_h() names its key by hash: the generic finalizer finds it among
+    // the input's signatures and derivations (keys of descriptor_tests.cpp
+    // line 1213)
+    use crate::psbt::Psbt;
+    let (k1, k2) = (
+        "KykUPmR5967F4URzMUeCv9kNMU9CNRWycrPmx3ZvfkWoQLabbimL",
+        "KztMyyi1pXUtuZfJSB7JzVdmJMAz7wfGVFoSRUR5CVZxXxULXuGR",
+    );
+    let keys = [k1, k2].map(|w| decode_wif(w).unwrap().0);
+    for desc in [
+        format!("wsh(and_v(v:pkh({k1}),pk({k2})))"),
+        format!(
+            "tr(a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd,and_v(v:pkh({k1}),pk({k2})))"
+        ),
+    ] {
+        let d = Descriptor::parse(&desc).unwrap();
+        let spk = d.script_pubkey(0, 0).unwrap();
+        let start = spend_psbt(&spk, 0xffff_fffd, 0);
+        let mut cur = d
+            .update_psbt_input(&Psbt::parse(&start).unwrap(), 0, 0, 0)
+            .unwrap();
+        for (i, key) in keys.iter().enumerate() {
+            let r = d.finalize_psbt_input(&Psbt::parse(&cur).unwrap(), 0, 0, 0);
+            check_generic(&cur, &r);
+            assert!(r.is_err(), "{desc} with {i} signatures");
+            cur = Psbt::parse(&cur).unwrap().sign_to_vec(key).unwrap().0;
+        }
+        let r = d.finalize_psbt_input(&Psbt::parse(&cur).unwrap(), 0, 0, 0);
+        check_generic(&cur, &r);
+        verify_final(&r.unwrap(), &spk);
     }
 }
 
