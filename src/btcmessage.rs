@@ -27,13 +27,18 @@
 //! to the address; a segwit address needs a compressed key, though. Addresses
 //! that are not controlled by a single key hash (P2TR, P2WSH, and P2SH other
 //! than P2SH-P2WPKH, such as multisig) need the generic signed messages of
-//! BIP-322, which this module does not support: P2TR and P2WSH addresses are
-//! rejected with [`Error::UnsupportedMessageAddress`], and a P2SH address that
-//! is not the key's P2SH-P2WPKH simply does not verify.
+//! BIP-322 ([`bip322`]): here P2TR and P2WSH addresses are rejected with
+//! [`Error::UnsupportedMessageAddress`], and a P2SH address that is not the
+//! key's P2SH-P2WPKH simply does not verify.
 //!
 //! Everything works without allocating; the message is hashed as a stream, so
 //! its length is not limited. With `alloc`, `MessageSignature::to_base64`
 //! returns a `String` (so does `to_string()`, through `Display`).
+//!
+//! The [`bip322`] submodule signs and verifies BIP-322 simple and full
+//! signatures for any address (signing and verifying need `alloc`), and its
+//! [`verify`](bip322::verify) also takes the legacy signatures of this
+//! module.
 //!
 //! ```
 //! # use outscript::btcmessage::{sign_message, verify_message, KeyKind};
@@ -65,6 +70,8 @@ use crate::hash::hash160;
 use crate::inline::InlineBytes;
 
 pub use crate::error::Error;
+
+pub mod bip322;
 
 type Result<T> = core::result::Result<T, Error>;
 
@@ -344,8 +351,8 @@ impl RecoveredKey {
     /// header advertises (segwit scripts need a compressed key).
     ///
     /// Fails with [`Error::UnsupportedMessageAddress`] for other scripts
-    /// (P2TR, P2WSH, bare scripts), which need BIP-322; a P2SH script that
-    /// is not the key's P2SH-P2WPKH returns `false`.
+    /// (P2TR, P2WSH, bare scripts), which need BIP-322 ([`bip322`]); a P2SH
+    /// script that is not the key's P2SH-P2WPKH returns `false`.
     pub fn pays_to(&self, script_pubkey: &[u8]) -> Result<bool> {
         let pkh = self.pubkey_hash();
         match script_pubkey {
