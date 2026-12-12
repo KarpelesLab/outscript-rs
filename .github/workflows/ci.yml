@@ -71,6 +71,7 @@ jobs:
           # each chain on its own, so none of them leans on another's gates
           - { name: bitcoin, flags: --no-default-features --features alloc,bitcoin }
           - { name: evm, flags: --no-default-features --features alloc,evm }
+          - { name: kzg, flags: "--no-default-features --features alloc,evm,kzg" }
           - { name: solana, flags: --no-default-features --features alloc,solana }
           - { name: cardano, flags: --no-default-features --features alloc,cardano }
           - { name: massa, flags: --no-default-features --features alloc,massa }
@@ -205,7 +206,7 @@ jobs:
       # Everything, including the tests ignored by default for their run time
       # or their need for the parameters.
       - name: Test (release, with ignored tests)
-        run: cargo test --release --features zcash-sapling-prover,zcash-orchard-prover -- --include-ignored
+        run: cargo test --release --features zcash-sapling-prover,zcash-orchard-prover,kzg -- --include-ignored
 
   msrv:
     name: MSRV (1.95)

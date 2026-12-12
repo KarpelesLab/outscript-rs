@@ -554,8 +554,9 @@ A blob transaction names its blobs by their versioned hashes, in the
 canonical form that is signed, hashed and included in blocks (`to_bytes`,
 `hash`). The network form for `eth_sendRawTransaction` also carries an
 `EvmBlobSidecar` with the blobs and their KZG commitments and proofs (or,
-from Osaka on, cell proofs), given by a KZG library such as c-kzg:
-`with_blob_sidecar`, then `to_network_bytes` / `parse_network_transaction`. The
+from Osaka on, cell proofs), computed with the `kzg` feature (see below) or
+given by a KZG library such as c-kzg: `with_blob_sidecar`, then
+`to_network_bytes` / `parse_network_transaction`. The
 authorizations of a set-code transaction are `EvmAuthorization`s, signed by
 each delegating account and checked with `recover_authority`, without a heap:
 
@@ -573,6 +574,46 @@ tx.sign(&sponsor_key)?;
 // max fee per blob gas, versioned hashes
 let tx = EvmTx::eip4844(1, 5, "0x<to>", 0u64, 21_000, 20_000_000_000u64, 1_000_000_000u64, 1_000_000_000u64, hashes);
 ```
+
+### KZG commitments and proofs for blobs (EIP-4844, EIP-7594)
+
+With the `kzg` feature (not in the default set), `kzg::KzgSettings` holds
+Ethereum's KZG trusted setup (the ceremony output of c-kzg-4844's
+`trusted_setup.txt`, embedded as compressed points: 390 KiB) and computes
+and verifies, in pure Rust on purecrypto's BLS12-381, what a blob
+transaction needs. The functions are those of the consensus specifications
+and c-kzg-4844, checked against the consensus-spec-tests vectors:
+
+- EIP-4844: `blob_to_kzg_commitment`, `compute_blob_kzg_proof`,
+  `verify_blob_kzg_proof`, `verify_blob_kzg_proof_batch`,
+  `compute_kzg_proof`, `verify_kzg_proof`;
+- EIP-7594 (PeerDAS, from Osaka on): `compute_cells`,
+  `compute_cells_and_kzg_proofs` (the FK20 algorithm),
+  `verify_cell_kzg_proof_batch`, `recover_cells_and_kzg_proofs`.
+
+`EvmBlobSidecar::v0_from_blobs` / `v1_from_blobs` build the sidecar of a
+blob transaction from its blobs, and `verify_kzg_proofs` checks one as a
+node does:
+
+```rust
+use outscript::{EvmBlobSidecar, EvmTx};
+use outscript::kzg::KzgSettings;
+
+let kzg = KzgSettings::shared(); // with `std`; KzgSettings::ethereum() otherwise
+// each blob is 131072 bytes: 4096 big-endian field elements below the BLS modulus
+let sidecar = EvmBlobSidecar::v1_from_blobs(kzg, vec![blob])?; // v0_from_blobs before Osaka
+let mut tx = EvmTx::eip4844(1, 5, "0x<to>", 0u64, 21_000, 20_000_000_000u64,
+    1_000_000_000u64, 1_000_000_000u64, sidecar.versioned_hashes())
+    .with_blob_sidecar(sidecar);
+tx.sign(&key)?;
+let raw = tx.to_network_bytes()?; // for eth_sendRawTransaction
+```
+
+Loading the setup takes about 0.1 s (release build). A commitment or a
+blob proof takes about 70 ms, verifying one about 2 ms. Cell proofs need
+FK20 tables, built from the setup on first use (2.6 s of computation, spread
+over the cores with `std`), then about 0.4 s of computation per blob
+(spread over the cores too: about 0.12 s on 16 threads).
 
 ### Solana transactions
 
@@ -1350,6 +1391,7 @@ from `purecrypto`. All chains are enabled by default.
 | `aptos` | `aptos`: AIP-40 addresses, keys (derivation, AIP-80), signing messages, transaction hashes, and with `alloc` BCS `RawTransaction`/`SignedTransaction` (`aptos::tx`); with it, `bcs` | `ed25519` |
 | `ton` | `ton`: raw and user-friendly addresses and TON mnemonics without a heap, and with `alloc` cells, bags of cells, messages (comments, jetton transfers, TEP-467 normalized hashes) and the v4r2 and v5r1 wallets (addresses, signing, deployment) | `ed25519` |
 | `polkadot` | `polkadot`: sr25519 (schnorrkel over ristretto255), secret URIs with hard and soft derivation (with `bip39`, mnemonics), SS58 addresses, and signed extrinsics (`Balances` and `Assets` transfers, signed extensions, sr25519/ed25519/ECDSA signing, encoding, decoding, hashes), all without a heap | `ed25519`, `secp256k1`, purecrypto's `ristretto255` |
+| `kzg` | `kzg`: KZG commitments and proofs of EIP-4844 blobs and the cell proofs of EIP-7594 (compute, verify, recover), with Ethereum's trusted setup embedded (390 KiB), and `EvmBlobSidecar::v0_from_blobs`/`v1_from_blobs`/`verify_kzg_proofs`. Not in the default set | `evm`, `alloc`, purecrypto's `bls` (BLS12-381) |
 
 The transports are features too, independent of any chain and enabled by
 default:
