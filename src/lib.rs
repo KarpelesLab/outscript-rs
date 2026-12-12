@@ -218,6 +218,8 @@ mod prelude {
 }
 
 pub mod address;
+#[cfg(feature = "aptos")]
+pub mod aptos;
 pub mod base58;
 pub mod base64;
 #[cfg(any(feature = "sui", feature = "aptos"))]
