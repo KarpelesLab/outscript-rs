@@ -48,7 +48,8 @@
 //! Everything but [`TypedData`] works without allocating; messages are
 //! hashed as a stream, so their length is not limited.
 //!
-//! ```
+#![cfg_attr(feature = "evm", doc = "```")]
+#![cfg_attr(not(feature = "evm"), doc = "```ignore")]
 //! # use outscript::evmmessage::{sign_message, verify_message};
 //! # use outscript::crypto::secp256k1::SecpPrivateKey;
 //! let mut secret = [0u8; 32];
