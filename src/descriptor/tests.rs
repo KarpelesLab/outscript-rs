@@ -620,6 +620,226 @@ fn bip392_bip352_address() {
     );
 }
 
+/// The BIP-373 vector PSBT `i` (testdata/bip373_vectors.json, from
+/// bip-0373.mediawiki at bips commit c1adae92), with the records of map
+/// `input`/`output` whose type is in `types` removed.
+fn bip373_vector(i: usize, input: bool, types: &[u64]) -> (Vec<u8>, Vec<u8>) {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("../../testdata/bip373_vectors.json")).unwrap();
+    let full = hex::decode(v["valid"][i]["hex"].as_str().unwrap()).unwrap();
+    let psbt = crate::psbt::Psbt::parse(&full).unwrap();
+    let map = if input {
+        psbt.input(0).unwrap().map()
+    } else {
+        psbt.output(0).unwrap().map()
+    };
+    let keys: Vec<Vec<u8>> = map
+        .records()
+        .filter(|r| types.contains(&r.key_type()))
+        .map(|r| {
+            let mut k = vec![r.key_type() as u8];
+            k.extend_from_slice(r.key_data());
+            k
+        })
+        .collect();
+    assert!(!keys.is_empty());
+    let mut cur = full.clone();
+    for k in keys {
+        let p = crate::psbt::Psbt::parse(&cur).unwrap();
+        let mut out = vec![0u8; p.len()];
+        let n = if input {
+            p.remove_input_record(0, &k, &mut out)
+        } else {
+            p.remove_output_record(0, &k, &mut out)
+        }
+        .unwrap();
+        out.truncate(n);
+        cur = out;
+    }
+    (cur, full)
+}
+
+#[test]
+fn bip373_updater() {
+    // the participants of the BIP-373 vectors; the "with participant pubkeys
+    // only" PSBTs are what Bitcoin Core's updater writes for these
+    // descriptors: stripping the updater's records and updating again gives
+    // the vectors byte for byte
+    let m = "musig(02346B99593357107C9D3459E9DEBA8D3EAF44E6636C85C7F853EB90BA52E8CD00,024fafd65f8169186fc2bfdb2233c77e630d10be280a24c7165c09a27611775c2c,02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9)";
+    // BIP-341's NUMS point H, the internal key of the script-path case
+    let nums = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+    let in_types = [0x15, 0x16, 0x17, 0x18, 0x1a];
+    for (i, desc) in [
+        (0, format!("rawtr({m})")),
+        (3, format!("tr({m})")),
+        (6, format!("tr({nums},pk({m}))")),
+    ] {
+        let (stripped, want) = bip373_vector(i, true, &in_types);
+        let d = Descriptor::parse(&desc).unwrap();
+        let psbt = crate::psbt::Psbt::parse(&stripped).unwrap();
+        let got = d.update_psbt_input(&psbt, 0, 0, 0).unwrap();
+        assert_eq!(hex::encode(&got), hex::encode(&want), "{desc}");
+        // the updated PSBT has the session the signer needs
+        let up = crate::psbt::Psbt::parse(&got).unwrap();
+        assert_eq!(up.musig2_sessions(0).unwrap().count(), 1);
+        // another descriptor's script is refused
+        let other = Descriptor::parse(&format!("tr({nums})")).unwrap();
+        assert_eq!(
+            other.update_psbt_input(&psbt, 0, 0, 0).unwrap_err(),
+            Error::Descriptor(DescriptorError::ScriptMismatch)
+        );
+    }
+    // receiving: output 0 of the first receiving case
+    let (stripped, want) = bip373_vector(12, false, &[0x05, 0x06, 0x07, 0x08]);
+    let d = Descriptor::parse(&format!("tr({m})")).unwrap();
+    let psbt = crate::psbt::Psbt::parse(&stripped).unwrap();
+    let got = d.update_psbt_output(&psbt, 0, 0, 0).unwrap();
+    assert_eq!(hex::encode(&got), hex::encode(&want));
+    assert_eq!(
+        d.update_psbt_output(&psbt, 1, 0, 0).unwrap_err(),
+        Error::Descriptor(DescriptorError::ScriptMismatch)
+    );
+}
+
+#[test]
+fn bip174_updater() {
+    // BIP-174's test vectors: the "creator" PSBT with the UTXOs, updated
+    // from descriptors for the keys and paths the "updater" step lists,
+    // gives the "updater" PSBT byte for byte (the same vectors as the psbt
+    // module's tests)
+    use crate::psbt::Psbt;
+    let creator = hex::decode(BIP174_CREATOR).unwrap();
+    let prev_b = hex::decode(BIP174_PREV_TX_B).unwrap();
+    let p = Psbt::parse(&creator).unwrap();
+    let mut buf = vec![0u8; 4096];
+    let n = p.set_non_witness_utxo(0, &prev_b, &mut buf).unwrap();
+    let cur = buf[..n].to_vec();
+    let spk = hex::decode("a914b7f5faf40e3d40a5a459b1db3535f2b72fa921e887").unwrap();
+    let cur = Psbt::parse(&cur)
+        .unwrap()
+        .set_witness_utxo_to_vec(1, 200_000_000, &spk)
+        .unwrap();
+    let k = |path: u32, key: &str| format!("[d90c6a4f/0h/0h/{path}h]{key}");
+    let in0 = format!(
+        "sh(multi(2,{},{}))",
+        k(
+            0,
+            "029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f"
+        ),
+        k(
+            1,
+            "02dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d7"
+        )
+    );
+    let in1 = format!(
+        "sh(wsh(multi(2,{},{})))",
+        k(
+            2,
+            "03089dc10c7ac6db54f91329af617333db388cead0c231f723379d1b99030b02dc"
+        ),
+        k(
+            3,
+            "023add904f3d6dcf59ddb906b0dee23529b7ffb9ed50e5e86151926860221f0e73"
+        )
+    );
+    let out0 = format!(
+        "wpkh({})",
+        k(
+            4,
+            "03a9a4c37f5996d3aa25dbac6b570af0650394492942460b354753ed9eeca58771"
+        )
+    );
+    let out1 = format!(
+        "wpkh({})",
+        k(
+            5,
+            "027f6399757d2eff55a136ad02c684b1838b6556e5f1b6b34282a94b6b50051096"
+        )
+    );
+    let d = |s: &str| Descriptor::parse(s).unwrap();
+    let cur = d(&in0)
+        .update_psbt_input(&Psbt::parse(&cur).unwrap(), 0, 0, 0)
+        .unwrap();
+    let cur = d(&in1)
+        .update_psbt_input(&Psbt::parse(&cur).unwrap(), 1, 0, 0)
+        .unwrap();
+    let cur = d(&out0)
+        .update_psbt_output(&Psbt::parse(&cur).unwrap(), 0, 0, 0)
+        .unwrap();
+    let cur = d(&out1)
+        .update_psbt_output(&Psbt::parse(&cur).unwrap(), 1, 0, 0)
+        .unwrap();
+    assert_eq!(hex::encode(&cur), BIP174_UPDATER);
+    // updating again changes nothing
+    let again = d(&in1)
+        .update_psbt_input(&Psbt::parse(&cur).unwrap(), 1, 0, 0)
+        .unwrap();
+    assert_eq!(again, cur);
+    // the wrong descriptor for an input
+    assert_eq!(
+        d(&in0)
+            .update_psbt_input(&Psbt::parse(&cur).unwrap(), 1, 0, 0)
+            .unwrap_err(),
+        Error::Descriptor(DescriptorError::ScriptMismatch)
+    );
+}
+
+#[test]
+fn musig_descriptor_signing() {
+    // a musig() of two extended keys with BIP-328 derivation from the
+    // aggregate: the updater writes what session discovery needs, the
+    // participants sign, and the finalizer aggregates the partial signatures
+    use crate::psbt::Psbt;
+    let x1 = "xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc";
+    let x2 = "xprv9uPDJpEQgRQfDcW7BkF7eTya6RPxXeJCqCJGHuCJ4GiRVLzkTXBAJMu2qaMWPrS7AANYqdq6vcBcBUdJCVVFceUvJFjaPdGZ2y9WACViL4L";
+    let secret = |x: &str, step: u32| match ExtendedKey::decode(x).unwrap().1 {
+        ExtendedKey::Private(k) => k.derive_path([step]).unwrap().private_key().clone(),
+        _ => unreachable!(),
+    };
+    let signers = [secret(x1, 0), secret(x2, 1)];
+    let nums = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+    for desc in [
+        format!("tr(musig({x1}/0,{x2}/1)/3/*)"),
+        format!("tr({nums},pk(musig({x1}/0,{x2}/1)/3/*))"),
+    ] {
+        let watch = Descriptor::parse(&desc).unwrap().to_public().unwrap();
+        assert!(!watch.has_private_keys());
+        let spk = watch.script_pubkey(0, 7).unwrap();
+        // a one-input PSBT (from the BIP-373 vectors) spending that output
+        let (stripped, _) = bip373_vector(0, true, &[0x16, 0x1a]);
+        let start = Psbt::parse(&stripped)
+            .unwrap()
+            .set_witness_utxo_to_vec(0, 100_000_000, &spk)
+            .unwrap();
+        let updated = watch
+            .update_psbt_input(&Psbt::parse(&start).unwrap(), 0, 0, 7)
+            .unwrap();
+        let mut cur = updated.clone();
+        let psbt = Psbt::parse(&updated).unwrap();
+        let sessions: Vec<_> = psbt.musig2_sessions(0).unwrap().collect();
+        assert_eq!(sessions.len(), 1, "{desc}");
+        let session = sessions[0].clone();
+        let mut secnonces = Vec::new();
+        for (i, k) in signers.iter().enumerate() {
+            let p = Psbt::parse(&cur).unwrap();
+            let (next, sec) = p
+                .add_musig2_nonce_to_vec(0, &session, k, &[i as u8 + 1; 32])
+                .unwrap();
+            cur = next;
+            secnonces.push(sec);
+        }
+        for (k, sec) in signers.iter().zip(secnonces) {
+            let p = Psbt::parse(&cur).unwrap();
+            cur = p
+                .add_musig2_partial_sig_to_vec(0, &session, k, sec)
+                .unwrap();
+        }
+        let (fin, count) = Psbt::parse(&cur).unwrap().finalize_to_vec().unwrap();
+        assert_eq!(count, 1, "{desc}");
+        assert!(Psbt::parse(&fin).unwrap().is_finalized());
+    }
+}
+
 #[test]
 fn derived_scripts_and_addresses() {
     // BIP-382's sh(wsh(pkh())) vector: the redeem script is the P2WSH
@@ -1803,3 +2023,8 @@ const CORE_MINISCRIPT_UNPARSABLE: &[(&str, Option<Error>)] = &[
         Some(Error::Descriptor(DescriptorError::InsaneMiniscript)),
     ),
 ];
+
+// BIP-174 test vectors (as in src/psbt/tests.rs)
+const BIP174_CREATOR: &str = "70736274ff01009a020000000258e87a21b56daf0c23be8e7070456c336f7cbaa5c8757924f545887bb2abdd750000000000ffffffff838d0427d0ec650a68aa46bb0b098aea4422c071b2ca78352a077959d07cea1d0100000000ffffffff0270aaf00800000000160014d85c2b71d0060b09c9886aeb815e50991dda124d00e1f5050000000016001400aea9a2e5f0f876a588df5546e8742d1d87008f000000000000000000";
+const BIP174_PREV_TX_B: &str = "0200000001aad73931018bd25f84ae400b68848be09db706eac2ac18298babee71ab656f8b0000000048473044022058f6fc7c6a33e1b31548d481c826c015bd30135aad42cd67790dab66d2ad243b02204a1ced2604c6735b6393e5b41691dd78b00f0c5942fb9f751856faa938157dba01feffffff0280f0fa020000000017a9140fb9463421696b82c833af241c78c17ddbde493487d0f20a270100000017a91429ca74f8a08f81999428185c97b5d852e4063f618765000000";
+const BIP174_UPDATER: &str = "70736274ff01009a020000000258e87a21b56daf0c23be8e7070456c336f7cbaa5c8757924f545887bb2abdd750000000000ffffffff838d0427d0ec650a68aa46bb0b098aea4422c071b2ca78352a077959d07cea1d0100000000ffffffff0270aaf00800000000160014d85c2b71d0060b09c9886aeb815e50991dda124d00e1f5050000000016001400aea9a2e5f0f876a588df5546e8742d1d87008f00000000000100bb0200000001aad73931018bd25f84ae400b68848be09db706eac2ac18298babee71ab656f8b0000000048473044022058f6fc7c6a33e1b31548d481c826c015bd30135aad42cd67790dab66d2ad243b02204a1ced2604c6735b6393e5b41691dd78b00f0c5942fb9f751856faa938157dba01feffffff0280f0fa020000000017a9140fb9463421696b82c833af241c78c17ddbde493487d0f20a270100000017a91429ca74f8a08f81999428185c97b5d852e4063f6187650000000104475221029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f2102dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d752ae2206029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f10d90c6a4f000000800000008000000080220602dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d710d90c6a4f0000008000000080010000800001012000c2eb0b0000000017a914b7f5faf40e3d40a5a459b1db3535f2b72fa921e88701042200208c2353173743b595dfb4a07b72ba8e42e3797da74e87fe7d9d7497e3b2028903010547522103089dc10c7ac6db54f91329af617333db388cead0c231f723379d1b99030b02dc21023add904f3d6dcf59ddb906b0dee23529b7ffb9ed50e5e86151926860221f0e7352ae2206023add904f3d6dcf59ddb906b0dee23529b7ffb9ed50e5e86151926860221f0e7310d90c6a4f000000800000008003000080220603089dc10c7ac6db54f91329af617333db388cead0c231f723379d1b99030b02dc10d90c6a4f00000080000000800200008000220203a9a4c37f5996d3aa25dbac6b570af0650394492942460b354753ed9eeca5877110d90c6a4f000000800000008004000080002202027f6399757d2eff55a136ad02c684b1838b6556e5f1b6b34282a94b6b5005109610d90c6a4f00000080000000800500008000";

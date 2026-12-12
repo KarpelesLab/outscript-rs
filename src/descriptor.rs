@@ -116,6 +116,7 @@ pub mod miniscript;
 mod sp;
 #[cfg(test)]
 mod tests;
+mod update;
 
 pub use sp::SilentPaymentDescriptorKeys;
 
@@ -190,6 +191,9 @@ pub enum DescriptorError {
     /// The descriptor has no script of its own: `sp()` outputs depend on the
     /// inputs of the paying transaction (BIP-352).
     NoScript,
+    /// The PSBT input's UTXO, or the PSBT output, does not have the script
+    /// the descriptor gives for that branch and index.
+    ScriptMismatch,
 }
 
 impl fmt::Display for DescriptorError {
@@ -216,6 +220,7 @@ impl fmt::Display for DescriptorError {
             DescriptorError::InsaneMiniscript => "miniscript is not sane",
             DescriptorError::SilentPayment => "invalid sp() silent payment descriptor",
             DescriptorError::NoScript => "sp() descriptors have no fixed script",
+            DescriptorError::ScriptMismatch => "the PSBT script is not the descriptor's",
         })
     }
 }
