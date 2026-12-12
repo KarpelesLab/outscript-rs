@@ -51,6 +51,10 @@ const VERSIONED_HASH_VERSION_KZG: u8 = 0x01;
 /// the transaction names its blob by; the proofs themselves are verified by
 /// the node.
 ///
+/// With `serde`, the JSON form of [`EvmTx`] carries the sidecar as
+/// go-ethereum does: `blobs`, `commitments` and `proofs` arrays of `0x`
+/// hex, with no version (128 proofs per blob make it a version 1 sidecar).
+///
 /// ```
 /// use outscript::{EvmBlobSidecar, EvmTx};
 /// use outscript::crypto::secp256k1::SecpPrivateKey;
