@@ -235,8 +235,8 @@ fn uint<T: TryFrom<u64>>(v: &Value) -> Result<T, Error> {
 fn object_from_json(m: &Map<String, Value>, top: bool) -> Result<Vec<(F, V)>, Error> {
     let mut fields = Vec::new();
     for (name, v) in m {
-        if top && name == "hash" {
-            // informational, as nodes return it
+        if top && matches!(name.as_str(), "hash" | "ctid" | "date" | "ledger_index") {
+            // informational, as nodes return them (API v2's `tx_json`)
             continue;
         }
         if top && name == "DeliverMax" {
@@ -369,9 +369,14 @@ impl XrpTx {
         Value::Object(object_to_json(&fields))
     }
 
-    /// Reads the `tx_json` form. `hash` is ignored and `DeliverMax` read
+    /// Reads the `tx_json` form. The informational `hash`, `ctid`, `date`
+    /// and `ledger_index` that nodes add are ignored and `DeliverMax` read
     /// as `Amount`; other fields this type does not model fail with
-    /// [`Error::UnsupportedField`].
+    /// [`Error::UnsupportedField`]. X-addresses are accepted in account
+    /// fields: a tag in `Account` becomes the `SourceTag`, one in
+    /// `Destination` the `DestinationTag` (giving that field as well fails
+    /// with [`Error::InvalidData`]), and one elsewhere fails with
+    /// [`Error::InvalidAddress`].
     pub fn from_json(v: &Value) -> Result<Self, Error> {
         let m = v.as_object().ok_or(Error::InvalidData)?;
         XrpTx::from_fields(object_from_json(m, true)?)

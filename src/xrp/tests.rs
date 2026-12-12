@@ -448,6 +448,31 @@ mod types {
         }
     }
 
+    /// A real mainnet transaction of each type: the blob round-trips,
+    /// hashes to the transaction id, its signature verifies, and the
+    /// node's JSON reads to the same transaction.
+    #[test]
+    fn mainnet_types() {
+        let v = vectors();
+        let txs = v["mainnet_types"].as_array().unwrap();
+        for m in txs {
+            let blob = h(s(&m["tx_blob"]));
+            let tx = XrpTx::decode(&blob).unwrap_or_else(|e| panic!("{}: {e:?}", m["type"]));
+            assert_eq!(tx.tx_type_name(), s(&m["type"]));
+            assert_eq!(tx.encode().unwrap(), blob);
+            assert_eq!(tx.hash().unwrap()[..], h(s(&m["hash"]))[..]);
+            tx.verify().unwrap();
+            let mut bad = tx.clone();
+            bad.fee += 1;
+            assert_eq!(bad.verify(), Err(Error::InvalidSignature));
+            #[cfg(feature = "serde")]
+            assert_eq!(
+                XrpTx::from_json(&m["tx_json"]).unwrap_or_else(|e| panic!("{}: {e:?}", m["type"])),
+                tx
+            );
+        }
+    }
+
     /// ripple-binary-codec's per-type fixtures. Some lack `Fee` or
     /// `Sequence` and are checked at the field level (and against their
     /// type's fields); the others decode as transactions, and the real ones

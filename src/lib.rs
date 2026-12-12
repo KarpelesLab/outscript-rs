@@ -70,8 +70,9 @@
 //!   `secp256k1`.
 //! - `stellar`: the `stellar` module — SEP-23 strkeys (`G...`, `S...`,
 //!   `M...` and the other key types), SEP-5 keys, transaction hashes and
-//!   ed25519 signatures, and (with `alloc`) XDR transaction envelopes,
-//!   fee bumps included. Implies `ed25519`.
+//!   ed25519 signatures, and (with `alloc`) XDR transaction envelopes
+//!   with every classic and Soroban operation, fee bumps and v0 envelopes
+//!   included. Implies `ed25519`.
 //! - `zcash-sapling`: the `sapling` module — Jubjub, ZIP-32 keys, `zs`
 //!   addresses, notes, note encryption and scanning, RedJubjub signatures
 //!   and typed Sapling bundles. Implies `zcash`.
@@ -89,9 +90,10 @@
 //!   offline signing of unsigned transactions. Implies `cryptonote`.
 //! - `xrp`: the `xrp` module — XRP Ledger classic (`r...`) and X-addresses,
 //!   family seeds with their secp256k1 and Ed25519 keys, signing, amounts
-//!   (XRP, issued currencies, MPTs), and (with `alloc`) `XrpTx`: `Payment`,
-//!   `TrustSet` and `AccountSet` in the canonical binary form, signing and
-//!   multi-signing, transaction ids, and (with `serde`) the `tx_json` form.
+//!   (XRP, issued currencies, MPTs), and (with `alloc`) `XrpTx`: payments,
+//!   checks, escrows, channels, offers, account setup, NFT, AMM and MPT
+//!   transactions in the canonical binary form, signing and multi-signing,
+//!   transaction ids, and (with `serde`) the `tx_json` form.
 //!   Implies `secp256k1` and `ed25519`.
 //! - `kaspa`: the `kaspa` module — `kaspa:` addresses (and the testnet,
 //!   simnet and devnet prefixes) with their scripts, Schnorr and ECDSA

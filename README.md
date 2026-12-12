@@ -33,10 +33,10 @@ All cryptography is provided by the pure-Rust
 | Zcash (transparent) | t1 / t3 base58check (tm / t2 on testnet) | `zcashtx::ZcashTx` (v5 and v6, ZIP-244 / ZIP-229), `zcash_builder::Builder` |
 | Zcash (shielded) | Sapling `zs`, unified `u1` (Orchard, Sapling and transparent receivers) | `sapling` / `orchard` (Orchard and Ironwood pools): keys, notes, scanning, signatures, proofs, bundle builders |
 | Tron | T... base58check | `trontx::TronTx` (TRX, TRC-10, TRC-20 / smart-contract calls, Stake 2.0 resources, votes) |
-| Stellar | SEP-23 strkeys: `G...` accounts, `M...` muxed accounts, `S...` seeds and the other key types | `stellar::xdr::TransactionEnvelope` (payments, path payments, trust lines, offers, fee bumps) |
+| Stellar | SEP-23 strkeys: `G...` accounts, `M...` muxed accounts, `S...` seeds and the other key types | `stellar::xdr::TransactionEnvelope` (every classic operation, Soroban contract calls / uploads / deployments with their auth and resources, fee bumps, legacy v0) |
 | Monero | standard, integrated and subaddresses (mainnet, testnet, stagenet) | `monero::Transaction`, `monero::TransactionBuilder` (RingCT, CLSAG, Bulletproofs+) |
 | Zano | standard, integrated and auditable | `zano::Transaction`, offline signing of wallet-prepared transactions |
-| XRP Ledger | classic `r...` and X-addresses (`X...` / `T...`, with destination tags) | `xrp::XrpTx` (Payment, TrustSet, AccountSet; XRP, issued currencies and MPTs; single and multi-signing) |
+| XRP Ledger | classic `r...` and X-addresses (`X...` / `T...`, with destination tags) | `xrp::XrpTx` (payments, checks, escrows, channels, offers, account setup, NFTs, AMMs, MPTs; single and multi-signing) |
 | Kaspa | `kaspa:` (and `kaspatest:`, `kaspasim:`, `kaspadev:`): P2PK (Schnorr), P2PK-ECDSA, P2SH | `kaspa::TxRef` (heap-free) and `kaspa::KaspaTx`: versions 0 and 1, ids, hashes, every sighash type, P2PK signing |
 | Cosmos SDK (Cosmos Hub, Osmosis, Noble, Celestia, dYdX, Injective, Ethermint chains, ...) | bech32 accounts under any prefix (`cosmos1...`, `osmo1...`, `noble1...`, `inj1...`) and validators (`cosmosvaloper1...`); secp256k1 and Ethermint (EVM address) keys | `cosmos::Tx` (protobuf `TxRaw`; MsgSend, MsgDelegate, MsgUndelegate, MsgWithdrawDelegatorReward, IBC MsgTransfer, any other message as `Any`; `SIGN_MODE_DIRECT` and `SIGN_MODE_LEGACY_AMINO_JSON`) |
 | Sui | `0x` + 64 hex (BLAKE2b-256 of scheme flag and key), `suiprivkey1...` keys | `sui::tx::TransactionData` (programmable transactions: SUI and object transfers, coin splits and merges, Move calls; intent signing, digests) |
@@ -869,15 +869,19 @@ assert_eq!(x.tag, Some(0));
 
 `XrpTx` encodes and decodes rippled's canonical binary form (fields sorted by
 type and field code) for `Payment` (XRP, issued-currency and MPT amounts,
-`SendMax`, `DeliverMin`, paths, `InvoiceID`), `TrustSet` and `AccountSet`,
-with the common fields (`Flags`, `LastLedgerSequence`, `SourceTag` /
+`SendMax`, `DeliverMin`, paths, `InvoiceID`), `TrustSet`, `AccountSet`,
+`OfferCreate` / `OfferCancel`, escrows, checks, payment channels,
+`SetRegularKey`, `SignerListSet`, `AccountDelete`, `TicketCreate`,
+`DepositPreauth`, the `NFToken*`, `AMM*` and `MPToken*` types (one
+`XrpTxBody` variant and struct each), with the common fields (`Flags`, `LastLedgerSequence`, `SourceTag` /
 `DestinationTag`, `TicketSequence`, `NetworkID`, memos). A blob with a field
 it does not model is refused rather than half-read. The single signature
 covers `STX\0` and the signing fields (secp256k1 signs their SHA-512Half,
 DER with a low S; Ed25519 the bytes); `multisign` and `add_signer` build
 multi-signed transactions (`SMT\0` and the signer's account), and `verify`
 checks either kind. With `serde`, `XrpTx` reads and writes the `tx_json` form
-(a node's `DeliverMax` is read as `Amount`).
+(a node's `DeliverMax` is read as `Amount`, and X-addresses in `Account` and
+`Destination` as the classic address and its tag).
 
 ### Stellar transactions
 
@@ -915,11 +919,15 @@ let b64 = env.to_base64()?;        // for Horizon's POST /transactions
 let env = TransactionEnvelope::from_base64(&b64)?;
 ```
 
-The operations modelled are account creation and merge, payments and path
-payments (strict send and receive), trust lines (assets and liquidity-pool
-shares), offers, sequence bumps and reserve sponsorship; preconditions may be
-time bounds or V2. Soroban transactions and other operation types fail to decode
-with `Error::UnsupportedField`, never silently.
+Every operation type decodes: the classic ones (payments, path payments,
+offers, trust lines and their flags, options, data entries, claimable
+balances, clawbacks, sponsorship, liquidity pools, ...) and Soroban's
+`InvokeHostFunction` (contract calls with `ScVal` arguments and
+`SorobanAuthorizationEntry`s, Wasm uploads, contract creation),
+`ExtendFootprintTtl` and `RestoreFootprint`, with the transaction's
+`SorobanTransactionData` (footprint, resources, resource fee). Preconditions
+may be time bounds or V2, and legacy v0 envelopes decode and hash as their v1
+form. `stellar::sign_payload` signs for signed-payload (CAP-40) signers.
 
 ### Kaspa
 

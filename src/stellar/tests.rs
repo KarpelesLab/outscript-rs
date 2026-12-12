@@ -1259,6 +1259,132 @@ mod xdr_tests {
         assert_eq!(tx.to_v1().cond, Preconditions::None);
     }
 
+    /// The scan keys (see `testdata/stellar_vectors.json`) an operation
+    /// matches.
+    fn kinds(op: &Operation) -> Vec<&'static str> {
+        match &op.body {
+            OperationBody::SetOptions(_) => vec!["set_options"],
+            OperationBody::AllowTrust { .. } => vec!["allow_trust"],
+            OperationBody::Inflation => vec!["inflation"],
+            OperationBody::ManageData { .. } => vec!["manage_data"],
+            OperationBody::CreateClaimableBalance { .. } => vec!["create_claimable_balance"],
+            OperationBody::ClaimClaimableBalance { .. } => vec!["claim_claimable_balance"],
+            OperationBody::RevokeSponsorship(_) => vec!["revoke_sponsorship"],
+            OperationBody::Clawback { .. } => vec!["clawback"],
+            OperationBody::ClawbackClaimableBalance { .. } => vec!["clawback_claimable_balance"],
+            OperationBody::SetTrustLineFlags { .. } => vec!["set_trust_line_flags"],
+            OperationBody::LiquidityPoolDeposit { .. } => vec!["liquidity_pool_deposit"],
+            OperationBody::LiquidityPoolWithdraw { .. } => vec!["liquidity_pool_withdraw"],
+            OperationBody::ExtendFootprintTtl { .. } => vec!["extend_footprint_ttl"],
+            OperationBody::RestoreFootprint => vec!["restore_footprint"],
+            OperationBody::InvokeHostFunction(f) => {
+                let mut k = vec!["invoke_host_function"];
+                let f = match &f.host_function {
+                    HostFunction::InvokeContract(c) => {
+                        // the USDC Stellar Asset Contract
+                        let usdc = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
+                        let StrKey::Contract(usdc) = usdc.parse().unwrap() else {
+                            unreachable!()
+                        };
+                        if c.contract_address == ScAddress::Contract(usdc)
+                            && c.function_name == b"transfer"
+                        {
+                            k.push("usdc_sac_transfer");
+                        }
+                        "hostfn_0"
+                    }
+                    HostFunction::CreateContract(_) => "hostfn_1",
+                    HostFunction::UploadContractWasm(_) => "hostfn_2",
+                    HostFunction::CreateContractV2(_) => "hostfn_3",
+                };
+                k.push(f);
+                k
+            }
+            _ => vec![],
+        }
+    }
+
+    fn signature_groups(
+        env: &TransactionEnvelope,
+        net: &[u8; 32],
+    ) -> Vec<(Vec<DecoratedSignature>, [u8; 32])> {
+        match env {
+            TransactionEnvelope::Tx(e) => vec![(e.signatures.clone(), e.tx.hash(net).unwrap())],
+            TransactionEnvelope::TxV0(e) => vec![(e.signatures.clone(), e.tx.hash(net).unwrap())],
+            TransactionEnvelope::FeeBump(e) => vec![
+                (
+                    e.tx.inner_tx.signatures.clone(),
+                    e.tx.inner_tx.tx.hash(net).unwrap(),
+                ),
+                (e.signatures.clone(), e.tx.hash(net).unwrap()),
+            ],
+        }
+    }
+
+    /// Real mainnet envelopes (from the history archive, see the file's
+    /// `_source`), one per operation family (and Soroban host
+    /// function, a USDC transfer through its Stellar Asset Contract, a
+    /// Soroban transaction with archived entries to restore, and a legacy
+    /// v0 envelope): they round-trip, hash to their id, contain what they
+    /// were picked for, and each signature verifies with the signer
+    /// recorded for it.
+    #[test]
+    fn mainnet_families() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../testdata/stellar_vectors.json")).unwrap();
+        let net = network_id(MAINNET_PASSPHRASE);
+        let txs = v["envelopes"].as_array().unwrap();
+        assert_eq!(txs.len(), 21);
+        let mut total_verified = 0;
+        for t in txs {
+            let kind = t["kind"].as_str().unwrap();
+            let b64 = t["envelope"].as_str().unwrap();
+            let bytes = crate::base64::decode(b64).unwrap();
+            let env =
+                TransactionEnvelope::from_xdr(&bytes).unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+            assert_eq!(env.to_xdr().unwrap(), bytes, "{kind}");
+            assert_eq!(env.to_base64().unwrap(), b64, "{kind}");
+            assert_eq!(
+                hex::encode(env.hash(&net).unwrap()),
+                t["hash"].as_str().unwrap()
+            );
+            let tx = match &env {
+                TransactionEnvelope::Tx(e) => e.tx.clone(),
+                TransactionEnvelope::TxV0(e) => e.tx.to_v1(),
+                TransactionEnvelope::FeeBump(e) => {
+                    assert_eq!(
+                        hex::encode(e.tx.inner_tx.tx.hash(&net).unwrap()),
+                        t["inner_hash"].as_str().unwrap()
+                    );
+                    e.tx.inner_tx.tx.clone()
+                }
+            };
+            let found: Vec<_> = tx.operations.iter().flat_map(kinds).collect();
+            match kind {
+                "envelope_v0" => assert!(matches!(env, TransactionEnvelope::TxV0(_))),
+                "soroban_archived_ext" => assert!(
+                    tx.soroban_data
+                        .as_ref()
+                        .is_some_and(|d| d.archived_soroban_entries.is_some())
+                ),
+                _ => assert!(found.contains(&kind), "{kind}: {found:?}"),
+            }
+            for (i, (sigs, hash)) in signature_groups(&env, &net).iter().enumerate() {
+                let signers = t["signers"][i].as_array().unwrap();
+                assert_eq!(sigs.len(), signers.len(), "{kind}");
+                for (sig, signer) in sigs.iter().zip(signers) {
+                    // null: another signer of the account, not known here
+                    if let Some(signer) = signer.as_str() {
+                        let key = decode_account_id(signer).unwrap();
+                        assert!(sig.verify(&key, hash), "{kind}");
+                        total_verified += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(total_verified, 26);
+    }
+
     #[test]
     fn strict_decoding() {
         // a minimal transaction: source, fee, seq, no cond, text memo "a"
