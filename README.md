@@ -943,6 +943,7 @@ per input instead of a signature operation count, and their outputs may
 carry a covenant binding; both versions are covered. `KaspaTx::from_json`
 also reads the protowire form REST indexers relay. Only P2PK and P2PK-ECDSA
 inputs are signed; P2SH spends need their redeem script built by hand.
+
 ### Cosmos SDK transactions
 
 The `cosmos` module covers the Cosmos SDK chains. An account is the bech32 of
