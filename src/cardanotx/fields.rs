@@ -23,7 +23,7 @@ pub enum CardanoCredential {
 }
 
 impl CardanoCredential {
-    fn to_cbor(self) -> Cbor {
+    pub(super) fn to_cbor(self) -> Cbor {
         let (kind, hash) = match self {
             CardanoCredential::KeyHash(h) => (0, h),
             CardanoCredential::ScriptHash(h) => (1, h),
@@ -31,7 +31,7 @@ impl CardanoCredential {
         Cbor::Array(vec![Cbor::Uint(kind), Cbor::Bytes(hash.to_vec())])
     }
 
-    fn from_cbor(c: &Cbor) -> Option<Self> {
+    pub(super) fn from_cbor(c: &Cbor) -> Option<Self> {
         match c.as_array()? {
             [kind, hash] => {
                 let hash = hash28(hash)?;
@@ -110,7 +110,7 @@ impl CardanoAnchor {
         }
     }
 
-    fn to_cbor(&self) -> Result<Cbor, Error> {
+    pub(super) fn to_cbor(&self) -> Result<Cbor, Error> {
         if self.url.len() > 128 {
             return Err(Error::InvalidLength);
         }
@@ -120,7 +120,7 @@ impl CardanoAnchor {
         ]))
     }
 
-    fn from_cbor(c: &Cbor) -> Option<Self> {
+    pub(super) fn from_cbor(c: &Cbor) -> Option<Self> {
         match c.as_array()? {
             [url, hash] => Some(CardanoAnchor {
                 url: url.as_text()?.into(),
@@ -131,21 +131,21 @@ impl CardanoAnchor {
     }
 }
 
-fn anchor_to_cbor(anchor: &Option<CardanoAnchor>) -> Result<Cbor, Error> {
+pub(super) fn anchor_to_cbor(anchor: &Option<CardanoAnchor>) -> Result<Cbor, Error> {
     match anchor {
         Some(anchor) => anchor.to_cbor(),
         None => Ok(Cbor::Null),
     }
 }
 
-fn anchor_from_cbor(c: &Cbor) -> Option<Option<CardanoAnchor>> {
+pub(super) fn anchor_from_cbor(c: &Cbor) -> Option<Option<CardanoAnchor>> {
     match c {
         Cbor::Null => Some(None),
         c => Some(Some(CardanoAnchor::from_cbor(c)?)),
     }
 }
 
-fn hash28(c: &Cbor) -> Option<[u8; 28]> {
+pub(super) fn hash28(c: &Cbor) -> Option<[u8; 28]> {
     c.as_bytes()?.try_into().ok()
 }
 
@@ -565,7 +565,7 @@ pub(super) fn mint_from_cbor(c: &Cbor) -> Option<Vec<CardanoMint>> {
 }
 
 /// A CBOR integer: from `-2^64` to `2^64 - 1`.
-fn int_cbor(v: i128) -> Result<Cbor, Error> {
+pub(super) fn int_cbor(v: i128) -> Result<Cbor, Error> {
     if v >= 0 {
         u64::try_from(v).map(Cbor::Uint)
     } else {
@@ -574,7 +574,7 @@ fn int_cbor(v: i128) -> Result<Cbor, Error> {
     .map_err(|_| Error::Overflow)
 }
 
-fn int_from_cbor(c: &Cbor) -> Option<i128> {
+pub(super) fn int_from_cbor(c: &Cbor) -> Option<i128> {
     match c {
         Cbor::Uint(v) => Some(i128::from(*v)),
         Cbor::NegInt(v) => Some(-1 - i128::from(*v)),

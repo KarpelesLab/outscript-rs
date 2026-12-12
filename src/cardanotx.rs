@@ -19,14 +19,22 @@
 //! - transaction metadata ([`CardanoMetadatum`]), carried in the auxiliary
 //!   data and committed to by its hash in the body;
 //! - required signers and the network id;
-//! - Ed25519 vkey witnesses.
+//! - Plutus: collateral, its return and total, reference inputs, the script
+//!   data hash, outputs with a datum (hash or inline) and a script reference
+//!   ([`CardanoOutputExtra`]), Plutus V1/V2/V3 scripts
+//!   ([`CardanoPlutusScript`]), datums and redeemers
+//!   ([`CardanoPlutusData`], [`CardanoRedeemer`]) in the witness set;
+//! - governance: votes ([`CardanoVote`]) and proposals
+//!   ([`CardanoProposal`]), the treasury value and donations;
+//! - Ed25519 vkey witnesses, and bootstrap (Byron) witnesses.
 //!
-//! Plutus scripts, datums and redeemers, collateral, reference inputs, pool
-//! registration and governance votes and proposals are not modelled: they are
-//! kept as they are in a transaction that is parsed (see below), and cannot
-//! be built. Sets (inputs, certificates, required signers, witnesses) are
-//! written as plain arrays (the CDDL `set` form without the optional #6.258
-//! tag).
+//! Scripts are not run: the execution budgets of the redeemers and the fee
+//! are the caller's, and so are the cost models the script data hash
+//! commits to (see [`CardanoTx::set_script_data_hash`]). Pool registration
+//! certificates are not modelled: they are kept as they are in a
+//! transaction that is parsed (see below), and cannot be built. Sets
+//! (inputs, certificates, required signers, witnesses) are written as plain
+//! arrays (the CDDL `set` form without the optional #6.258 tag).
 //!
 //! # Staking
 //!
@@ -123,13 +131,47 @@
 //! accepts any [`CardanoSigner`], including the BIP32-Ed25519 extended keys used
 //! by Cardano HD wallets (see [`crate::cardano_derive`]) and external/HSM signers.
 //!
+//! # Plutus
+//!
+//! A transaction spending an output locked by a Plutus script carries the
+//! script (or refers to an output holding it), the datum (unless the output
+//! holds it inline), a redeemer with its execution budget, collateral, and
+//! the script data hash, computed from the cost models of the languages it
+//! uses:
+//!
+//! ```
+//! use outscript::{
+//!     CardanoExUnits, CardanoInput, CardanoOutput, CardanoPlutusData, CardanoPlutusScript,
+//!     CardanoPlutusVersion, CardanoRedeemer, CardanoRedeemerTag, CardanoTx,
+//! };
+//!
+//! let script = CardanoPlutusScript::new(CardanoPlutusVersion::V3, vec![0x46, 0x01, 0x01, 0x00, 0x24, 0x99, 0x01]);
+//! let redeemer = CardanoRedeemer::new(
+//!     CardanoRedeemerTag::Spend,
+//!     0,
+//!     &CardanoPlutusData::Constr(0, vec![CardanoPlutusData::int(42)]),
+//!     CardanoExUnits::new(14_000, 10_000_000),
+//! );
+//! let v3_cost_model: Vec<i64> = vec![0; 297]; // from the protocol parameters
+//! let mut tx = CardanoTx::new(
+//!     vec![CardanoInput::new([0x44; 32], 0)], // the script output
+//!     vec![CardanoOutput::new(vec![0x61; 29], 9_000_000)],
+//!     300_000,
+//! )
+//! .with_collateral(CardanoInput::new([0x55; 32], 1))
+//! .with_plutus_script(script)
+//! .with_redeemer(redeemer);
+//! tx.set_script_data_hash(&[(CardanoPlutusVersion::V3, &v3_cost_model)]).unwrap();
+//! tx.sign(&[[7u8; 32]]).unwrap(); // the collateral's key
+//! let signed = tx.to_bytes().unwrap();
+//! ```
+//!
 //! # Parsed transactions
 //!
 //! A transaction id is the hash of the body's exact bytes, and those of a
 //! transaction made elsewhere need not be the ones this crate would write:
 //! integers may not be in shortest form, the map may be ordered differently,
-//! and the body may carry fields this crate does not model (collateral,
-//! Plutus script data, votes, ...). So [`CardanoTx::from_bytes`] keeps the original
+//! and the body may carry fields this crate does not model. So [`CardanoTx::from_bytes`] keeps the original
 //! bytes, in [`CardanoTx::parsed`], and [`CardanoTx::hash`],
 //! [`CardanoTx::sign`], [`CardanoTx::verify`] and [`CardanoTx::to_bytes`] use
 //! them as they are: what is signed is the transaction that was given, and
@@ -150,14 +192,28 @@ use crate::crypto::ed25519;
 use crate::hash::blake2b_256;
 
 mod fields;
+mod gov;
+mod plutus;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_plutus;
 
 pub use fields::{
     CardanoAnchor, CardanoCertificate, CardanoCredential, CardanoDrep, CardanoMetadatum,
     CardanoMint, CardanoNativeScript, CardanoWithdrawal,
 };
 use fields::{check_unique_keys, metadata_cbor, metadata_from_aux, mint_from_cbor, mint_map};
+pub use gov::{
+    CardanoGovAction, CardanoGovActionId, CardanoProposal, CardanoVote, CardanoVoteChoice,
+    CardanoVoter,
+};
+pub use plutus::{
+    CardanoBigInt, CardanoBootstrapWitness, CardanoDatum, CardanoExUnits, CardanoOutputExtra,
+    CardanoPlutusData, CardanoPlutusScript, CardanoPlutusVersion, CardanoRedeemer,
+    CardanoRedeemerFormat, CardanoRedeemerTag, CardanoScript, cardano_language_views,
+    cardano_script_data_hash,
+};
 
 /// References an unspent transaction output being spent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,22 +303,20 @@ pub struct CardanoVkeyWitness {
 /// partial one:
 ///
 /// - [`extra_body_keys`](Self::extra_body_keys) lists the body fields that
-///   have no counterpart in [`CardanoTx`] (collateral, Plutus script data,
-///   reference inputs, votes, proposals, ...), and those that do but could
-///   not be decoded into it (certificates including a pool registration,
+///   have no counterpart in [`CardanoTx`], and those that do but could not
+///   be decoded into it (certificates including a pool registration,
 ///   auxiliary data holding more than metadata, ...). A wallet showing a
 ///   transaction for approval must not present the fields as the whole of
 ///   it when this is not empty.
-/// - an output's datum hash (the third field of the legacy output form), and
-///   the datum and script reference of the post-Alonzo map form, are kept in
-///   the body but not shown in [`CardanoOutput`].
+/// - [`undecoded_witness_keys`](Self::undecoded_witness_keys) does the same
+///   for the witness set.
 ///
-/// Changing a field of a parsed transaction (inputs, outputs, fee, ttl,
-/// certificates, withdrawals, validity start, mint, required signers,
-/// network id, metadata) does not change its body: the methods that need the
-/// body then fail with [`Error::UnsupportedField`] rather than sign or
-/// serialize something other than what the fields say, and so does
-/// [`CardanoTx::to_bytes`] when the native scripts were changed. To edit a
+/// Changing a field of a parsed transaction (any field of the body, the
+/// metadata) does not change its body: the methods that need the body then
+/// fail with [`Error::UnsupportedField`] rather than sign or serialize
+/// something other than what the fields say, and so does
+/// [`CardanoTx::to_bytes`] when the witness-set fields (scripts, datums,
+/// redeemers, bootstrap witnesses) were changed. To edit a
 /// parsed transaction, set [`CardanoTx::parsed`] to `None` first: the body is
 /// then encoded from the fields alone, which drops everything listed above
 /// (and the witnesses, made for another body, no longer verify).
@@ -290,9 +344,26 @@ pub struct CardanoParsed {
     /// The metadata the auxiliary data holds, `None` if it holds something
     /// else too.
     metadata: Option<Vec<(u64, CardanoMetadatum)>>,
-    /// The native scripts of the witness set, `None` if they could not be
-    /// decoded.
-    native_scripts: Option<Vec<CardanoNativeScript>>,
+    /// The witness-set fields, as decoded (empty where they could not be).
+    witness_view: WitnessView,
+    /// The witness-set keys whose values could not be decoded.
+    undecoded_witness_keys: Vec<u64>,
+    /// Where the datums (key 4) and the redeemers (key 5) are in
+    /// `extra_witnesses`, as they were written: the script data hash is
+    /// that of these bytes.
+    datums: Option<core::ops::Range<usize>>,
+    redeemers: Option<core::ops::Range<usize>>,
+}
+
+/// The witness-set fields of a [`CardanoTx`] besides the vkey witnesses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct WitnessView {
+    native_scripts: Vec<CardanoNativeScript>,
+    bootstrap_witnesses: Vec<CardanoBootstrapWitness>,
+    plutus_scripts: Vec<CardanoPlutusScript>,
+    datums: Vec<Vec<u8>>,
+    redeemers: Vec<CardanoRedeemer>,
+    redeemer_format: CardanoRedeemerFormat,
 }
 
 impl CardanoParsed {
@@ -303,13 +374,14 @@ impl CardanoParsed {
     }
 
     /// The keys of the body fields that [`CardanoTx`] does not show, in body
-    /// order. These are the fields it does not model (for instance 11, the
-    /// script data hash, 13 collateral, 18 reference inputs, 19 voting
-    /// procedures), and those it does but that could not be decoded into
-    /// it: 4 when a certificate is of a kind it does not model (pool
-    /// registration), 7 (the auxiliary data hash) when the auxiliary data
-    /// holds more than metadata or does not hash to it, and any field that
-    /// does not follow the CDDL.
+    /// order. These are the fields it does not model (keys the Conway CDDL
+    /// does not have, such as 6, the pre-Conway protocol parameter update),
+    /// and those it does but that could not be decoded into it: 4 when a
+    /// certificate is of a kind it does not model (pool registration), 7
+    /// (the auxiliary data hash) when the auxiliary data holds more than
+    /// metadata or does not hash to it, 1 when an output's datum or script
+    /// reference is not one this crate writes the same way, 16 likewise for
+    /// the collateral return, and any field that does not follow the CDDL.
     pub fn extra_body_keys(&self) -> &[u64] {
         &self.extra_body_keys
     }
@@ -325,6 +397,26 @@ impl CardanoParsed {
     /// preserved on serialization.
     pub fn has_extra_witnesses(&self) -> bool {
         self.extra_witness_count != 0
+    }
+
+    /// The keys of the witness-set entries that could not be decoded into
+    /// the fields of [`CardanoTx`] (which are then empty for them), in
+    /// witness-set order: keys the Conway CDDL does not have, and values
+    /// that do not follow it. They are preserved on serialization.
+    pub fn undecoded_witness_keys(&self) -> &[u64] {
+        &self.undecoded_witness_keys
+    }
+
+    /// The datums of the witness set (key 4), as they were written, set tag
+    /// included: what the script data hash is of.
+    pub fn datums(&self) -> Option<&[u8]> {
+        self.datums.clone().map(|r| &self.extra_witnesses[r])
+    }
+
+    /// The redeemers of the witness set (key 5), as they were written: what
+    /// the script data hash is of.
+    pub fn redeemers(&self) -> Option<&[u8]> {
+        self.redeemers.clone().map(|r| &self.extra_witnesses[r])
     }
 }
 
@@ -380,6 +472,45 @@ pub struct CardanoTx {
     /// [`mint`](Self::mint) and the scripts behind script credentials and
     /// addresses the transaction uses.
     pub native_scripts: Vec<CardanoNativeScript>,
+    /// The datums and script references of the outputs: the extra at an
+    /// index is that of the output at the same index of
+    /// [`outputs`](Self::outputs). It may be shorter than the outputs (the
+    /// others have none), not longer.
+    pub output_extras: Vec<CardanoOutputExtra>,
+    /// The script data hash (body key 11): see
+    /// [`set_script_data_hash`](Self::set_script_data_hash).
+    pub script_data_hash: Option<[u8; 32]>,
+    /// Collateral inputs (body key 13), forfeited if a script fails.
+    pub collateral: Vec<CardanoInput>,
+    /// The output the collateral, less the total collateral, goes to if a
+    /// script fails (body key 16).
+    pub collateral_return: Option<CardanoOutput>,
+    /// The datum, script reference and form of the collateral return.
+    pub collateral_return_extra: CardanoOutputExtra,
+    /// The collateral forfeited if a script fails (body key 17).
+    pub total_collateral: Option<u64>,
+    /// Inputs whose outputs scripts see, and whose script references the
+    /// transaction uses, without spending them (body key 18).
+    pub reference_inputs: Vec<CardanoInput>,
+    /// Votes (body key 19).
+    pub votes: Vec<CardanoVote>,
+    /// Governance proposals (body key 20).
+    pub proposals: Vec<CardanoProposal>,
+    /// The treasury value the transaction expects (body key 21).
+    pub current_treasury_value: Option<u64>,
+    /// A donation to the treasury (body key 22), above zero.
+    pub donation: Option<u64>,
+    /// Bootstrap (Byron address) witnesses (witness-set key 2).
+    pub bootstrap_witnesses: Vec<CardanoBootstrapWitness>,
+    /// Plutus scripts (witness-set keys 3, 6 and 7, by version).
+    pub plutus_scripts: Vec<CardanoPlutusScript>,
+    /// Datums (witness-set key 4), each the CBOR of Plutus data as it is
+    /// written (see [`CardanoPlutusData::to_bytes`]).
+    pub datums: Vec<Vec<u8>>,
+    /// Redeemers (witness-set key 5).
+    pub redeemers: Vec<CardanoRedeemer>,
+    /// How the redeemers are written.
+    pub redeemer_format: CardanoRedeemerFormat,
     /// The original bytes of a transaction that was parsed, `None` for one
     /// built from its fields. When set, the body is these bytes and not an
     /// encoding of the fields above: see [`CardanoParsed`].
@@ -486,6 +617,150 @@ impl CardanoTx {
         self
     }
 
+    /// Sets the datum and script reference of the output at `index`.
+    #[must_use]
+    pub fn with_output_extra(mut self, index: usize, extra: CardanoOutputExtra) -> CardanoTx {
+        if self.output_extras.len() <= index {
+            self.output_extras
+                .resize(index + 1, CardanoOutputExtra::default());
+        }
+        self.output_extras[index] = extra;
+        self
+    }
+
+    /// Appends a collateral input.
+    #[must_use]
+    pub fn with_collateral(mut self, input: CardanoInput) -> CardanoTx {
+        self.collateral.push(input);
+        self
+    }
+
+    /// Sets the collateral return output and the total collateral.
+    #[must_use]
+    pub fn with_collateral_return(mut self, output: CardanoOutput, total: u64) -> CardanoTx {
+        self.collateral_return = Some(output);
+        self.total_collateral = Some(total);
+        self
+    }
+
+    /// Appends a reference input.
+    #[must_use]
+    pub fn with_reference_input(mut self, input: CardanoInput) -> CardanoTx {
+        self.reference_inputs.push(input);
+        self
+    }
+
+    /// Appends a Plutus script witness.
+    #[must_use]
+    pub fn with_plutus_script(mut self, script: CardanoPlutusScript) -> CardanoTx {
+        self.plutus_scripts.push(script);
+        self
+    }
+
+    /// Appends a datum witness, in its canonical encoding.
+    #[must_use]
+    pub fn with_datum(mut self, datum: &CardanoPlutusData) -> CardanoTx {
+        self.datums.push(datum.to_bytes());
+        self
+    }
+
+    /// Appends a redeemer.
+    #[must_use]
+    pub fn with_redeemer(mut self, redeemer: CardanoRedeemer) -> CardanoTx {
+        self.redeemers.push(redeemer);
+        self
+    }
+
+    /// Appends a vote.
+    #[must_use]
+    pub fn with_vote(mut self, vote: CardanoVote) -> CardanoTx {
+        self.votes.push(vote);
+        self
+    }
+
+    /// Appends a governance proposal.
+    #[must_use]
+    pub fn with_proposal(mut self, proposal: CardanoProposal) -> CardanoTx {
+        self.proposals.push(proposal);
+        self
+    }
+
+    /// Sets a donation to the treasury, with the treasury value the
+    /// transaction expects, if any.
+    #[must_use]
+    pub fn with_donation(
+        mut self,
+        donation: u64,
+        current_treasury_value: Option<u64>,
+    ) -> CardanoTx {
+        self.donation = Some(donation);
+        self.current_treasury_value = current_treasury_value;
+        self
+    }
+
+    /// The script data hash of this transaction's redeemers and datums,
+    /// with the cost models of the Plutus languages it uses (see
+    /// [`cardano_language_views`]): those of the scripts run, whether in the
+    /// witness set or in reference inputs and spent outputs, which only the
+    /// caller knows. `None` without redeemers or datums.
+    ///
+    /// The redeemers and datums of a parsed transaction are hashed as they
+    /// were written.
+    pub fn compute_script_data_hash(
+        &self,
+        cost_models: &[(CardanoPlutusVersion, &[i64])],
+    ) -> Result<Option<[u8; 32]>, Error> {
+        let views = cardano_language_views(cost_models)?;
+        let (redeemers, datums) = match &self.parsed {
+            Some(parsed) => {
+                if self.witness_view() != parsed.witness_view {
+                    return Err(Error::UnsupportedField);
+                }
+                (
+                    parsed.redeemers().map(<[u8]>::to_vec),
+                    parsed.datums().map(<[u8]>::to_vec),
+                )
+            }
+            None => (
+                (!self.redeemers.is_empty())
+                    .then(|| plutus::redeemers_bytes(&self.redeemers, self.redeemer_format))
+                    .transpose()?,
+                (!self.datums.is_empty())
+                    .then(|| datums_bytes(&self.datums))
+                    .transpose()?,
+            ),
+        };
+        Ok(cardano_script_data_hash(
+            redeemers.as_deref(),
+            datums.as_deref(),
+            &views,
+        ))
+    }
+
+    /// Sets [`script_data_hash`](Self::script_data_hash) to
+    /// [`compute_script_data_hash`](Self::compute_script_data_hash). Call it
+    /// once the redeemers (with their final budgets) and datums are set,
+    /// before signing.
+    pub fn set_script_data_hash(
+        &mut self,
+        cost_models: &[(CardanoPlutusVersion, &[i64])],
+    ) -> Result<(), Error> {
+        self.script_data_hash = self.compute_script_data_hash(cost_models)?;
+        Ok(())
+    }
+
+    /// The witness-set fields besides the vkey witnesses.
+    fn witness_view(&self) -> WitnessView {
+        WitnessView {
+            native_scripts: self.native_scripts.clone(),
+            bootstrap_witnesses: self.bootstrap_witnesses.clone(),
+            plutus_scripts: self.plutus_scripts.clone(),
+            datums: self.datums.clone(),
+            redeemers: self.redeemers.clone(),
+            redeemer_format: self.redeemer_format,
+        }
+    }
+
     /// The auxiliary data this transaction carries, as it is written: the
     /// original bytes for a transaction that was parsed, the encoding of
     /// [`metadata`](Self::metadata) for one that was built. `None` without
@@ -553,6 +828,94 @@ fn output_value(out: &CardanoOutput) -> Result<Cbor, Error> {
     }
 }
 
+/// The inputs as an array, each `[txid, index]`.
+fn inputs_cbor(inputs: &[CardanoInput]) -> Result<Cbor, Error> {
+    let mut items = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        if input.txid.len() != 32 {
+            return Err(Error::InvalidLength);
+        }
+        items.push(Cbor::Array(vec![
+            Cbor::Bytes(input.txid.clone()),
+            Cbor::Uint(input.index),
+        ]));
+    }
+    Ok(Cbor::Array(items))
+}
+
+fn inputs_from_cbor(c: &Cbor) -> Option<Vec<CardanoInput>> {
+    c.as_array()?
+        .iter()
+        .map(|input| match input.as_array()? {
+            [txid, index] => Some(CardanoInput {
+                txid: txid.as_bytes()?.to_vec(),
+                index: index.as_uint()?,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An output: `[address, value]`, or the map form when it has a datum or a
+/// script reference.
+fn output_cbor(out: &CardanoOutput, extra: Option<&CardanoOutputExtra>) -> Result<Cbor, Error> {
+    if out.address.is_empty() {
+        return Err(Error::EmptyAddress);
+    }
+    let address = Cbor::Bytes(out.address.clone());
+    match extra.filter(|e| !e.is_empty()) {
+        None => Ok(Cbor::Array(vec![address, output_value(out)?])),
+        Some(extra) if !extra.needs_map() => {
+            let mut fields = vec![address, output_value(out)?];
+            if let Some(datum) = &extra.datum {
+                fields.push(Cbor::Bytes(datum.hash().to_vec()));
+            }
+            Ok(Cbor::Array(fields))
+        }
+        Some(extra) => {
+            let mut entries = vec![
+                (Cbor::Uint(0), address),
+                (Cbor::Uint(1), output_value(out)?),
+            ];
+            if let Some(CardanoDatum::Inline(bytes)) = &extra.datum {
+                check_one_item(bytes)?;
+            }
+            entries.extend(extra.entries());
+            Ok(Cbor::Map(entries))
+        }
+    }
+}
+
+/// Fails unless `bytes` is one CBOR item, to be written verbatim.
+fn check_one_item(bytes: &[u8]) -> Result<(), Error> {
+    let mut pos = 0;
+    scan_item(bytes, &mut pos).map_err(Error::from)?;
+    if pos != bytes.len() {
+        return Err(Error::TrailingData);
+    }
+    Ok(())
+}
+
+/// The datums of a witness set, as an array of the data as written.
+fn datums_bytes(datums: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    write_head(&mut out, 4, datums.len() as u64);
+    for datum in datums {
+        check_one_item(datum)?;
+        out.extend_from_slice(datum);
+    }
+    Ok(out)
+}
+
+/// The extras, but for the empty ones at the end.
+fn trimmed_extras(extras: &[CardanoOutputExtra]) -> &[CardanoOutputExtra] {
+    let len = extras
+        .iter()
+        .rposition(|e| !e.is_empty())
+        .map_or(0, |i| i + 1);
+    &extras[..len]
+}
+
 impl CardanoTx {
     /// Builds the transaction_body as an integer-keyed CBOR map.
     fn body_map(&self) -> Result<Cbor, Error> {
@@ -563,30 +926,17 @@ impl CardanoTx {
             return Err(Error::NoOutputs);
         }
 
-        let mut inputs = Vec::with_capacity(self.inputs.len());
-        for input in &self.inputs {
-            if input.txid.len() != 32 {
-                return Err(Error::InvalidLength);
-            }
-            inputs.push(Cbor::Array(vec![
-                Cbor::Bytes(input.txid.clone()),
-                Cbor::Uint(input.index),
-            ]));
+        let inputs = inputs_cbor(&self.inputs)?;
+        if self.output_extras.len() > self.outputs.len() {
+            return Err(Error::InvalidData);
         }
-
         let mut outputs = Vec::with_capacity(self.outputs.len());
-        for out in &self.outputs {
-            if out.address.is_empty() {
-                return Err(Error::EmptyAddress);
-            }
-            outputs.push(Cbor::Array(vec![
-                Cbor::Bytes(out.address.clone()),
-                output_value(out)?,
-            ]));
+        for (i, out) in self.outputs.iter().enumerate() {
+            outputs.push(output_cbor(out, self.output_extras.get(i))?);
         }
 
         let mut entries = vec![
-            (Cbor::Uint(0), Cbor::Array(inputs)),
+            (Cbor::Uint(0), inputs),
             (Cbor::Uint(1), Cbor::Array(outputs)),
             (Cbor::Uint(2), Cbor::Uint(self.fee)),
         ];
@@ -632,6 +982,43 @@ impl CardanoTx {
         if let Some(id) = self.network_id {
             entries.push((Cbor::Uint(15), Cbor::Uint(id.into())));
         }
+        if let Some(hash) = self.script_data_hash {
+            entries.push((Cbor::Uint(11), Cbor::Bytes(hash.to_vec())));
+        }
+        if !self.collateral.is_empty() {
+            entries.push((Cbor::Uint(13), inputs_cbor(&self.collateral)?));
+        }
+        if let Some(out) = &self.collateral_return {
+            entries.push((
+                Cbor::Uint(16),
+                output_cbor(out, Some(&self.collateral_return_extra))?,
+            ));
+        }
+        if let Some(total) = self.total_collateral {
+            entries.push((Cbor::Uint(17), Cbor::Uint(total)));
+        }
+        if !self.reference_inputs.is_empty() {
+            entries.push((Cbor::Uint(18), inputs_cbor(&self.reference_inputs)?));
+        }
+        if !self.votes.is_empty() {
+            entries.push((Cbor::Uint(19), gov::votes_cbor(&self.votes)?));
+        }
+        if !self.proposals.is_empty() {
+            let proposals = self
+                .proposals
+                .iter()
+                .map(CardanoProposal::to_cbor)
+                .collect::<Result<_, _>>()?;
+            entries.push((Cbor::Uint(20), Cbor::Array(proposals)));
+        }
+        if let Some(value) = self.current_treasury_value {
+            entries.push((Cbor::Uint(21), Cbor::Uint(value)));
+        }
+        match self.donation {
+            Some(0) => return Err(Error::InvalidData),
+            Some(donation) => entries.push((Cbor::Uint(22), Cbor::Uint(donation))),
+            None => {}
+        }
         Ok(Cbor::Map(entries))
     }
 
@@ -666,6 +1053,17 @@ impl CardanoTx {
             || body.mint != self.mint
             || body.required_signers != self.required_signers
             || body.network_id != self.network_id
+            || trimmed_extras(&body.output_extras) != trimmed_extras(&self.output_extras)
+            || body.script_data_hash != self.script_data_hash
+            || body.collateral != self.collateral
+            || body.collateral_return != self.collateral_return
+            || body.collateral_return_extra != self.collateral_return_extra
+            || body.total_collateral != self.total_collateral
+            || body.reference_inputs != self.reference_inputs
+            || body.votes != self.votes
+            || body.proposals != self.proposals
+            || body.current_treasury_value != self.current_treasury_value
+            || body.donation != self.donation
         {
             return Err(Error::UnsupportedField);
         }
@@ -751,26 +1149,17 @@ impl CardanoTx {
         Ok(())
     }
 
-    /// Appends the transaction_witness_set CBOR map: the vkey witnesses under
-    /// key 0, when there are any, then the entries of `parsed` that are not
-    /// vkey witnesses, as they were, or the native scripts of a transaction
-    /// that was built.
-    fn write_witness_set(&self, out: &mut Vec<u8>, parsed: Option<&CardanoParsed>) {
-        let has_vkeys = !self.witnesses.is_empty();
-        let scripts = match parsed {
-            None if !self.native_scripts.is_empty() => Some(Cbor::Array(
-                self.native_scripts
-                    .iter()
-                    .map(CardanoNativeScript::to_cbor)
-                    .collect(),
-            )),
-            _ => None,
-        };
-        let extra = parsed.map_or(scripts.is_some() as u64, |p| p.extra_witness_count);
-        write_head(out, 5, extra + has_vkeys as u64);
-        if has_vkeys {
-            write_head(out, 0, 0);
-            if parsed.is_some_and(|p| p.vkeys_tagged) {
+    /// Appends the transaction_witness_set CBOR map: for a transaction that
+    /// was parsed, the vkey witnesses under key 0, when there are any, then
+    /// the entries of `parsed` that are not vkey witnesses, as they were;
+    /// for one that was built, the canonical encoding of its witness fields.
+    fn write_witness_set(
+        &self,
+        out: &mut Vec<u8>,
+        parsed: Option<&CardanoParsed>,
+    ) -> Result<(), Error> {
+        let vkeys = |out: &mut Vec<u8>, tagged: bool| {
+            if tagged {
                 write_head(out, 6, SET_TAG);
             }
             write_head(out, 4, self.witnesses.len() as u64);
@@ -781,14 +1170,59 @@ impl CardanoTx {
                 write_head(out, 2, w.signature.len() as u64);
                 out.extend_from_slice(&w.signature);
             }
-        }
+        };
+        let has_vkeys = !self.witnesses.is_empty();
         if let Some(parsed) = parsed {
+            write_head(out, 5, parsed.extra_witness_count + has_vkeys as u64);
+            if has_vkeys {
+                write_head(out, 0, 0);
+                vkeys(out, parsed.vkeys_tagged);
+            }
             out.extend_from_slice(&parsed.extra_witnesses);
+            return Ok(());
         }
-        if let Some(scripts) = scripts {
-            write_head(out, 0, 1);
-            out.extend_from_slice(&scripts.encode());
+
+        let mut entries = Vec::new();
+        if has_vkeys {
+            let mut bytes = Vec::new();
+            vkeys(&mut bytes, false);
+            entries.push((Cbor::Uint(0), Cbor::Raw(bytes)));
         }
+        if !self.native_scripts.is_empty() {
+            let scripts = self.native_scripts.iter().map(CardanoNativeScript::to_cbor);
+            entries.push((Cbor::Uint(1), Cbor::Array(scripts.collect())));
+        }
+        if !self.bootstrap_witnesses.is_empty() {
+            let witnesses = self
+                .bootstrap_witnesses
+                .iter()
+                .map(CardanoBootstrapWitness::to_cbor);
+            entries.push((Cbor::Uint(2), Cbor::Array(witnesses.collect())));
+        }
+        for version in [
+            CardanoPlutusVersion::V1,
+            CardanoPlutusVersion::V2,
+            CardanoPlutusVersion::V3,
+        ] {
+            let scripts: Vec<Cbor> = self
+                .plutus_scripts
+                .iter()
+                .filter(|s| s.version == version)
+                .map(|s| Cbor::Bytes(s.bytes.clone()))
+                .collect();
+            if !scripts.is_empty() {
+                entries.push((Cbor::Uint(version.witness_key()), Cbor::Array(scripts)));
+            }
+        }
+        if !self.datums.is_empty() {
+            entries.push((Cbor::Uint(4), Cbor::Raw(datums_bytes(&self.datums)?)));
+        }
+        if !self.redeemers.is_empty() {
+            let redeemers = plutus::redeemers_bytes(&self.redeemers, self.redeemer_format)?;
+            entries.push((Cbor::Uint(5), Cbor::Raw(redeemers)));
+        }
+        out.extend_from_slice(&Cbor::Map(entries).encode());
+        Ok(())
     }
 
     /// Encodes the full transaction as CBOR. The embedded body bytes are
@@ -799,20 +1233,21 @@ impl CardanoTx {
     /// that was parsed keeps its original body, validity flag, auxiliary data
     /// and witness-set entries other than vkey witnesses, byte for byte; only
     /// the vkey witnesses are written from [`CardanoTx::witnesses`], and the
-    /// native scripts must be those that were parsed
+    /// other witness fields (scripts, datums, redeemers, bootstrap
+    /// witnesses) must be those that were parsed
     /// ([`Error::UnsupportedField`]).
     pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
         let body_bytes = self.body_bytes()?;
         let parsed = self.parsed.as_ref();
         if let Some(parsed) = parsed
-            && parsed.native_scripts.as_deref().unwrap_or_default() != self.native_scripts
+            && parsed.witness_view != self.witness_view()
         {
             return Err(Error::UnsupportedField);
         }
         let mut out = Vec::with_capacity(body_bytes.len() + 16);
         write_head(&mut out, 4, 2 + parsed.map_or(2, |p| p.trailer_count));
         out.extend_from_slice(&body_bytes);
-        self.write_witness_set(&mut out, parsed);
+        self.write_witness_set(&mut out, parsed)?;
         match parsed {
             Some(parsed) => out.extend_from_slice(&parsed.trailer),
             None => {
@@ -839,13 +1274,14 @@ impl CardanoTx {
     /// whatever its encoding and whatever fields it has. See
     /// [`CardanoParsed`] for what the fields of the result do not show.
     ///
-    /// Decoded into fields are the inputs, the ADA/native-asset outputs (in
-    /// the legacy array form and the post-Alonzo map form), the fee, the ttl,
-    /// the certificates, withdrawals, validity start, mint, required signers
-    /// and network id, the metadata of the auxiliary data, the Ed25519 vkey
-    /// witnesses and the native scripts. Other body fields and witness-set
-    /// entries are preserved without being decoded, and so are those of the
-    /// above that cannot be decoded (see [`CardanoParsed::extra_body_keys`]).
+    /// Every field of the Conway body is decoded into the fields of the
+    /// result (outputs in the legacy array form and the post-Alonzo map
+    /// form, with their datums and script references in
+    /// [`output_extras`](Self::output_extras)), but for pool registration
+    /// certificates, and so are the metadata of the auxiliary data and every
+    /// entry of the witness set. What cannot be decoded is preserved without
+    /// being decoded (see [`CardanoParsed::extra_body_keys`] and
+    /// [`CardanoParsed::undecoded_witness_keys`]).
     /// A body or witness set with a duplicate key is rejected with
     /// [`Error::DuplicateKey`].
     pub fn from_bytes(data: &[u8]) -> Result<CardanoTx, Error> {
@@ -867,22 +1303,56 @@ impl CardanoTx {
         let mut vkeys_tagged = false;
         let mut extra_witness_count = 0;
         let mut extra_witnesses = Vec::new();
-        let mut native_scripts = Some(Vec::new());
+        let mut view = WitnessView::default();
+        let mut undecoded_witness_keys = Vec::new();
+        let (mut datums_range, mut redeemers_range) = (None, None);
         for (key, key_and_value, value) in split_uint_map(&items[1])? {
             if key != 0 {
                 extra_witness_count += 1;
                 extra_witnesses.extend_from_slice(key_and_value);
-                if key == 1 {
-                    native_scripts =
-                        decode_whole(strip_set_tag(value).1)
-                            .ok()
-                            .and_then(|scripts| {
-                                scripts
-                                    .as_array()?
-                                    .iter()
-                                    .map(CardanoNativeScript::from_cbor)
-                                    .collect()
-                            });
+                let range = extra_witnesses.len() - value.len()..extra_witnesses.len();
+                let array = || decode_whole(strip_set_tag(value).1).ok();
+                let decoded = match key {
+                    1 => array()
+                        .and_then(|c| {
+                            c.as_array()?
+                                .iter()
+                                .map(CardanoNativeScript::from_cbor)
+                                .collect::<Option<Vec<_>>>()
+                        })
+                        .map(|s| view.native_scripts = s),
+                    2 => array()
+                        .and_then(|c| {
+                            c.as_array()?
+                                .iter()
+                                .map(CardanoBootstrapWitness::from_cbor)
+                                .collect::<Option<Vec<_>>>()
+                        })
+                        .map(|w| view.bootstrap_witnesses = w),
+                    3 | 6 | 7 => array()
+                        .and_then(|c| {
+                            let version = CardanoPlutusVersion::from_witness_key(key)?;
+                            c.as_array()?
+                                .iter()
+                                .map(|s| Some(CardanoPlutusScript::new(version, s.as_bytes()?)))
+                                .collect::<Option<Vec<_>>>()
+                        })
+                        .map(|s| view.plutus_scripts.extend(s)),
+                    4 => {
+                        datums_range = Some(range);
+                        plutus::datums_from_bytes(strip_set_tag(value).1).map(|d| view.datums = d)
+                    }
+                    5 => {
+                        redeemers_range = Some(range);
+                        plutus::redeemers_from_bytes(value).map(|(r, format)| {
+                            view.redeemers = r;
+                            view.redeemer_format = format;
+                        })
+                    }
+                    _ => None,
+                };
+                if decoded.is_none() {
+                    undecoded_witness_keys.push(key);
                 }
                 continue;
             }
@@ -945,7 +1415,23 @@ impl CardanoTx {
             required_signers: body.required_signers,
             network_id: body.network_id,
             metadata: metadata.clone().unwrap_or_default(),
-            native_scripts: native_scripts.clone().unwrap_or_default(),
+            native_scripts: view.native_scripts.clone(),
+            output_extras: trimmed_extras(&body.output_extras).to_vec(),
+            script_data_hash: body.script_data_hash,
+            collateral: body.collateral,
+            collateral_return: body.collateral_return,
+            collateral_return_extra: body.collateral_return_extra,
+            total_collateral: body.total_collateral,
+            reference_inputs: body.reference_inputs,
+            votes: body.votes,
+            proposals: body.proposals,
+            current_treasury_value: body.current_treasury_value,
+            donation: body.donation,
+            bootstrap_witnesses: view.bootstrap_witnesses.clone(),
+            plutus_scripts: view.plutus_scripts.clone(),
+            datums: view.datums.clone(),
+            redeemers: view.redeemers.clone(),
+            redeemer_format: view.redeemer_format,
             parsed: Some(CardanoParsed {
                 body: raw_body,
                 extra_body_keys: body.extra_keys,
@@ -956,7 +1442,10 @@ impl CardanoTx {
                 trailer,
                 aux,
                 metadata,
-                native_scripts,
+                witness_view: view,
+                undecoded_witness_keys,
+                datums: datums_range,
+                redeemers: redeemers_range,
             }),
         })
     }
@@ -1040,6 +1529,17 @@ struct Body {
     mint: Vec<CardanoMint>,
     required_signers: Vec<[u8; 28]>,
     network_id: Option<u8>,
+    output_extras: Vec<CardanoOutputExtra>,
+    script_data_hash: Option<[u8; 32]>,
+    collateral: Vec<CardanoInput>,
+    collateral_return: Option<CardanoOutput>,
+    collateral_return_extra: CardanoOutputExtra,
+    total_collateral: Option<u64>,
+    reference_inputs: Vec<CardanoInput>,
+    votes: Vec<CardanoVote>,
+    proposals: Vec<CardanoProposal>,
+    current_treasury_value: Option<u64>,
+    donation: Option<u64>,
     /// The auxiliary data hash, also listed in `extra_keys`: whether it is
     /// shown depends on the auxiliary data.
     aux_hash: Option<[u8; 32]>,
@@ -1049,6 +1549,15 @@ struct Body {
 /// Decodes a body field `f` models, `None` if the value is not one.
 fn decode_field<T>(value: &[u8], f: impl FnOnce(&Cbor) -> Option<T>) -> Option<T> {
     f(&decode_whole(strip_set_tag(value).1).ok()?)
+}
+
+/// Decodes a body field like [`decode_field`], but reading
+/// indefinite-length items too: for the governance fields, whose content
+/// (protocol parameter updates, cost models) tools write either way.
+fn decode_field_indefinite<T>(value: &[u8], f: impl FnOnce(&Cbor) -> Option<T>) -> Option<T> {
+    let value = strip_set_tag(value).1;
+    let (c, len) = Cbor::decode_indefinite(value).ok()?;
+    (len == value.len()).then(|| f(&c))?
 }
 
 /// Decodes the modelled fields of a transaction body, noting the keys of the
@@ -1098,6 +1607,31 @@ fn parse_body(raw: &[u8]) -> Result<Body, Error> {
             .map(|signers| body.required_signers = signers),
             15 => decode_field(value, |c| c.as_uint()?.try_into().ok())
                 .map(|id| body.network_id = Some(id)),
+            11 => decode_field(value, |c| c.as_bytes()?.try_into().ok())
+                .map(|h| body.script_data_hash = Some(h)),
+            13 => decode_field(value, inputs_from_cbor).map(|i| body.collateral = i),
+            16 => match decode_output(value) {
+                Ok((out, extra, true)) => {
+                    body.collateral_return = Some(out);
+                    body.collateral_return_extra = extra;
+                    Some(())
+                }
+                _ => None,
+            },
+            17 => decode_field(value, Cbor::as_uint).map(|v| body.total_collateral = Some(v)),
+            18 => decode_field(value, inputs_from_cbor).map(|i| body.reference_inputs = i),
+            19 => decode_field_indefinite(value, gov::votes_from_cbor).map(|v| body.votes = v),
+            20 => decode_field_indefinite(value, |c| {
+                c.as_array()?
+                    .iter()
+                    .map(CardanoProposal::from_cbor)
+                    .collect()
+            })
+            .map(|p| body.proposals = p),
+            21 => decode_field(value, Cbor::as_uint).map(|v| body.current_treasury_value = Some(v)),
+            22 => decode_field(value, Cbor::as_uint)
+                .filter(|&v| v != 0)
+                .map(|v| body.donation = Some(v)),
             _ => Some(()),
         };
         if modelled.is_none() {
@@ -1118,13 +1652,20 @@ fn parse_body(raw: &[u8]) -> Result<Body, Error> {
                 }
             }
             1 => {
+                let mut shown = true;
                 for raw_out in split_array_items(value).map_err(Error::from)? {
-                    body.outputs.push(decode_output(&raw_out)?);
+                    let (out, extra, decoded) = decode_output(&raw_out)?;
+                    body.outputs.push(out);
+                    body.output_extras.push(extra);
+                    shown &= decoded;
+                }
+                if !shown {
+                    body.extra_keys.push(1);
                 }
             }
             2 => body.fee = decode_whole(value)?.as_uint().ok_or(Error::InvalidData)?,
             3 => body.ttl = decode_whole(value)?.as_uint().ok_or(Error::InvalidData)?,
-            4 | 5 | 7 | 8 | 9 | 14 | 15 => {}
+            4 | 5 | 7 | 8 | 9 | 11 | 13..=22 => {}
             _ => body.extra_keys.push(key),
         }
     }
@@ -1133,16 +1674,31 @@ fn parse_body(raw: &[u8]) -> Result<Body, Error> {
 
 /// Decodes a single transaction output, in the legacy (alonzo) array form
 /// `[address, value, ? datum_hash]` or the post-Alonzo map form
-/// `{0: address, 1: value, ? 2: datum_option, ? 3: script_ref}`. The datum
-/// and the script reference are not decoded (they may hold any Plutus data).
-fn decode_output(raw: &[u8]) -> Result<CardanoOutput, Error> {
+/// `{0: address, 1: value, ? 2: datum_option, ? 3: script_ref}`. The flag
+/// tells whether the datum and script reference could be decoded (into what
+/// this crate writes the same way).
+fn decode_output(raw: &[u8]) -> Result<(CardanoOutput, CardanoOutputExtra, bool), Error> {
+    let mut extra = CardanoOutputExtra::default();
+    let mut decoded = true;
     let (address, value) = if raw.first().is_some_and(|b| b >> 5 == 5) {
+        extra.map_form = true;
         let (mut address, mut value) = (None, None);
         for (key, _, field) in split_uint_map(raw)? {
             match key {
                 0 => address = Some(decode_whole(field)?),
                 1 => value = Some(decode_whole(field)?),
-                2 | 3 => {}
+                2 => {
+                    extra.datum = decode_whole(field)
+                        .ok()
+                        .and_then(|c| CardanoOutputExtra::datum_from_cbor(&c));
+                    decoded &= extra.datum.is_some();
+                }
+                3 => {
+                    extra.script_ref = decode_whole(field)
+                        .ok()
+                        .and_then(|c| CardanoOutputExtra::script_from_cbor(&c));
+                    decoded &= extra.script_ref.is_some();
+                }
                 _ => return Err(Error::InvalidData),
             }
         }
@@ -1153,7 +1709,14 @@ fn decode_output(raw: &[u8]) -> Result<CardanoOutput, Error> {
     } else {
         let fields = decode_whole(raw)?;
         match fields.as_array().ok_or(Error::InvalidData)? {
-            [address, value] | [address, value, _] => (address.clone(), value.clone()),
+            [address, value] => (address.clone(), value.clone()),
+            [address, value, hash] => {
+                match hash.as_bytes().and_then(|h| h.try_into().ok()) {
+                    Some(h) => extra.datum = Some(CardanoDatum::Hash(h)),
+                    None => decoded = false,
+                }
+                (address.clone(), value.clone())
+            }
             _ => return Err(Error::InvalidData),
         }
     };
@@ -1161,11 +1724,12 @@ fn decode_output(raw: &[u8]) -> Result<CardanoOutput, Error> {
 
     // value is either a bare coin (uint) or [coin, multiasset]
     if let Some(amount) = value.as_uint() {
-        return Ok(CardanoOutput {
+        let out = CardanoOutput {
             address,
             amount,
             assets: Vec::new(),
-        });
+        };
+        return Ok((out, extra, decoded));
     }
     let value = value.as_array().ok_or(Error::InvalidData)?;
     if value.len() != 2 {
@@ -1174,11 +1738,12 @@ fn decode_output(raw: &[u8]) -> Result<CardanoOutput, Error> {
     let amount = value[0].as_uint().ok_or(Error::InvalidData)?;
     let multiasset = value[1].as_map().ok_or(Error::InvalidData)?;
     let assets = flatten_assets(multiasset)?;
-    Ok(CardanoOutput {
+    let out = CardanoOutput {
         address,
         amount,
         assets,
-    })
+    };
+    Ok((out, extra, decoded))
 }
 
 /// Converts a decoded `{policy => {name => amount}}` map into a deterministically

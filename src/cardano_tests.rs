@@ -750,15 +750,16 @@ fn cardano_parse_tagged_sets() {
     assert_eq!(&signed[..1 + body.len() + 5], &tagged[..1 + body.len() + 5]);
 }
 
-/// A real transaction, with fields and witnesses this crate does not model,
-/// keeps its id and every byte.
+/// A real Plutus transaction keeps its id and every byte, and shows all of
+/// its fields.
 #[test]
 fn cardano_real_tx_round_trip() {
     const WANT_TXID: &str = "b94c3185280a4217d5ab922619f74d768e0a7189f653c644c4f2aaccc7498217";
     let raw = hex::decode(include_str!("../testdata/cardano_mainnet_tx.hex").trim()).unwrap();
     let tx = CardanoTx::from_bytes(&raw).unwrap();
     assert_eq!(hex::encode(tx.hash().unwrap()), WANT_TXID);
-    assert!(!tx.parsed.as_ref().unwrap().extra_body_keys().is_empty());
+    assert_eq!(tx.parsed.as_ref().unwrap().extra_body_keys(), &[] as &[u64]);
+    assert_eq!(tx.redeemers.len(), 2);
     tx.verify().unwrap();
     assert_eq!(tx.to_bytes().unwrap(), raw);
 }

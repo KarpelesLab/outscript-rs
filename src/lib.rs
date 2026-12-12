@@ -494,6 +494,14 @@ pub use cardanotx::{
     CardanoMetadatum, CardanoMint, CardanoNativeScript, CardanoOutput, CardanoParsed,
     CardanoSigner, CardanoTx, CardanoVkeyWitness, CardanoWithdrawal,
 };
+#[cfg(all(feature = "alloc", feature = "cardano"))]
+pub use cardanotx::{
+    CardanoBigInt, CardanoBootstrapWitness, CardanoDatum, CardanoExUnits, CardanoGovAction,
+    CardanoGovActionId, CardanoOutputExtra, CardanoPlutusData, CardanoPlutusScript,
+    CardanoPlutusVersion, CardanoProposal, CardanoRedeemer, CardanoRedeemerFormat,
+    CardanoRedeemerTag, CardanoScript, CardanoVote, CardanoVoteChoice, CardanoVoter,
+    cardano_language_views, cardano_script_data_hash,
+};
 #[cfg(all(feature = "alloc", feature = "evm"))]
 pub use evmabi::{AbiBuffer, AbiValue, evm_call};
 #[cfg(feature = "evm")]
