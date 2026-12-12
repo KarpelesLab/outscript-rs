@@ -1,6 +1,6 @@
 {
  "_source": {
-  "transactions": "Solana mainnet, fetched 2026-12-13 from https://api.mainnet-beta.solana.com: getSignaturesForAddress (a mint with the transfer-fee extension, the token programs) to find them, getTransaction (encoding base64, maxSupportedTransactionVersion 0) for transaction and loadedAddresses, getTransaction (encoding jsonParsed) for accountKeys (with their signer and writable flags) and the parsed token instructions (top level, by index)",
+  "transactions": "Solana mainnet, fetched 2026-12-13 from https://api.mainnet-beta.solana.com: getSignaturesForAddress (a mint with the transfer-fee extension) or getBlock (encoding jsonParsed, slot 120000000) to find them, getTransaction (encoding base64, maxSupportedTransactionVersion 0) for transaction and loadedAddresses, getTransaction (encoding jsonParsed) for accountKeys (with their signer and writable flags) and the parsed token instructions (top level, by index)",
   "mints": "getAccountInfo (encoding jsonParsed) of the mint, fetched 2026-12-13 at the slot given: its decimals and transferFeeConfig extension"
  },
  "mints": {
@@ -106,6 +106,84 @@
        }
       },
       "type": "transferCheckedWithFee"
+     }
+    }
+   ]
+  },
+  {
+   "signature": "5BDCYBDGxeWpjaprg79ZTeZDCHrruT3CPWxP9C7tBRJrhzvJxMzBKjVVDrQG1nNjTHZRZx52Jb6bNCCXFWYYQHxn",
+   "slot": 120000000,
+   "blockTime": 1644378492,
+   "version": "legacy",
+   "transaction": "AdDffFv/uNEdpbH3sFp9hJup+gys63aFY+bbAavu2RCU8Hg0xQpZHjxb5XYT8K9E4BEXJBFDY923fOAICcPwJAsBAAcKUphgEFc3Od9LWLpQ45zz8zW4nMfRyx0ytd4E76BoyTlqGSo4NInIAEPY4NSz0hT6+nIleu1oQIA/9CtvryorLTSw3Ci3Hsr5MQgnh24CTqL+JS5j6JGh9ctP6qUcJxHZBqfVFxksXFEhjMlMPUrxf1ja7gibof1E49vZigAAAAAG3fbh12Whk9nL4UbO63msHLSF7V9bN5E6jPWFfv8AqZNJQwQ6AljeGE3EJ51FVtn9DFeTJXeuwPCLcNOvAyG7C2K6B09yLJ1BFPLY9woAxmACM3ub+QyHNlem0gHbTIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADHK3OKqNuwEYEaD6qbxNiwynhGRBChCoE4JuCt1n7MkjJclj04kifG7PRApFI4NgwtaE5na/xCEBI572Nvp+Fm62+HrzY7m6Kmx0atDhRFLPH6OfmGoeYv5QmDsN2XUGgMIAQUgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJBwABBQYHBAMABAMCAQAJA4BKXQUAAAAA",
+   "loadedAddresses": {
+    "readonly": [],
+    "writable": []
+   },
+   "accountKeys": [
+    {
+     "pubkey": "6ZRCB7AAqGre6c72PRz3MHLC73VMYvJ8bi9KHf1HFpNk",
+     "signer": true,
+     "writable": true
+    },
+    {
+     "pubkey": "89AUNdFizBVoEYywjV9aUxAY2ezhHkqptWPHbd6YYMoA",
+     "signer": false,
+     "writable": true
+    },
+    {
+     "pubkey": "4YgcjmNqJpfr585cV9N3G4dGKKm5XVV6bfT8AFypEWX2",
+     "signer": false,
+     "writable": true
+    },
+    {
+     "pubkey": "SysvarRent111111111111111111111111111111111",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "Auwj2mXQy3yrZ5KgSsaU6uN5vnQ6gqAvN1het37icYxa",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "11111111111111111111111111111111",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "4MNPdKu9wFMvEeZBMt3Eipfs5ovVWTJb31pEXDJAAxX5",
+     "signer": false,
+     "writable": false
+    },
+    {
+     "pubkey": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+     "signer": false,
+     "writable": false
+    }
+   ],
+   "token_instructions": [
+    {
+     "index": 2,
+     "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+     "parsed": {
+      "info": {
+       "amount": "90000000",
+       "authority": "6ZRCB7AAqGre6c72PRz3MHLC73VMYvJ8bi9KHf1HFpNk",
+       "destination": "89AUNdFizBVoEYywjV9aUxAY2ezhHkqptWPHbd6YYMoA",
+       "source": "4YgcjmNqJpfr585cV9N3G4dGKKm5XVV6bfT8AFypEWX2"
+      },
+      "type": "transfer"
      }
     }
    ]

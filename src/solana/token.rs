@@ -681,7 +681,9 @@ mod tests {
         );
     }
 
-    // Layouts from the SPL sources (no mainnet sample here).
+    // Layouts from the SPL sources (`Transfer` is also checked against a
+    // mainnet one in `mainnet_token_instructions`; no mainnet
+    // `ApproveChecked` was found).
     #[cfg(feature = "alloc")]
     #[test]
     fn transfer_and_approve_layouts() {
@@ -962,7 +964,7 @@ mod tests {
             }
         }
         kinds.sort();
-        assert_eq!(kinds, ["transferCheckedWithFee"]);
+        assert_eq!(kinds, ["transfer", "transferCheckedWithFee"]);
     }
 
     /// `TransferCheckedWithFee`: the packing test of
