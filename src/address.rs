@@ -151,7 +151,8 @@ fn prefixed_base58check(prefix: &[u8], data: &[u8], out: &mut [u8]) -> Result<us
 /// On the Bitcoin Cash networks (`bitcoin-cash`, `bitcoin-cash-testnet`,
 /// `bitcoin-cash-regtest`) `p2pkh`, `p2sh` and `p2sh32` (`OP_HASH256
 /// <32 bytes> OP_EQUAL`) render as CashAddr addresses of the plain types (0
-/// and 1); `encode_cashaddr_to_slice` renders the token-aware ones.
+/// and 1); `encode_cashaddr_to_slice` (and, with `alloc`,
+/// `Out::token_aware_address`) renders the token-aware ones.
 #[cfg_attr(
     not(any(feature = "bitcoin", feature = "cardano", feature = "zcash")),
     allow(unused_variables)
@@ -710,6 +711,15 @@ pub fn decode_bitcoin_based_address(network: &str, address: &str) -> Result<Deco
     Err(Error::InvalidAddress)
 }
 
+/// The networks of the testnet base58 versions (0x6f and 0xc4).
+#[cfg(feature = "bitcoin")]
+const TEST_NETWORKS: &[&str] = &[
+    "bitcoin-testnet",
+    "bitcoin-regtest",
+    "bitcoin-cash-testnet",
+    "bitcoin-cash-regtest",
+];
+
 #[cfg(feature = "bitcoin")]
 fn decode_base58_versioned(
     network: &str,
@@ -732,10 +742,11 @@ fn decode_base58_versioned(
             0x34 => Ok(p2pkh(hash, &["namecoin"])),
             0x37 => Ok(p2sh(hash, &["monacoin"])),
             0x4c => Ok(p2pkh(hash, &["dash"])),
-            // regtest shares the testnet versions
-            0x6f => Ok(p2pkh(hash, &["bitcoin-testnet", "bitcoin-regtest"])),
+            // regtest shares the testnet versions, and Bitcoin Cash's legacy
+            // addresses share Bitcoin's
+            0x6f => Ok(p2pkh(hash, TEST_NETWORKS)),
             0x89 => Ok(p2sh(hash, &["electraproto"])),
-            0xc4 => Ok(p2sh(hash, &["bitcoin-testnet", "bitcoin-regtest"])),
+            0xc4 => Ok(p2sh(hash, TEST_NETWORKS)),
             v => Err(Error::UnsupportedAddressVersion(v)),
         };
     }
@@ -779,19 +790,49 @@ pub fn parse_bitcoin_based_address(network: &str, address: &str) -> Result<Out, 
 
 #[cfg(feature = "alloc")]
 impl Out {
-    /// Returns the human-readable address for this output. Flags provide network
-    /// hints when multiple addresses are possible.
-    pub fn address(&self, flags: &[&str]) -> Result<String, Error> {
-        // the first of the provided flags, then of the output's own flags
-        let net = flags
+    /// The network an address is rendered for: the first of `flags`, then
+    /// of the output's own flags.
+    fn address_network<'a>(&'a self, flags: &[&'a str]) -> &'a str {
+        flags
             .first()
             .copied()
             .or_else(|| self.flags.first().map(String::as_str))
-            .unwrap_or("");
+            .unwrap_or("")
+    }
+
+    /// Returns the human-readable address for this output. Flags provide network
+    /// hints when multiple addresses are possible.
+    pub fn address(&self, flags: &[&str]) -> Result<String, Error> {
+        let net = self.address_network(flags);
         let mut buf = vec![0u8; MAX_ADDRESS_LEN.max(16 + 2 * self.raw.len())];
         let n = encode_address_to_slice(&self.name, &self.raw, net, &mut buf)?;
         buf.truncate(n);
         Ok(String::from_utf8(buf).expect("addresses are ASCII"))
+    }
+
+    /// Returns the token-aware CashAddr address (CHIP-2022-02-CashTokens
+    /// types 2 and 3) of a Bitcoin Cash `p2pkh`, `p2sh` or `p2sh32` output,
+    /// the network chosen as by [`Out::address`]: it tells senders that the
+    /// receiving wallet accepts CashTokens, and pays to the same script as
+    /// the plain address.
+    ///
+    /// Networks other than `bitcoin-cash`, `bitcoin-cash-testnet` and
+    /// `bitcoin-cash-regtest` fail with [`Error::UnsupportedNetwork`], other
+    /// formats with [`Error::UnsupportedFormat`], and a script that is not
+    /// the template of its format with [`Error::InvalidScript`].
+    #[cfg(feature = "bitcoin")]
+    pub fn token_aware_address(&self, flags: &[&str]) -> Result<String, Error> {
+        let template_ok = match (self.base_name(), cashaddr_script(&self.raw)) {
+            ("p2pkh" | "p2pukh", Some((typ, _))) => typ == 0,
+            ("p2sh", Some((typ, hash))) => typ == 1 && hash.len() == 20,
+            ("p2sh32", Some((typ, hash))) => typ == 1 && hash.len() == 32,
+            ("p2pkh" | "p2pukh" | "p2sh" | "p2sh32", None) => false,
+            _ => return Err(Error::UnsupportedFormat),
+        };
+        if !template_ok {
+            return Err(Error::InvalidScript);
+        }
+        encode_cashaddr(&self.raw, self.address_network(flags), true)
     }
 }
 
@@ -1138,8 +1179,26 @@ pub(crate) mod tests {
         let d = decode_bitcoin_based_address("bitcoin-regtest", addr).unwrap();
         assert_eq!((d.format, d.networks), ("p2pkh", &["bitcoin-regtest"][..]));
         assert_eq!(&*d.script, &p2pkh[..]);
+        // every network the testnet versions are valid on, Bitcoin Cash's
+        // legacy addresses included; the first is the one `Out::address`
+        // renders on, so the address round-trips
         let d = decode_bitcoin_based_address("auto", addr).unwrap();
-        assert_eq!(d.networks, &["bitcoin-testnet", "bitcoin-regtest"]);
+        assert_eq!(
+            d.networks,
+            &[
+                "bitcoin-testnet",
+                "bitcoin-regtest",
+                "bitcoin-cash-testnet",
+                "bitcoin-cash-regtest"
+            ]
+        );
+        for net in d.networks {
+            let e = decode_bitcoin_based_address(net, addr).unwrap();
+            assert_eq!((e.format, &*e.script), ("p2pkh", &p2pkh[..]), "{net}");
+        }
+        let mut again = [0u8; MAX_ADDRESS_LEN];
+        let k = encode_address_to_slice("p2pkh", &d.script, d.networks[0], &mut again).unwrap();
+        assert_eq!(&again[..k], addr.as_bytes());
     }
 
     /// A network without a segwit part (Dogecoin, Dash, Bitcoin Cash) has

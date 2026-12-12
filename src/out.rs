@@ -301,6 +301,64 @@ mod tests {
         assert_eq!(guess_out(&wrong, None).name, "invalid");
     }
 
+    /// The CashAddr vectors of the plain and token-aware types: an output
+    /// decoded from either renders both forms, `Out::address` the plain one
+    /// and `Out::token_aware_address` the token-aware one.
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn token_aware_address_vectors() {
+        let vectors: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../testdata/cashaddr.json")).unwrap();
+        let mut checked = 0;
+        for v in vectors {
+            let addr = v["cashaddr"].as_str().unwrap();
+            let Ok(d) = crate::decode_cashaddr("auto", addr) else {
+                continue;
+            };
+            let out = Out::from(d.address);
+            let (plain, token) = if d.token_aware {
+                (out.address(&[]).unwrap(), addr.to_string())
+            } else {
+                (addr.to_string(), out.token_aware_address(&[]).unwrap())
+            };
+            assert_eq!(out.address(&[]).unwrap(), plain, "{addr}");
+            assert_eq!(out.token_aware_address(&[]).unwrap(), token, "{addr}");
+            let back = crate::decode_cashaddr("auto", &token).unwrap();
+            assert!(back.token_aware, "{addr}");
+            assert_eq!(back.address, d.address, "{addr}");
+            checked += 1;
+        }
+        assert!(checked >= 10, "{checked}");
+
+        // only on Bitcoin Cash, for the CashAddr formats, with their scripts
+        let p2pkh = crate::decode_cashaddr(
+            "auto",
+            "bitcoincash:qr6m7j9njldwwzlg9v7v53unlr4jkmx6eylep8ekg2",
+        )
+        .unwrap()
+        .address;
+        let out = Out::from(p2pkh);
+        let test = out.token_aware_address(&["bitcoin-cash-testnet"]).unwrap();
+        assert!(test.starts_with("bchtest:z"), "{test}");
+        let back = crate::decode_cashaddr("bitcoin-cash-testnet", &test).unwrap();
+        assert!(back.token_aware);
+        assert_eq!(back.address.script, out.bytes()[..]);
+        assert_eq!(
+            out.token_aware_address(&["bitcoin"]),
+            Err(crate::Error::UnsupportedNetwork)
+        );
+        let wrong = Out::make("p2sh", out.bytes().to_vec(), &["bitcoin-cash"]);
+        assert_eq!(
+            wrong.token_aware_address(&[]),
+            Err(crate::Error::InvalidScript)
+        );
+        let wpkh = Out::make("p2wpkh", vec![0; 22], &["bitcoin-cash"]);
+        assert_eq!(
+            wpkh.token_aware_address(&[]),
+            Err(crate::Error::UnsupportedFormat)
+        );
+    }
+
     /// BIP-350's valid scriptPubKeys, v1 and v16 programs of unusual
     /// lengths included, are classified and render as its addresses.
     #[cfg(feature = "bitcoin")]
