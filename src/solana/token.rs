@@ -793,6 +793,42 @@ mod tests {
         );
     }
 
+    // Mainnet transaction pvjDBRqL4JRSc6bXg3xsMuqkYqjoJLzcg4UaUZcbNFj1PFnhzgyDk49sggr7nadP6K1c4Fs6eZc8D9FyS2ZoawT
+    // (slot 480711687, fetched with getTransaction from
+    // api.mainnet-beta.solana.com on 2026-12-13): a TransferChecked
+    // (data hmUvFr8nDRsYT) whose authority FUBXX... is an SPL multisig
+    // account (getAccountInfo: 1 of 11 signers, DpUk... among them), signed
+    // by DpUk...; in the transaction FUBXX... is read-only and not a
+    // signer, DpUk... a signer.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn mainnet_multisig_transfer_checked() {
+        let multisig = key("FUBXXkjnd2eSjUpZnpWTxtutncmPgpM3dJk24ECYCixh");
+        let signer = key("DpUkZrcPkGHcDDEKhSSsPv6UsYfsnGFX1z1AYyJef152");
+        let ix = transfer_checked_multisig(
+            token_program(),
+            key("HY2Zh4nCZh6aE1uFfQp792qsHiKjbBXwtMfj6qti3t7F"),
+            key("3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh"),
+            key("BXx33Kk5jmJZpmf6WujXgitAdVsBAoLheyZ7FzwzC71a"),
+            multisig,
+            &[signer],
+            49_794,
+            8,
+        );
+        assert_eq!(ix.data, crate::base58::decode("hmUvFr8nDRsYT").unwrap());
+        assert_metas(
+            &ix,
+            &[
+                ("HY2Zh4nCZh6aE1uFfQp792qsHiKjbBXwtMfj6qti3t7F", false, true),
+                ("3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", false, false),
+                ("BXx33Kk5jmJZpmf6WujXgitAdVsBAoLheyZ7FzwzC71a", false, true),
+                ("FUBXXkjnd2eSjUpZnpWTxtutncmPgpM3dJk24ECYCixh", false, false),
+                // the fee payer too, hence writable in the transaction
+                ("DpUkZrcPkGHcDDEKhSSsPv6UsYfsnGFX1z1AYyJef152", true, false),
+            ],
+        );
+    }
+
     /// `TransferCheckedWithFee`: the packing test of
     /// `interface/src/extension/transfer_fee/instruction.rs` (token-2022 at
     /// `bb1cb31`: amount 24, decimals 24, fee 23 pack as `[1, 24u64, 24,
