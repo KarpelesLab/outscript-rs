@@ -40,7 +40,8 @@
 //! - `bitcoin`: Bitcoin and Bitcoin-like networks (Litecoin, Dogecoin,
 //!   Namecoin, Monacoin, Dash, Bitcoin Cash, Electraproto) — scripts,
 //!   addresses, `btcraw`, `psbt`, `taproot` (script trees and control
-//!   blocks), `btcmessage` (`signmessage`/`verifymessage` signed messages
+//!   blocks), `silentpayments` (BIP-352 addresses, sending and scanning),
+//!   `btcmessage` (`signmessage`/`verifymessage` signed messages
 //!   with BIP-137 headers, and BIP-322 generic signed messages, which sign
 //!   and verify with `alloc`), `btcguess`, `BtcAmount`, (with
 //!   `alloc`) `BtcTx` and `btcscript` (script verification: a port of
@@ -236,6 +237,8 @@ pub mod pushbytes;
 #[cfg(feature = "zcash-sapling")]
 pub mod sapling;
 pub mod script;
+#[cfg(feature = "bitcoin")]
+pub mod silentpayments;
 #[cfg(feature = "ed25519")]
 pub mod slip10;
 #[cfg(feature = "solana")]
