@@ -434,7 +434,7 @@ mod types {
     fn codec_transactions() {
         let v = vectors();
         let txs = v["codec_transactions"].as_array().unwrap();
-        assert_eq!(txs.len(), 14);
+        assert_eq!(txs.len(), 22);
         for c in txs {
             let blob = h(s(&c["binary"]));
             let tx = XrpTx::decode(&blob).unwrap();
@@ -598,6 +598,28 @@ mod types {
         mic.asset_scale = Some(2);
         let mut ms = XrpMpTokenIssuanceSet::new(mpt);
         ms.holder = Some(a);
+        let bridge = XrpXChainBridge::new(a, XrpIssue::Xrp, [2; 20], XrpIssue::Xrp);
+        let iou_bridge = XrpXChainBridge::new(a, usd_issue, [2; 20], usd_issue);
+        let mut create_bridge = XrpXChainCreateBridge::new(bridge, xrp);
+        create_bridge.min_account_create_amount = Some(xrp);
+        let mut modify = XrpXChainModifyBridge::new(iou_bridge);
+        modify.signature_reward = Some(xrp);
+        let mut commit = XrpXChainCommit::new(bridge, 7, xrp);
+        commit.other_chain_destination = Some(a);
+        let mut xclaim = XrpXChainClaim::new(bridge, 7, a, xrp);
+        xclaim.destination_tag = Some(9);
+        let mut claim_att = XrpXChainAddClaimAttestation::new(
+            bridge,
+            a,
+            vec![0xed; 33],
+            vec![1; 64],
+            a,
+            xrp,
+            a,
+            1,
+            7,
+        );
+        claim_att.destination = Some([2; 20]);
         let bodies: Vec<XrpTxBody> = vec![
             offer.into(),
             XrpOfferCancel::new(4).into(),
@@ -629,6 +651,27 @@ mod types {
             mic.into(),
             XrpMpTokenIssuanceDestroy::new(mpt).into(),
             ms.into(),
+            create_bridge.into(),
+            modify.into(),
+            XrpXChainCreateClaimId::new(bridge, xrp, a).into(),
+            commit.into(),
+            xclaim.into(),
+            XrpXChainAccountCreateCommit::new(bridge, a, xrp, xrp).into(),
+            claim_att.into(),
+            XrpXChainAddAccountCreateAttestation::new(
+                iou_bridge,
+                a,
+                vec![0xed; 33],
+                vec![1; 64],
+                a,
+                xrp,
+                a,
+                0,
+                3,
+                [2; 20],
+                xrp,
+            )
+            .into(),
         ];
         for b in bodies {
             sign_round_trip(b);
@@ -651,6 +694,61 @@ mod types {
             c.signature = Some(vec![2; 64]);
         }
         tx.verify().unwrap();
+    }
+
+    /// The Hash160 field headers of data-driven-tests.json's `fields_tests`;
+    /// a Hash160 value is its 20 bytes.
+    #[test]
+    fn hash160_fields() {
+        use crate::xrp::tx::{F, V};
+        let v = vectors();
+        let hs = v["field_headers"].as_array().unwrap();
+        assert_eq!(hs.len(), 4);
+        for (c, f) in hs.iter().zip([
+            F::TakerPaysCurrency,
+            F::TakerPaysIssuer,
+            F::TakerGetsCurrency,
+            F::TakerGetsIssuer,
+        ]) {
+            let value = [0xab; 20];
+            let blob = encode_fields(vec![(f, V::H160(value))]).unwrap();
+            let mut want = h(s(&c["expected_hex"]));
+            want.extend_from_slice(&value);
+            assert_eq!(blob, want, "{}", c["name"]);
+            #[cfg(feature = "serde")]
+            {
+                let j = crate::xrp::json::fields_to_json(&[(f, V::H160(value))]);
+                assert_eq!(j[s(&c["name"])], "AB".repeat(20));
+                let back = crate::xrp::json::fields_from_json(&j).unwrap();
+                assert_eq!(back, vec![(f, V::H160(value))]);
+            }
+        }
+    }
+
+    /// A bridge's doors must carry the 20-byte length prefix.
+    #[test]
+    fn xchain_bridge_strict() {
+        let v = vectors();
+        let c = v["codec_transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["json"]["TransactionType"] == "XChainModifyBridge")
+            .unwrap();
+        let blob = h(s(&c["binary"]));
+        let tx = XrpTx::decode(&blob).unwrap();
+        let XrpTxBody::XChainModifyBridge(b) = &tx.body else {
+            panic!("not a bridge modification");
+        };
+        assert_eq!(b.xchain_bridge.locking_chain_issue, XrpIssue::Xrp);
+        // the XChainBridge field (0x0119) and the first door's prefix
+        let at = blob
+            .windows(3)
+            .position(|w| w == [0x01, 0x19, 0x14])
+            .unwrap();
+        let mut bad = blob.clone();
+        bad[at + 2] = 0x13;
+        assert_eq!(XrpTx::decode(&bad), Err(Error::InvalidLength));
     }
 
     #[test]

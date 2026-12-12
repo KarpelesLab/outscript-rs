@@ -77,6 +77,50 @@ fn array_items(v: V, wrap: F) -> Result<Vec<Vec<(F, V)>>, Error> {
         .collect()
 }
 
+/// A cross-chain bridge (XLS-38, the `XChainBridge` type): the door
+/// account and asset on the locking chain and on the issuing chain.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct XrpXChainBridge {
+    /// The door account on the locking chain.
+    pub locking_chain_door: AccountId,
+    /// The asset locked on the locking chain.
+    pub locking_chain_issue: XrpIssue,
+    /// The door account on the issuing chain.
+    pub issuing_chain_door: AccountId,
+    /// The asset issued on the issuing chain.
+    pub issuing_chain_issue: XrpIssue,
+}
+
+impl XrpXChainBridge {
+    /// A bridge.
+    pub fn new(
+        locking_chain_door: AccountId,
+        locking_chain_issue: XrpIssue,
+        issuing_chain_door: AccountId,
+        issuing_chain_issue: XrpIssue,
+    ) -> Self {
+        XrpXChainBridge {
+            locking_chain_door,
+            locking_chain_issue,
+            issuing_chain_door,
+            issuing_chain_issue,
+        }
+    }
+}
+
+impl FieldValue for XrpXChainBridge {
+    fn to_v(&self) -> V {
+        V::Bridge(*self)
+    }
+    fn from_v(v: V) -> Result<Self, Error> {
+        match v {
+            V::Bridge(b) => Ok(b),
+            _ => Err(Error::InvalidData),
+        }
+    }
+}
+
 /// A member of a signer list (`SignerEntry`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
@@ -242,7 +286,7 @@ macro_rules! tx_bodies {
 
             impl $ty {
                 #[doc = concat!("A `", $name, "` with its required fields and no optional ones.")]
-                #[allow(clippy::new_without_default)]
+                #[allow(clippy::new_without_default, clippy::too_many_arguments)]
                 pub fn new($($r: $rt),*) -> Self {
                     $ty {
                         $($r,)*
@@ -831,6 +875,169 @@ tx_bodies! {
             /// Other accounts that trade at the discounted fee (at most 4).
             auth_accounts: Vec<AccountId> = AuthAccounts,
         }
+    }
+
+    /// The fields of an `XChainCreateClaimID`: reserves a claim ID on the
+    /// destination chain of a transfer.
+    XChainCreateClaimId(XrpXChainCreateClaimId) = 41, "XChainCreateClaimID" {
+        req {
+            /// The bridge.
+            xchain_bridge: XrpXChainBridge = XChainBridge,
+            /// The reward paid to the witnesses.
+            signature_reward: XrpAmount = SignatureReward,
+            /// The account that will commit on the source chain.
+            other_chain_source: AccountId = OtherChainSource,
+        }
+        opt {}
+        list {}
+    }
+
+    /// The fields of an `XChainCommit`: locks or burns an amount on the
+    /// source chain for a claim ID.
+    XChainCommit(XrpXChainCommit) = 42, "XChainCommit" {
+        req {
+            /// The bridge.
+            xchain_bridge: XrpXChainBridge = XChainBridge,
+            /// The claim ID on the destination chain.
+            xchain_claim_id: u64 = XChainClaimId,
+            /// The amount to transfer.
+            amount: XrpAmount = Amount,
+        }
+        opt {
+            /// The account to receive the funds on the destination chain.
+            other_chain_destination: AccountId = OtherChainDestination,
+        }
+        list {}
+    }
+
+    /// The fields of an `XChainClaim`: claims a committed transfer on the
+    /// destination chain.
+    XChainClaim(XrpXChainClaim) = 43, "XChainClaim" {
+        req {
+            /// The bridge.
+            xchain_bridge: XrpXChainBridge = XChainBridge,
+            /// The claim ID.
+            xchain_claim_id: u64 = XChainClaimId,
+            /// The account to receive the funds.
+            destination: AccountId = Destination,
+            /// The amount committed on the source chain.
+            amount: XrpAmount = Amount,
+        }
+        opt {
+            /// The destination tag.
+            destination_tag: u32 = DestinationTag,
+        }
+        list {}
+    }
+
+    /// The fields of an `XChainAccountCreateCommit`: funds a new account on
+    /// the destination chain.
+    XChainAccountCreateCommit(XrpXChainAccountCreateCommit) = 44, "XChainAccountCreateCommit" {
+        req {
+            /// The bridge.
+            xchain_bridge: XrpXChainBridge = XChainBridge,
+            /// The account to create on the destination chain.
+            destination: AccountId = Destination,
+            /// The amount to transfer.
+            amount: XrpAmount = Amount,
+            /// The reward paid to the witnesses.
+            signature_reward: XrpAmount = SignatureReward,
+        }
+        opt {}
+        list {}
+    }
+
+    /// The fields of an `XChainAddClaimAttestation`: a witness's
+    /// attestation of an `XChainCommit`. Its `Signature` (the witness's) is
+    /// not covered by the transaction's signatures.
+    XChainAddClaimAttestation(XrpXChainAddClaimAttestation) = 45, "XChainAddClaimAttestation" {
+        req {
+            /// The bridge.
+            xchain_bridge: XrpXChainBridge = XChainBridge,
+            /// The witness's signing account.
+            attestation_signer_account: AccountId = AttestationSignerAccount,
+            /// The witness's public key.
+            public_key: Vec<u8> = PublicKey,
+            /// The witness's signature of the attestation.
+            signature: Vec<u8> = Signature,
+            /// The account that committed on the source chain.
+            other_chain_source: AccountId = OtherChainSource,
+            /// The amount committed.
+            amount: XrpAmount = Amount,
+            /// The account to receive the witness's reward.
+            attestation_reward_account: AccountId = AttestationRewardAccount,
+            /// 1 if the commit was on the locking chain, else 0.
+            was_locking_chain_send: u8 = WasLockingChainSend,
+            /// The claim ID.
+            xchain_claim_id: u64 = XChainClaimId,
+        }
+        opt {
+            /// The account to receive the funds.
+            destination: AccountId = Destination,
+        }
+        list {}
+    }
+
+    /// The fields of an `XChainAddAccountCreateAttestation`: a witness's
+    /// attestation of an `XChainAccountCreateCommit`. Its `Signature` (the
+    /// witness's) is not covered by the transaction's signatures.
+    XChainAddAccountCreateAttestation(XrpXChainAddAccountCreateAttestation) = 46, "XChainAddAccountCreateAttestation" {
+        req {
+            /// The bridge.
+            xchain_bridge: XrpXChainBridge = XChainBridge,
+            /// The witness's signing account.
+            attestation_signer_account: AccountId = AttestationSignerAccount,
+            /// The witness's public key.
+            public_key: Vec<u8> = PublicKey,
+            /// The witness's signature of the attestation.
+            signature: Vec<u8> = Signature,
+            /// The account that committed on the source chain.
+            other_chain_source: AccountId = OtherChainSource,
+            /// The amount committed.
+            amount: XrpAmount = Amount,
+            /// The account to receive the witness's reward.
+            attestation_reward_account: AccountId = AttestationRewardAccount,
+            /// 1 if the commit was on the locking chain, else 0.
+            was_locking_chain_send: u8 = WasLockingChainSend,
+            /// The counter of account creations on the bridge.
+            xchain_account_create_count: u64 = XChainAccountCreateCount,
+            /// The account to create.
+            destination: AccountId = Destination,
+            /// The reward paid to the witnesses.
+            signature_reward: XrpAmount = SignatureReward,
+        }
+        opt {}
+        list {}
+    }
+
+    /// The fields of an `XChainModifyBridge`.
+    XChainModifyBridge(XrpXChainModifyBridge) = 47, "XChainModifyBridge" {
+        req {
+            /// The bridge.
+            xchain_bridge: XrpXChainBridge = XChainBridge,
+        }
+        opt {
+            /// The new reward paid to the witnesses.
+            signature_reward: XrpAmount = SignatureReward,
+            /// The new least amount of an account creation.
+            min_account_create_amount: XrpAmount = MinAccountCreateAmount,
+        }
+        list {}
+    }
+
+    /// The fields of an `XChainCreateBridge`.
+    XChainCreateBridge(XrpXChainCreateBridge) = 48, "XChainCreateBridge" {
+        req {
+            /// The bridge.
+            xchain_bridge: XrpXChainBridge = XChainBridge,
+            /// The reward paid to the witnesses.
+            signature_reward: XrpAmount = SignatureReward,
+        }
+        opt {
+            /// The least amount of an account creation (none disables them).
+            min_account_create_amount: XrpAmount = MinAccountCreateAmount,
+        }
+        list {}
     }
 
     /// The fields of an `MPTokenIssuanceCreate`.

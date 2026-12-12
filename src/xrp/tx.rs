@@ -1,7 +1,7 @@
 //! XRPL transactions in rippled's canonical binary form.
 
 use super::amount::{Currency, IssuedAmount, XrpAmount, XrpIssue};
-use super::body::{XrpAccountSet, XrpPayment, XrpTrustSet, XrpTxBody};
+use super::body::{XrpAccountSet, XrpPayment, XrpTrustSet, XrpTxBody, XrpXChainBridge};
 use super::{
     AccountId, PREFIX_TX_ID, PREFIX_TX_MULTISIGN, PREFIX_TX_SIGN, XrpPrivateKey, sha512_half,
     verify,
@@ -21,10 +21,12 @@ pub(super) const T_ACCOUNT: u8 = 8;
 pub(super) const T_OBJECT: u8 = 14;
 pub(super) const T_ARRAY: u8 = 15;
 pub(super) const T_UINT8: u8 = 16;
+pub(super) const T_HASH160: u8 = 17;
 pub(super) const T_PATHSET: u8 = 18;
 pub(super) const T_VECTOR256: u8 = 19;
 pub(super) const T_HASH192: u8 = 21;
 pub(super) const T_ISSUE: u8 = 24;
+pub(super) const T_XCHAIN_BRIDGE: u8 = 25;
 
 /// The fields this module knows, with their JSON names, type codes and
 /// field codes: `definitions.json` FIELDS of ripple-binary-codec at xrpl.js
@@ -57,6 +59,8 @@ pub(super) enum F {
     TicketSequence,
     NfTokenTaxon,
     MaximumAmount,
+    XChainClaimId,
+    XChainAccountCreateCount,
     EmailHash,
     WalletLocator,
     AccountTxnId,
@@ -82,6 +86,8 @@ pub(super) enum F {
     LpTokenOut,
     LpTokenIn,
     EPrice,
+    SignatureReward,
+    MinAccountCreateAmount,
     PublicKey,
     MessageKey,
     SigningPubKey,
@@ -105,6 +111,10 @@ pub(super) enum F {
     RegularKey,
     NfTokenMinter,
     Holder,
+    OtherChainSource,
+    OtherChainDestination,
+    AttestationSignerAccount,
+    AttestationRewardAccount,
     Memo,
     SignerEntry,
     Signer,
@@ -118,12 +128,18 @@ pub(super) enum F {
     UnauthorizeCredentials,
     AssetScale,
     TickSize,
+    WasLockingChainSend,
+    TakerPaysCurrency,
+    TakerPaysIssuer,
+    TakerGetsCurrency,
+    TakerGetsIssuer,
     Paths,
     NfTokenOffers,
     CredentialIds,
     MpTokenIssuanceId,
     Asset,
     Asset2,
+    XChainBridge,
 }
 
 pub(super) const FIELDS: &[(F, &str, u8, u8)] = &[
@@ -153,6 +169,13 @@ pub(super) const FIELDS: &[(F, &str, u8, u8)] = &[
     (F::TicketSequence, "TicketSequence", T_UINT32, 41),
     (F::NfTokenTaxon, "NFTokenTaxon", T_UINT32, 42),
     (F::MaximumAmount, "MaximumAmount", T_UINT64, 24),
+    (F::XChainClaimId, "XChainClaimID", T_UINT64, 20),
+    (
+        F::XChainAccountCreateCount,
+        "XChainAccountCreateCount",
+        T_UINT64,
+        21,
+    ),
     (F::EmailHash, "EmailHash", T_HASH128, 1),
     (F::WalletLocator, "WalletLocator", T_HASH256, 7),
     (F::AccountTxnId, "AccountTxnID", T_HASH256, 9),
@@ -178,6 +201,13 @@ pub(super) const FIELDS: &[(F, &str, u8, u8)] = &[
     (F::LpTokenOut, "LPTokenOut", T_AMOUNT, 25),
     (F::LpTokenIn, "LPTokenIn", T_AMOUNT, 26),
     (F::EPrice, "EPrice", T_AMOUNT, 27),
+    (F::SignatureReward, "SignatureReward", T_AMOUNT, 29),
+    (
+        F::MinAccountCreateAmount,
+        "MinAccountCreateAmount",
+        T_AMOUNT,
+        30,
+    ),
     (F::PublicKey, "PublicKey", T_BLOB, 1),
     (F::MessageKey, "MessageKey", T_BLOB, 2),
     (F::SigningPubKey, "SigningPubKey", T_BLOB, 3),
@@ -201,6 +231,25 @@ pub(super) const FIELDS: &[(F, &str, u8, u8)] = &[
     (F::RegularKey, "RegularKey", T_ACCOUNT, 8),
     (F::NfTokenMinter, "NFTokenMinter", T_ACCOUNT, 9),
     (F::Holder, "Holder", T_ACCOUNT, 11),
+    (F::OtherChainSource, "OtherChainSource", T_ACCOUNT, 18),
+    (
+        F::OtherChainDestination,
+        "OtherChainDestination",
+        T_ACCOUNT,
+        19,
+    ),
+    (
+        F::AttestationSignerAccount,
+        "AttestationSignerAccount",
+        T_ACCOUNT,
+        20,
+    ),
+    (
+        F::AttestationRewardAccount,
+        "AttestationRewardAccount",
+        T_ACCOUNT,
+        21,
+    ),
     (F::Memo, "Memo", T_OBJECT, 10),
     (F::SignerEntry, "SignerEntry", T_OBJECT, 11),
     (F::Signer, "Signer", T_OBJECT, 16),
@@ -219,12 +268,18 @@ pub(super) const FIELDS: &[(F, &str, u8, u8)] = &[
     ),
     (F::AssetScale, "AssetScale", T_UINT8, 5),
     (F::TickSize, "TickSize", T_UINT8, 16),
+    (F::WasLockingChainSend, "WasLockingChainSend", T_UINT8, 19),
+    (F::TakerPaysCurrency, "TakerPaysCurrency", T_HASH160, 1),
+    (F::TakerPaysIssuer, "TakerPaysIssuer", T_HASH160, 2),
+    (F::TakerGetsCurrency, "TakerGetsCurrency", T_HASH160, 3),
+    (F::TakerGetsIssuer, "TakerGetsIssuer", T_HASH160, 4),
     (F::Paths, "Paths", T_PATHSET, 1),
     (F::NfTokenOffers, "NFTokenOffers", T_VECTOR256, 4),
     (F::CredentialIds, "CredentialIDs", T_VECTOR256, 5),
     (F::MpTokenIssuanceId, "MPTokenIssuanceID", T_HASH192, 1),
     (F::Asset, "Asset", T_ISSUE, 3),
     (F::Asset2, "Asset2", T_ISSUE, 4),
+    (F::XChainBridge, "XChainBridge", T_XCHAIN_BRIDGE, 1),
 ];
 
 impl F {
@@ -276,6 +331,7 @@ pub(super) enum V {
     U32(u32),
     U64(u64),
     H128([u8; 16]),
+    H160([u8; 20]),
     H192([u8; 24]),
     H256([u8; 32]),
     Amount(XrpAmount),
@@ -288,6 +344,7 @@ pub(super) enum V {
     PathSet(Vec<Vec<XrpPathStep>>),
     Vector256(Vec<[u8; 32]>),
     Issue(XrpIssue),
+    Bridge(XrpXChainBridge),
 }
 
 /// A step of a payment path: an account to ripple through, or a currency
@@ -887,13 +944,20 @@ fn write_value(out: &mut Vec<u8>, v: V, signing: bool) -> Result<(), Error> {
         V::U32(x) => out.extend_from_slice(&x.to_be_bytes()),
         V::U64(x) => out.extend_from_slice(&x.to_be_bytes()),
         V::H128(h) => out.extend_from_slice(&h),
+        V::H160(h) => out.extend_from_slice(&h),
         V::H192(h) => out.extend_from_slice(&h),
         V::H256(h) => out.extend_from_slice(&h),
         V::Vector256(hs) => write_vl(out, &hs.concat())?,
-        V::Issue(i) => {
-            let mut buf = [0u8; 44];
-            let n = i.to_slice(&mut buf)?;
-            out.extend_from_slice(&buf[..n]);
+        V::Issue(i) => write_issue(out, &i)?,
+        V::Bridge(b) => {
+            // each door is an `AccountID` with its length prefix
+            for (door, issue) in [
+                (b.locking_chain_door, b.locking_chain_issue),
+                (b.issuing_chain_door, b.issuing_chain_issue),
+            ] {
+                write_vl(out, &door)?;
+                write_issue(out, &issue)?;
+            }
         }
         V::Amount(a) => {
             let mut buf = [0u8; 48];
@@ -951,6 +1015,13 @@ fn write_value(out: &mut Vec<u8>, v: V, signing: bool) -> Result<(), Error> {
             out.push(PATHSET_END);
         }
     }
+    Ok(())
+}
+
+fn write_issue(out: &mut Vec<u8>, i: &XrpIssue) -> Result<(), Error> {
+    let mut buf = [0u8; 44];
+    let n = i.to_slice(&mut buf)?;
+    out.extend_from_slice(&buf[..n]);
     Ok(())
 }
 
@@ -1056,6 +1127,7 @@ fn read_value(r: &mut Reader<'_>, f: F, depth: u32) -> Result<V, Error> {
         T_UINT32 => V::U32(u32::from_be_bytes(r.array()?)),
         T_UINT64 => V::U64(u64::from_be_bytes(r.array()?)),
         T_HASH128 => V::H128(r.array()?),
+        T_HASH160 => V::H160(r.array()?),
         T_HASH192 => V::H192(r.array()?),
         T_HASH256 => V::H256(r.array()?),
         T_VECTOR256 => {
@@ -1065,10 +1137,18 @@ fn read_value(r: &mut Reader<'_>, f: F, depth: u32) -> Result<V, Error> {
             }
             V::Vector256(hs.to_vec())
         }
-        T_ISSUE => {
-            let (i, n) = XrpIssue::from_slice(&r.data[r.pos..])?;
-            r.pos += n;
-            V::Issue(i)
+        T_ISSUE => V::Issue(read_issue(r)?),
+        T_XCHAIN_BRIDGE => {
+            let locking_chain_door = read_door(r)?;
+            let locking_chain_issue = read_issue(r)?;
+            let issuing_chain_door = read_door(r)?;
+            let issuing_chain_issue = read_issue(r)?;
+            V::Bridge(XrpXChainBridge::new(
+                locking_chain_door,
+                locking_chain_issue,
+                issuing_chain_door,
+                issuing_chain_issue,
+            ))
         }
         T_AMOUNT => {
             let (a, n) = XrpAmount::from_slice(&r.data[r.pos..])?;
@@ -1129,4 +1209,18 @@ fn read_value(r: &mut Reader<'_>, f: F, depth: u32) -> Result<V, Error> {
         }
         _ => unreachable!("every listed type is handled"),
     })
+}
+
+/// A bridge door: an `AccountID` with its length prefix, always 20.
+fn read_door(r: &mut Reader<'_>) -> Result<AccountId, Error> {
+    if r.byte()? != 20 {
+        return Err(Error::InvalidLength);
+    }
+    r.array()
+}
+
+fn read_issue(r: &mut Reader<'_>) -> Result<XrpIssue, Error> {
+    let (i, n) = XrpIssue::from_slice(&r.data[r.pos..])?;
+    r.pos += n;
+    Ok(i)
 }

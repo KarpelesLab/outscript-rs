@@ -25,8 +25,8 @@
 //!   (`Payment`, checks, escrows, payment channels), the DEX (`OfferCreate`,
 //!   `OfferCancel`), account setup (`AccountSet`, `TrustSet`,
 //!   `SetRegularKey`, `SignerListSet`, `AccountDelete`, `TicketCreate`,
-//!   `DepositPreauth`), NFTs, AMMs and MPTs; each refuses fields its type
-//!   does not have.
+//!   `DepositPreauth`), NFTs, AMMs, MPTs and the cross-chain bridge
+//!   (XLS-38 `XChain*`) types; each refuses fields its type does not have.
 //!
 //! None of this needs a heap but the transactions.
 //!
@@ -76,7 +76,10 @@ pub use body::{
     XrpNfTokenAcceptOffer, XrpNfTokenBurn, XrpNfTokenCancelOffer, XrpNfTokenCreateOffer,
     XrpNfTokenMint, XrpOfferCancel, XrpOfferCreate, XrpPayment, XrpPaymentChannelClaim,
     XrpPaymentChannelCreate, XrpPaymentChannelFund, XrpSetRegularKey, XrpSignerEntry,
-    XrpSignerListSet, XrpTicketCreate, XrpTrustSet, XrpTxBody,
+    XrpSignerListSet, XrpTicketCreate, XrpTrustSet, XrpTxBody, XrpXChainAccountCreateCommit,
+    XrpXChainAddAccountCreateAttestation, XrpXChainAddClaimAttestation, XrpXChainBridge,
+    XrpXChainClaim, XrpXChainCommit, XrpXChainCreateBridge, XrpXChainCreateClaimId,
+    XrpXChainModifyBridge,
 };
 #[cfg(feature = "alloc")]
 pub use tx::{XrpMemo, XrpPathStep, XrpSigner, XrpTx};

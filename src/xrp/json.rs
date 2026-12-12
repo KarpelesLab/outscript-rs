@@ -6,12 +6,12 @@ use serde_json::{Map, Value};
 use super::amount::{hex_to_slice, parse_drops, parse_mpt_value};
 use super::body::TX_TYPES;
 use super::tx::{
-    F, T_ACCOUNT, T_AMOUNT, T_ARRAY, T_BLOB, T_HASH128, T_HASH192, T_HASH256, T_ISSUE, T_OBJECT,
-    T_PATHSET, T_UINT8, T_UINT16, T_UINT32, T_UINT64, T_VECTOR256, V,
+    F, T_ACCOUNT, T_AMOUNT, T_ARRAY, T_BLOB, T_HASH128, T_HASH160, T_HASH192, T_HASH256, T_ISSUE,
+    T_OBJECT, T_PATHSET, T_UINT8, T_UINT16, T_UINT32, T_UINT64, T_VECTOR256, T_XCHAIN_BRIDGE, V,
 };
 use super::{
     AccountId, Currency, IouValue, IssuedAmount, MptAmount, XAddress, XrpAmount, XrpIssue,
-    XrpPathStep, XrpTx, address_from_str, address_to_string,
+    XrpPathStep, XrpTx, XrpXChainBridge, address_from_str, address_to_string,
 };
 use crate::Error;
 use crate::prelude::*;
@@ -161,6 +161,42 @@ fn issue_from_json(v: &Value) -> Result<XrpIssue, Error> {
     }
 }
 
+fn bridge_to_json(b: &XrpXChainBridge) -> Value {
+    let mut m = Map::new();
+    m.insert(
+        "LockingChainDoor".into(),
+        address_to_string(&b.locking_chain_door).into(),
+    );
+    m.insert(
+        "LockingChainIssue".into(),
+        issue_to_json(&b.locking_chain_issue),
+    );
+    m.insert(
+        "IssuingChainDoor".into(),
+        address_to_string(&b.issuing_chain_door).into(),
+    );
+    m.insert(
+        "IssuingChainIssue".into(),
+        issue_to_json(&b.issuing_chain_issue),
+    );
+    Value::Object(m)
+}
+
+/// Reads a bridge object, which has exactly its four fields.
+fn bridge_from_json(v: &Value) -> Result<XrpXChainBridge, Error> {
+    let m = v.as_object().ok_or(Error::InvalidData)?;
+    let get = |k: &str| m.get(k).ok_or(Error::InvalidData);
+    if m.len() != 4 {
+        return Err(Error::InvalidData);
+    }
+    Ok(XrpXChainBridge::new(
+        account(get("LockingChainDoor")?)?,
+        issue_from_json(get("LockingChainIssue")?)?,
+        account(get("IssuingChainDoor")?)?,
+        issue_from_json(get("IssuingChainIssue")?)?,
+    ))
+}
+
 fn object_to_json(fields: &[(F, V)]) -> Map<String, Value> {
     let mut m = Map::new();
     for (k, v) in fields {
@@ -181,10 +217,12 @@ fn value_to_json(f: F, v: &V) -> Value {
         V::U64(x) if is_base10_u64(f) => x.to_string().into(),
         V::U64(x) => hex_upper(&x.to_be_bytes()).into(),
         V::H128(h) => hex_upper(h).into(),
+        V::H160(h) => hex_upper(h).into(),
         V::H192(h) => hex_upper(h).into(),
         V::H256(h) => hex_upper(h).into(),
         V::Vector256(hs) => Value::Array(hs.iter().map(|h| hex_upper(h).into()).collect()),
         V::Issue(i) => issue_to_json(i),
+        V::Bridge(b) => bridge_to_json(b),
         V::Amount(a) => amount_to_json(a),
         V::Blob(b) => hex_upper(b).into(),
         V::Account(a) => address_to_string(a).into(),
@@ -289,6 +327,7 @@ fn value_from_json(f: F, v: &Value) -> Result<V, Error> {
         T_UINT32 => V::U32(uint(v)?),
         T_UINT64 => V::U64(uint64_from_json(f, v)?),
         T_HASH128 => V::H128(hex_array(v)?),
+        T_HASH160 => V::H160(hex_array(v)?),
         T_HASH192 => V::H192(hex_array(v)?),
         T_HASH256 => V::H256(hex_array(v)?),
         T_VECTOR256 => V::Vector256(
@@ -299,6 +338,7 @@ fn value_from_json(f: F, v: &Value) -> Result<V, Error> {
                 .collect::<Result<_, _>>()?,
         ),
         T_ISSUE => V::Issue(issue_from_json(v)?),
+        T_XCHAIN_BRIDGE => V::Bridge(bridge_from_json(v)?),
         T_AMOUNT => V::Amount(amount_from_json(v)?),
         T_BLOB => V::Blob(hex_vec(v)?),
         T_ACCOUNT => V::Account(account(v)?),
