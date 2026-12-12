@@ -37,7 +37,7 @@ All cryptography is provided by the pure-Rust
 | Monero | standard, integrated and subaddresses (mainnet, testnet, stagenet) | `monero::Transaction`, `monero::TransactionBuilder` (RingCT, CLSAG, Bulletproofs+) |
 | Zano | standard, integrated and auditable | `zano::Transaction`, offline signing of wallet-prepared transactions |
 | XRP Ledger | classic `r...` and X-addresses (`X...` / `T...`, with destination tags) | `xrp::XrpTx` (payments, checks, escrows, channels, offers, account setup, NFTs, AMMs, MPTs; single and multi-signing) |
-| Kaspa | `kaspa:` (and `kaspatest:`, `kaspasim:`, `kaspadev:`): P2PK (Schnorr), P2PK-ECDSA, P2SH | `kaspa::TxRef` (heap-free) and `kaspa::KaspaTx`: versions 0 and 1, ids, hashes, every sighash type, P2PK signing |
+| Kaspa | `kaspa:` (and `kaspatest:`, `kaspasim:`, `kaspadev:`): P2PK (Schnorr), P2PK-ECDSA, P2SH | `kaspa::TxRef` (heap-free) and `kaspa::KaspaTx`: versions 0 and 1, ids, hashes, every sighash type, P2PK signing, the script engine |
 | Cosmos SDK (Cosmos Hub, Osmosis, Noble, Celestia, dYdX, Injective, Ethermint chains, ...) | bech32 accounts under any prefix (`cosmos1...`, `osmo1...`, `noble1...`, `inj1...`) and validators (`cosmosvaloper1...`); secp256k1 and Ethermint (EVM address) keys | `cosmos::Tx` (protobuf `TxRaw`; MsgSend, MsgDelegate, MsgUndelegate, MsgWithdrawDelegatorReward, IBC MsgTransfer, any other message as `Any`; `SIGN_MODE_DIRECT` and `SIGN_MODE_LEGACY_AMINO_JSON`) |
 | Sui | `0x` + 64 hex (BLAKE2b-256 of scheme flag and key), `suiprivkey1...` keys | `sui::tx::TransactionData` (programmable transactions: SUI and object transfers, coin splits and merges, Move calls; intent signing, digests) |
 | Aptos | AIP-40 `0x` addresses (short form for `0x0`..`0xf`), `ed25519-priv-0x...` keys | `aptos::tx::RawTransaction` / `SignedTransaction` (entry functions: APT, fungible asset and coin transfers; signing, hashes) |
@@ -986,6 +986,11 @@ a keyed BLAKE3 of the payload digest and the rest from version 1), its hash
 (with signature scripts and the storage mass), the Schnorr and ECDSA
 signature hashes for all six hash types (with the `SigHashReusedValues`
 cache shared across inputs), and P2PK signing and verification.
+`kaspa::txscript` is rusty-kaspa's script engine: every opcode (KIP-10
+introspection and the covenant opcodes included), its limits and the script
+unit budget each input commits to; `TxRef::verify_inputs` checks a
+transaction as the node does. Zero-knowledge proofs (`OP_ZKPRECOMPILE`) are
+not verified.
 
 ```rust
 use outscript::crypto::secp256k1::SecpPrivateKey;
