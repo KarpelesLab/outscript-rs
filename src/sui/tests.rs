@@ -1005,4 +1005,67 @@ mod mainnet_signatures {
         m.verify_transaction(&tx).unwrap();
         assert_eq!(m.verify_transaction(&tx[1..]), Err(Error::InvalidSignature));
     }
+
+    /// The signers' weight reaches the threshold.
+    fn weight(pk: &MultisigPublicKey, bitmap: u16) {
+        let w: u16 = (pk.members().iter().enumerate())
+            .filter(|(i, _)| bitmap >> i & 1 == 1)
+            .map(|(_, m)| u16::from(m.weight))
+            .sum();
+        assert!(w >= pk.threshold());
+    }
+
+    fn tampered(g: &GenericSignature, tx: &[u8]) {
+        assert_eq!(g.verify_transaction(&tx[1..]), Err(Error::InvalidSignature));
+        let mut other = tx.to_vec();
+        *other.last_mut().unwrap() ^= 1;
+        assert_eq!(g.verify_transaction(&other), Err(Error::InvalidSignature));
+    }
+
+    #[test]
+    fn multisig() {
+        // sent by a multisig account (checkpoint 339196377)
+        let text = include_str!("testdata/mainnet-multisig");
+        let (g, sender) = check(text);
+        let GenericSignature::Multisig(m) = &g else {
+            panic!("multisig")
+        };
+        assert_eq!(m.public_key().address(), sender);
+        assert_eq!(g.address().unwrap(), sender);
+        assert_eq!(m.signatures().len(), m.bitmap().count_ones() as usize);
+        weight(m.public_key(), m.bitmap());
+        let tx = TransactionData::from_base64(text.lines().nth(2).unwrap())
+            .unwrap()
+            .to_bcs();
+        g.verify_transaction(&tx).unwrap();
+        tampered(&g, &tx);
+        // the legacy form of the same signature verifies too
+        let legacy = MultisigLegacySignature::from_multisig(m);
+        assert_eq!(legacy.to_multisig().unwrap(), *m);
+        GenericSignature::MultisigLegacy(legacy)
+            .verify_transaction(&tx)
+            .unwrap();
+    }
+
+    #[test]
+    fn multisig_legacy() {
+        // a legacy multisig (roaring bitmap, base64 member keys) of
+        // checkpoint 1587117
+        let text = include_str!("testdata/mainnet-multisig-legacy");
+        let (g, sender) = check(text);
+        let GenericSignature::MultisigLegacy(l) = &g else {
+            panic!("legacy multisig")
+        };
+        assert_eq!(l.public_key().address(), sender);
+        assert_eq!(g.address().unwrap(), sender);
+        assert_eq!(l.signatures().len(), l.bitmap().count_ones() as usize);
+        weight(l.public_key(), l.bitmap());
+        let tx = TransactionData::from_base64(text.lines().nth(2).unwrap())
+            .unwrap()
+            .to_bcs();
+        g.verify_transaction(&tx).unwrap();
+        tampered(&g, &tx);
+        let m = GenericSignature::Multisig(l.to_multisig().unwrap());
+        m.verify_transaction(&tx).unwrap();
+    }
 }
