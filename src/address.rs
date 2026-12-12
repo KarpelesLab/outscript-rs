@@ -1,5 +1,6 @@
-//! Address parsing and encoding across Bitcoin-family, EVM, Tron, Massa and
-//! Solana networks (port of `address.go`, `eip55.go`).
+//! Address parsing and encoding across Bitcoin-family, EVM, Tron, Massa,
+//! Solana, XRP Ledger and Stellar networks (port of `address.go`,
+//! `eip55.go`).
 
 pub use crate::Error;
 
@@ -153,8 +154,21 @@ fn prefixed_base58check(prefix: &[u8], data: &[u8], out: &mut [u8]) -> Result<us
 /// <32 bytes> OP_EQUAL`) render as CashAddr addresses of the plain types (0
 /// and 1); `encode_cashaddr_to_slice` (and, with `alloc`,
 /// `Out::token_aware_address`) renders the token-aware ones.
+///
+/// XRP Ledger: `xrp` (the 20-byte account ID) renders as a classic `r...`
+/// address on any network, `xrp_tag` (the account ID and a 4-byte
+/// big-endian destination tag, as decoded from an X-address) as an
+/// X-address of `xrp` (`X...`) or `xrp-testnet` (`T...`). Stellar:
+/// `stellar` (an Ed25519 key) renders as a `G...` account id,
+/// `stellar_muxed` (the key and an 8-byte big-endian id) as a `M...`
+/// multiplexed account.
 #[cfg_attr(
-    not(any(feature = "bitcoin", feature = "cardano", feature = "zcash")),
+    not(any(
+        feature = "bitcoin",
+        feature = "cardano",
+        feature = "zcash",
+        feature = "xrp"
+    )),
     allow(unused_variables)
 )]
 pub fn encode_address_to_slice(
@@ -183,6 +197,52 @@ pub fn encode_address_to_slice(
             }
             _ => Err(Error::InvalidScript),
         },
+        // the 20-byte account ID: a classic `r...` address, the same on
+        // every XRP Ledger network
+        #[cfg(feature = "xrp")]
+        "xrp" => {
+            let account: &crate::xrp::AccountId =
+                script.try_into().map_err(|_| Error::InvalidScript)?;
+            crate::xrp::address_to_slice(account, out)
+        }
+        // the account ID and a big-endian destination tag: an X-address,
+        // whose form tells the main network (`X...`) from the test ones
+        // (`T...`)
+        #[cfg(feature = "xrp")]
+        "xrp_tag" => {
+            let (account, tag) = match script {
+                [account @ .., t0, t1, t2, t3] if account.len() == 20 => (
+                    account.try_into().expect("20 bytes"),
+                    u32::from_be_bytes([*t0, *t1, *t2, *t3]),
+                ),
+                _ => return Err(Error::InvalidScript),
+            };
+            let test = match network {
+                "xrp" => false,
+                "xrp-testnet" => true,
+                _ => return Err(Error::UnsupportedNetwork),
+            };
+            crate::xrp::XAddress::new(account, Some(tag), test).to_slice(out)
+        }
+        // an Ed25519 public key: a `G...` account id
+        #[cfg(feature = "stellar")]
+        "stellar" => {
+            let key: [u8; 32] = script.try_into().map_err(|_| Error::InvalidScript)?;
+            crate::stellar::encode_account_id_to_slice(&key, out)
+        }
+        // an Ed25519 public key and a big-endian 64-bit id: a `M...`
+        // multiplexed account
+        #[cfg(feature = "stellar")]
+        "stellar_muxed" => {
+            let (key, id) = match script {
+                [key @ .., i0, i1, i2, i3, i4, i5, i6, i7] if key.len() == 32 => (
+                    key.try_into().expect("32 bytes"),
+                    u64::from_be_bytes([*i0, *i1, *i2, *i3, *i4, *i5, *i6, *i7]),
+                ),
+                _ => return Err(Error::InvalidScript),
+            };
+            crate::stellar::StrKey::MuxedAccount { ed25519: key, id }.encode_to_slice(out)
+        }
         #[cfg(feature = "massa")]
         "massa_pubkey" => prefixed_base58check(b"P", script, out),
         #[cfg(feature = "massa")]
@@ -403,7 +463,9 @@ impl DecodedAddress {
             feature = "cardano",
             feature = "massa",
             feature = "zcash",
-            feature = "tron"
+            feature = "tron",
+            feature = "xrp",
+            feature = "stellar"
         )),
         allow(dead_code)
     )]
@@ -786,6 +848,86 @@ pub fn parse_evm_address(address: &str) -> Result<Out, Error> {
 #[cfg(all(feature = "alloc", feature = "bitcoin"))]
 pub fn parse_bitcoin_based_address(network: &str, address: &str) -> Result<Out, Error> {
     decode_bitcoin_based_address(network, address).map(Out::from)
+}
+
+/// Decodes an XRP Ledger address for `network` (`xrp`, `xrp-testnet`, or
+/// `"auto"`), without allocating.
+///
+/// - A classic `r...` address is the `xrp` format (the 20-byte account ID).
+///   It is the same on every network: `"auto"` lists both.
+/// - An X-address (XLS-5d: `X...` on the main network, `T...` on the test
+///   ones) folds in a destination tag and its network, which must be
+///   `network`'s ([`Error::NetworkMismatch`] otherwise). Without a tag it
+///   is the `xrp` format; with one it is `xrp_tag`, the account ID and the
+///   tag as 4 big-endian bytes, so that the tag is not lost: a payment to
+///   such an address must carry it as its `DestinationTag`.
+///
+/// XRPL base58 has its own alphabet: the addresses of the other base58
+/// chains fail the checksum here, as XRP's fail theirs.
+#[cfg(feature = "xrp")]
+pub fn decode_xrp_address(network: &str, address: &str) -> Result<DecodedAddress, Error> {
+    let wanted = match network {
+        "auto" => None,
+        "xrp" => Some(false),
+        "xrp-testnet" => Some(true),
+        _ => return Err(Error::UnsupportedNetwork),
+    };
+    // version 0 makes every classic address start with `r`; the X-address
+    // prefixes make them start with `X` or `T`
+    if address.starts_with('r') {
+        let account = crate::xrp::address_from_str(address)?;
+        let networks: &'static [&'static str] = match wanted {
+            None => &["xrp", "xrp-testnet"],
+            Some(false) => &["xrp"],
+            Some(true) => &["xrp-testnet"],
+        };
+        return Ok(DecodedAddress::new("xrp", &[&account], networks));
+    }
+    if !address.starts_with(['X', 'T']) {
+        return Err(Error::InvalidAddress);
+    }
+    let x: crate::xrp::XAddress = address.parse()?;
+    if wanted.is_some_and(|test| test != x.test) {
+        return Err(Error::NetworkMismatch);
+    }
+    let networks: &'static [&'static str] = if x.test { &["xrp-testnet"] } else { &["xrp"] };
+    Ok(match x.tag {
+        None => DecodedAddress::new("xrp", &[&x.account], networks),
+        Some(tag) => DecodedAddress::new("xrp_tag", &[&x.account, &tag.to_be_bytes()], networks),
+    })
+}
+
+/// Parses an XRP Ledger address: see [`decode_xrp_address`].
+#[cfg(all(feature = "alloc", feature = "xrp"))]
+pub fn parse_xrp_address(network: &str, address: &str) -> Result<Out, Error> {
+    decode_xrp_address(network, address).map(Out::from)
+}
+
+/// Decodes a Stellar address, without allocating: a `G...` account id is
+/// the `stellar` format (its Ed25519 public key), a `M...` multiplexed
+/// account `stellar_muxed` (the key and its 64-bit id, 8 big-endian bytes).
+///
+/// The strkey is checked as SEP-23 asks (upper-case base32, checksum,
+/// canonical length and padding bits). Other strkey types, secret seeds
+/// included, fail with [`Error::UnsupportedAddressVersion`].
+#[cfg(feature = "stellar")]
+pub fn decode_stellar_address(address: &str) -> Result<DecodedAddress, Error> {
+    use crate::stellar::StrKey;
+    match StrKey::decode(address)? {
+        StrKey::AccountId(key) => Ok(DecodedAddress::new("stellar", &[&key], &["stellar"])),
+        StrKey::MuxedAccount { ed25519, id } => Ok(DecodedAddress::new(
+            "stellar_muxed",
+            &[&ed25519, &id.to_be_bytes()],
+            &["stellar"],
+        )),
+        other => Err(Error::UnsupportedAddressVersion(other.version())),
+    }
+}
+
+/// Parses a Stellar address: see [`decode_stellar_address`].
+#[cfg(all(feature = "alloc", feature = "stellar"))]
+pub fn parse_stellar_address(address: &str) -> Result<Out, Error> {
+    decode_stellar_address(address).map(Out::from)
 }
 
 #[cfg(feature = "alloc")]

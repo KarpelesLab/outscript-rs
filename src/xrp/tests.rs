@@ -416,3 +416,173 @@ mod txs {
         }
     }
 }
+
+/// The generic layer (`generate_script`, `encode_address_to_slice`,
+/// `decode_xrp_address`) against the module's own vectors.
+mod generic {
+    use super::*;
+    use crate::PubKey;
+    use crate::address::{MAX_ADDRESS_LEN, decode_xrp_address, encode_address_to_slice};
+    use crate::crypto::secp256k1::SecpPublicKey;
+    use crate::script::{formats_per_network, generate_script};
+
+    fn render(format: &str, script: &[u8], network: &str) -> std::string::String {
+        let mut buf = [0u8; MAX_ADDRESS_LEN];
+        let n = encode_address_to_slice(format, script, network, &mut buf).unwrap();
+        std::string::String::from_utf8(buf[..n].to_vec()).unwrap()
+    }
+
+    fn pubkey(xrpl: &[u8]) -> PubKey {
+        match xrpl {
+            [0xed, key @ ..] => PubKey::Ed25519(key.try_into().unwrap()),
+            _ => PubKey::Secp256k1(SecpPublicKey::from_sec1(xrpl).unwrap()),
+        }
+    }
+
+    /// ripple-keypairs' secp256k1 and Ed25519 key pairs: the `xrp` format
+    /// of either kind of key is its account, rendered as its address.
+    #[test]
+    fn keypair_addresses() {
+        let v = vectors();
+        for kind in ["secp256k1", "ed25519"] {
+            let f = &v["keypairs"][kind];
+            let xrpl = h(s(&f["keypair"]["publicKey"]));
+            let pk = pubkey(&xrpl);
+            assert_eq!(generate_script(&pk, "pubkey:xrp").unwrap()[..], xrpl[..]);
+            let script = generate_script(&pk, "xrp").unwrap();
+            assert_eq!(script[..], account_id(&xrpl)[..], "{kind}");
+            for net in ["xrp", "xrp-testnet", ""] {
+                assert_eq!(render("xrp", &script, net), s(&f["address"]), "{kind}");
+            }
+            let d = decode_xrp_address("auto", s(&f["address"])).unwrap();
+            assert_eq!((d.format, &d.script[..]), ("xrp", &script[..]));
+            assert_eq!(d.networks, ["xrp", "xrp-testnet"]);
+        }
+        assert_eq!(formats_per_network("xrp"), Some(&["xrp"][..]));
+        assert_eq!(formats_per_network("xrp-testnet"), Some(&["xrp"][..]));
+    }
+
+    /// ripple-address-codec's X-address cases: each decodes to its account
+    /// (and tag, if any) on its network and renders back.
+    #[test]
+    fn x_addresses_round_trip() {
+        let v = vectors();
+        for c in v["x_addresses"].as_array().unwrap() {
+            let account = address_from_str(s(&c["classic"])).unwrap();
+            let tag = c["tag"].as_u64().map(|t| t as u32);
+            for (net, key) in [("xrp", "main"), ("xrp-testnet", "test")] {
+                let x = s(&c[key]);
+                let d = decode_xrp_address("auto", x).unwrap();
+                assert_eq!(d.networks, [net], "{x}");
+                assert_eq!(decode_xrp_address(net, x), Ok(d), "{x}");
+                let other = if net == "xrp" { "xrp-testnet" } else { "xrp" };
+                assert_eq!(decode_xrp_address(other, x), Err(Error::NetworkMismatch));
+                match tag {
+                    None => {
+                        assert_eq!((d.format, &d.script[..]), ("xrp", &account[..]));
+                        assert_eq!(render(d.format, &d.script, net), s(&c["classic"]));
+                    }
+                    Some(t) => {
+                        assert_eq!(d.format, "xrp_tag");
+                        assert_eq!(d.script[..20], account[..]);
+                        assert_eq!(d.script[20..], t.to_be_bytes());
+                        assert_eq!(render(d.format, &d.script, net), x);
+                    }
+                }
+            }
+            // the classic address, on one network or on any
+            let classic = s(&c["classic"]);
+            let d = decode_xrp_address("xrp-testnet", classic).unwrap();
+            assert_eq!((d.format, d.networks), ("xrp", &["xrp-testnet"][..]));
+        }
+    }
+
+    #[test]
+    fn rejects() {
+        let classic = "rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN";
+        assert_eq!(
+            decode_xrp_address("bitcoin", classic),
+            Err(Error::UnsupportedNetwork)
+        );
+        assert_eq!(
+            decode_xrp_address("auto", "rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErM"),
+            Err(Error::BadChecksum)
+        );
+        // other base58 chains: Bitcoin (its alphabet, its checksum), Tron
+        // (`T...`, like a test X-address) and Solana
+        for other in [
+            "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+            "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+            "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T",
+            "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ",
+            "",
+        ] {
+            assert!(decode_xrp_address("auto", other).is_err(), "{other}");
+        }
+        // the scripts must have the right length, and X-addresses a network
+        let mut buf = [0u8; MAX_ADDRESS_LEN];
+        for (format, len) in [("xrp", 19), ("xrp", 21), ("xrp_tag", 20), ("xrp_tag", 25)] {
+            assert_eq!(
+                encode_address_to_slice(format, &[1u8; 25][..len], "xrp", &mut buf),
+                Err(Error::InvalidScript)
+            );
+        }
+        assert_eq!(
+            encode_address_to_slice("xrp_tag", &[1u8; 24], "", &mut buf),
+            Err(Error::UnsupportedNetwork)
+        );
+    }
+
+    /// An XRP address is no address of the other chains.
+    #[test]
+    #[cfg_attr(
+        not(any(
+            feature = "bitcoin",
+            feature = "tron",
+            feature = "solana",
+            feature = "stellar"
+        )),
+        allow(unused_variables)
+    )]
+    fn not_other_chains() {
+        let classic = "rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN";
+        let x = "T719a5UwUCnEs54UsxG9CJYYDhwmFCqkr7wxCcNcfZ6p5GZ";
+        for a in [classic, x] {
+            #[cfg(feature = "bitcoin")]
+            assert!(crate::decode_bitcoin_based_address("auto", a).is_err());
+            #[cfg(feature = "tron")]
+            assert!(crate::decode_tron_address(a).is_err());
+            #[cfg(feature = "solana")]
+            assert!(crate::decode_solana_address(a).is_err());
+            #[cfg(feature = "stellar")]
+            assert!(crate::decode_stellar_address(a).is_err());
+        }
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn script_and_out() {
+        use crate::{Script, get_outs, parse_xrp_address};
+        let v = vectors();
+        for kind in ["secp256k1", "ed25519"] {
+            let f = &v["keypairs"][kind];
+            let xrpl = h(s(&f["keypair"]["publicKey"]));
+            let sc = Script::new(pubkey(&xrpl));
+            assert_eq!(sc.address("xrp", &["xrp"]).unwrap(), s(&f["address"]));
+            assert_eq!(sc.address("xrp", &[]).unwrap(), s(&f["address"]));
+            assert_eq!(sc.pubkey().bytes_for("pubkey:xrp").unwrap(), xrpl, "{kind}");
+            let outs = get_outs(pubkey(&xrpl));
+            let out = outs.iter().find(|o| o.name == "xrp").unwrap();
+            assert_eq!(out.hash().unwrap()[..], account_id(&xrpl)[..]);
+            let parsed = parse_xrp_address("auto", s(&f["address"])).unwrap();
+            assert_eq!(parsed.bytes(), out.bytes());
+            assert_eq!(parsed.address(&[]).unwrap(), s(&f["address"]));
+        }
+        // a tagged X-address round-trips through `Out`
+        let x = "X7AcgcsBL6XDcUb289X4mJ8djcdyKaGZMhc9YTE92ehJ2Fu";
+        let out = parse_xrp_address("auto", x).unwrap();
+        assert_eq!(out.name, "xrp_tag");
+        assert_eq!(out.address(&[]).unwrap(), x);
+        assert_eq!(out.hash().unwrap().len(), 20);
+    }
+}

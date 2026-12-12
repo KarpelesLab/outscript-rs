@@ -335,6 +335,10 @@ mod sink;
 
 #[cfg(feature = "bitcoin")]
 pub use address::decode_bitcoin_based_address;
+#[cfg(feature = "stellar")]
+pub use address::decode_stellar_address;
+#[cfg(feature = "xrp")]
+pub use address::decode_xrp_address;
 pub use address::{DecodedAddress, encode_address_to_slice, encode_base58_addr_to_slice};
 #[cfg(feature = "bitcoin")]
 pub use address::{DecodedCashAddr, decode_cashaddr, encode_cashaddr_to_slice};
@@ -376,6 +380,10 @@ pub use zcash::decode_zcash_address;
 pub use address::encode_base58_addr;
 #[cfg(all(feature = "alloc", feature = "bitcoin"))]
 pub use address::parse_bitcoin_based_address;
+#[cfg(all(feature = "alloc", feature = "stellar"))]
+pub use address::parse_stellar_address;
+#[cfg(all(feature = "alloc", feature = "xrp"))]
+pub use address::parse_xrp_address;
 #[cfg(all(feature = "alloc", feature = "evm"))]
 pub use address::{eip55, parse_evm_address};
 #[cfg(all(feature = "alloc", feature = "bitcoin"))]

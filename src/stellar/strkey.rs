@@ -192,7 +192,7 @@ fn base32_decode(text: &[u8], out: &mut [u8]) -> Result<usize, Error> {
 }
 
 impl StrKey {
-    fn version(&self) -> u8 {
+    pub(crate) fn version(&self) -> u8 {
         match self {
             StrKey::AccountId(_) => VERSION_ACCOUNT_ID,
             StrKey::Seed(_) => VERSION_SEED,

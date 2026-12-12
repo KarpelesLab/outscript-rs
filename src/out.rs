@@ -96,6 +96,12 @@ impl Out {
             // raw is "header byte + credential(s)"; return the payment/stake credential
             #[cfg(feature = "cardano")]
             "cardano" if self.raw.len() >= 29 => Some(self.raw[1..29].to_vec()),
+            // the account ID, without the destination tag
+            #[cfg(feature = "xrp")]
+            "xrp" | "xrp_tag" if self.raw.len() >= 20 => Some(self.raw[..20].to_vec()),
+            // the Ed25519 key, without the multiplexed id
+            #[cfg(feature = "stellar")]
+            "stellar" | "stellar_muxed" if self.raw.len() >= 32 => Some(self.raw[..32].to_vec()),
             _ => None,
         }
     }

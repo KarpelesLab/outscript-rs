@@ -924,3 +924,137 @@ mod xdr_tests {
         );
     }
 }
+
+/// The generic layer (`generate_script`, `encode_address_to_slice`,
+/// `decode_stellar_address`) against the SEP-23 and SEP-5 vectors.
+mod generic {
+    use super::*;
+    use crate::PubKey;
+    use crate::address::{MAX_ADDRESS_LEN, decode_stellar_address, encode_address_to_slice};
+    use crate::script::{formats_per_network, generate_script};
+
+    fn render(format: &str, script: &[u8]) -> std::string::String {
+        let mut buf = [0u8; MAX_ADDRESS_LEN];
+        let n = encode_address_to_slice(format, script, "stellar", &mut buf).unwrap();
+        std::string::String::from_utf8(buf[..n].to_vec()).unwrap()
+    }
+
+    /// SEP-23's account id and multiplexed accounts.
+    #[test]
+    fn sep23_round_trip() {
+        let k = h32(SEP23_KEY);
+        let g = "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ";
+        let script = generate_script(&PubKey::Ed25519(k), "stellar").unwrap();
+        assert_eq!(script[..], k[..]);
+        assert_eq!(render("stellar", &script), g);
+        let d = decode_stellar_address(g).unwrap();
+        assert_eq!(
+            (d.format, &d.script[..], d.networks),
+            ("stellar", &k[..], &["stellar"][..])
+        );
+        for (m, id) in [
+            (
+                "MA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJUAAAAAAAAAAAACJUQ",
+                0u64,
+            ),
+            (
+                "MA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVAAAAAAAAAAAAAJLK",
+                9223372036854775808,
+            ),
+        ] {
+            let d = decode_stellar_address(m).unwrap();
+            assert_eq!(d.format, "stellar_muxed");
+            assert_eq!(d.script[..32], k[..]);
+            assert_eq!(d.script[32..], id.to_be_bytes());
+            assert_eq!(render(d.format, &d.script), m);
+        }
+        assert_eq!(formats_per_network("stellar"), Some(&["stellar"][..]));
+    }
+
+    /// SEP-5's accounts: the `stellar` format of each seed's public key is
+    /// its `G...` address.
+    #[test]
+    fn sep5_accounts() {
+        for v in SEP5 {
+            for (g, s) in v.accounts {
+                let StrKey::Seed(sk) = StrKey::decode(s).unwrap() else {
+                    panic!("not a seed")
+                };
+                let pk = PubKey::Ed25519(ed25519::public_from_seed(&sk));
+                let script = generate_script(&pk, "stellar").unwrap();
+                assert_eq!(render("stellar", &script), *g);
+                assert_eq!(decode_stellar_address(g).unwrap().script, script);
+                // a secret seed is not an address
+                assert_eq!(
+                    decode_stellar_address(s),
+                    Err(Error::UnsupportedAddressVersion(18 << 3))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects() {
+        // SEP-23's invalid strings, and the other strkey types
+        for bad in [
+            "GAAAAAAAACGC6",
+            "MA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJUAAAAAAAAAAAACJUR",
+            "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZA",
+            "G47QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVP2I",
+            "ga7qynf7sowq3glr2bgmzehxavirza4kvwltjjfc7mgxua74p7ujvsgz",
+            "CA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJUWDA",
+            "WA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJUAAAAAAAAAAAAAWWC",
+            // other chains
+            "rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN",
+            "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+            "",
+        ] {
+            assert!(decode_stellar_address(bad).is_err(), "{bad}");
+        }
+        let mut buf = [0u8; MAX_ADDRESS_LEN];
+        for (format, len) in [
+            ("stellar", 31),
+            ("stellar", 33),
+            ("stellar_muxed", 32),
+            ("stellar_muxed", 41),
+        ] {
+            assert_eq!(
+                encode_address_to_slice(format, &[1u8; 41][..len], "stellar", &mut buf),
+                Err(Error::InvalidScript)
+            );
+        }
+        // a Stellar address is no address of the base58 chains
+        #[cfg(any(feature = "bitcoin", feature = "solana", feature = "xrp"))]
+        let g = "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ";
+        #[cfg(feature = "bitcoin")]
+        assert!(crate::decode_bitcoin_based_address("auto", g).is_err());
+        #[cfg(feature = "solana")]
+        assert!(crate::decode_solana_address(g).is_err());
+        #[cfg(feature = "xrp")]
+        assert!(crate::decode_xrp_address("auto", g).is_err());
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn script_and_out() {
+        use crate::{Script, get_outs, parse_stellar_address};
+        let k = h32(SEP23_KEY);
+        let g = "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ";
+        assert_eq!(
+            Script::new(PubKey::Ed25519(k))
+                .address("stellar", &[])
+                .unwrap(),
+            g
+        );
+        let outs = get_outs(PubKey::Ed25519(k));
+        let out = outs.iter().find(|o| o.name == "stellar").unwrap();
+        assert_eq!(out.hash().unwrap(), k);
+        let parsed = parse_stellar_address(g).unwrap();
+        assert_eq!(parsed.bytes(), out.bytes());
+        assert_eq!(parsed.address(&[]).unwrap(), g);
+        let m = "MA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVAAAAAAAAAAAAAJLK";
+        let parsed = parse_stellar_address(m).unwrap();
+        assert_eq!(parsed.address(&[]).unwrap(), m);
+        assert_eq!(parsed.hash().unwrap(), k);
+    }
+}

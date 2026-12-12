@@ -28,7 +28,7 @@ use crate::hash::blake3_vec;
 use crate::hash::ether_hash;
 #[cfg(all(feature = "alloc", any(feature = "evm", feature = "tron")))]
 use crate::hash::ether_hash_vec;
-#[cfg(any(feature = "bitcoin", feature = "zcash"))]
+#[cfg(any(feature = "bitcoin", feature = "zcash", feature = "xrp"))]
 use crate::hash::hash160;
 #[cfg(feature = "bitcoin")]
 use crate::hash::sha256_once;
@@ -65,6 +65,10 @@ fn script_of(parts: &[&[u8]]) -> ScriptBytes {
 /// Formats of chains that are not enabled are unknown
 /// ([`Error::UnknownFormat`]); the key-encoding formats always exist but fail
 /// with [`Error::UnsupportedKeyType`] for a key of another curve.
+///
+/// With the `xrp` feature, `pubkey:xrp` is the 33-byte XRP Ledger public
+/// key: the compressed secp256k1 key, or `0xED` followed by the Ed25519
+/// key. The `xrp` format (the 20-byte account ID) takes either kind of key.
 pub fn generate_script(pubkey: &PubKey, name: &str) -> Result<ScriptBytes, Error> {
     let comp = || -> Result<[u8; 33], Error> {
         match pubkey {
@@ -115,6 +119,11 @@ pub fn generate_script(pubkey: &PubKey, name: &str) -> Result<ScriptBytes, Error
         "pubkey:comp" => script_of(&[&comp()?]),
         "pubkey:uncomp" => script_of(&[&uncomp()?]),
         "pubkey:ed25519" => script_of(&[&ed()?]),
+        #[cfg(feature = "xrp")]
+        "pubkey:xrp" => match pubkey {
+            PubKey::Ed25519(k) => script_of(&[&[0xed], k]),
+            _ => script_of(&[&comp()?]),
+        },
         #[cfg(any(feature = "bitcoin", feature = "zcash"))]
         "p2pkh" => script_of(&[&[0x76, 0xa9, 0x14], &hash160(&comp()?), &[0x88, 0xac]]),
         #[cfg(feature = "bitcoin")]
@@ -153,6 +162,11 @@ pub fn generate_script(pubkey: &PubKey, name: &str) -> Result<ScriptBytes, Error
         // network nibble.
         #[cfg(feature = "cardano")]
         "cardano" => script_of(&[&[0x61], &blake2b224(&ed()?)]),
+        // the account ID: hash160 of the 33-byte XRPL public key
+        #[cfg(feature = "xrp")]
+        "xrp" => script_of(&[&hash160(&generate_script(pubkey, "pubkey:xrp")?)]),
+        #[cfg(feature = "stellar")]
+        "stellar" => script_of(&[&ed()?]),
         _ => return Err(Error::UnknownFormat),
     })
 }
@@ -248,6 +262,13 @@ pub fn format_def(name: &str) -> Option<Format> {
             b(&[0x61]),
             ihash(lookup("pubkey:ed25519"), &[blake2b224_vec]),
         ]),
+        #[cfg(feature = "xrp")]
+        "xrp" => Some(vec![ihash(
+            lookup("pubkey:xrp"),
+            &[crate::hash::sha256_vec, crate::hash::ripemd160_vec],
+        )]),
+        #[cfg(feature = "stellar")]
+        "stellar" => Some(vec![lookup("pubkey:ed25519")]),
         _ => None,
     }
 }
@@ -296,6 +317,10 @@ pub const ALL_FORMATS: &[&str] = &[
     "solana",
     #[cfg(feature = "cardano")]
     "cardano",
+    #[cfg(feature = "xrp")]
+    "xrp",
+    #[cfg(feature = "stellar")]
+    "stellar",
 ];
 
 /// Typical formats available for each network (port of `FormatsPerNetwork`).
@@ -347,6 +372,12 @@ pub fn formats_per_network(network: &str) -> Option<&'static [&'static str]> {
         "solana" => Some(&["solana"]),
         #[cfg(feature = "cardano")]
         "cardano" => Some(&["cardano"]),
+        // classic addresses are the same on every XRP Ledger network;
+        // X-addresses tell the main network from the test ones
+        #[cfg(feature = "xrp")]
+        "xrp" | "xrp-testnet" => Some(&["xrp"]),
+        #[cfg(feature = "stellar")]
+        "stellar" => Some(&["stellar"]),
         _ => None,
     }
 }
