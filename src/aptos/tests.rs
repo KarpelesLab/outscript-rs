@@ -972,6 +972,55 @@ mod authenticators {
         any.push(0);
         assert_eq!(AnySignature::from_bcs(&any), Err(Error::TrailingData));
 
+        // aptos-core types/src/transaction/webauthn.rs (at eb7a1a5)
+        // `verify_real_partial_authenticator_assertion_response_failure`:
+        // a passkey assertion over RAW_TXN_BCS_BYTES, its key from
+        // ATTESTATION_OBJECT's COSE key
+        let raw: Vec<u8> = [
+            &[0u8; 31][..],
+            &[1, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+            &[0; 31],
+            &[1, 13],
+            b"aptos_account",
+            &[14],
+            b"transfer_coins",
+            &[1, 7],
+            &[0; 31],
+            &[1, 10],
+            b"aptos_coin",
+            &[9],
+            b"AptosCoin",
+            &[0, 2, 32],
+            &[0; 31],
+            &[
+                1, 8, 232, 3, 0, 0, 0, 0, 0, 0, 232, 3, 0, 0, 0, 0, 0, 0, 100,
+            ],
+            &[0, 0, 0, 0, 0, 0, 0, 128, 116, 23, 188, 190, 0, 0, 0, 89],
+        ]
+        .concat();
+        let raw = RawTransaction::from_bcs(&raw).unwrap();
+        let pk: [u8; 65] = hex::decode("04c5d2864ca7d52815f25f452b34dd0a14c38279fd1c1d93b971cb7f5180fd5b86463f085b6c8ae8071e7ecadf6ccffa588a8ae424d5a6486d4fc58546f5007dc8").unwrap().try_into().unwrap();
+        let w = WebAuthnSignature::new(
+            hex64("71a8d884e7f00c27b810f6e6a68e46758302039b2c57ecc0c01c6e02218f11c83edd66e393187e600aa8c7b8550b03d418940c763c747b75e49f8beb8206723c"),
+            hex::decode("49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97631d00000000").unwrap(),
+            br#"{"type":"webauthn.get","challenge":"eUf1aXwdtHKnIYUXkTgHxmWtYQ_U0c3O8Ldmx3PTA_g","origin":"http://localhost:5173","crossOrigin":false}"#.to_vec(),
+        );
+        let key = AnyPublicKey::Secp256r1Ecdsa(pk);
+        let sig = AnySignature::WebAuthn(w.clone());
+        key.verify(&raw.signing_message(), &sig).unwrap();
+        // another message, an empty authenticator data
+        assert_eq!(key.verify(b"other", &sig), Err(Error::InvalidSignature));
+        let mut bad = w.clone();
+        bad.authenticator_data.clear();
+        assert_eq!(
+            key.verify(&raw.signing_message(), &AnySignature::WebAuthn(bad)),
+            Err(Error::InvalidSignature)
+        );
+        assert_eq!(
+            AnyPublicKey::Ed25519([0; 32]).verify(&raw.signing_message(), &sig),
+            Err(Error::UnsupportedKeyType)
+        );
+
         // a WebAuthn assertion, built here: the challenge must be the
         // base64url of SHA3-256 of the signing message
         let w = WebAuthnSignature::new(
