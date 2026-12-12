@@ -132,6 +132,9 @@ pub enum Error {
     /// The public nonce of the participant at this index is missing (from a
     /// PSBT).
     MissingNonce(usize),
+    /// The secret nonce is not the one behind the participant's public nonce
+    /// in the session (from a PSBT).
+    NonceMismatch,
 }
 
 impl fmt::Display for Error {
@@ -155,6 +158,7 @@ impl fmt::Display for Error {
             Error::HardenedDerivation => f.write_str("hardened derivation from an aggregate key"),
             Error::TooLong => f.write_str("input too long"),
             Error::MissingNonce(i) => write!(f, "missing public nonce of signer {i}"),
+            Error::NonceMismatch => f.write_str("the secret nonce does not match the public nonce"),
         }
     }
 }
@@ -500,6 +504,14 @@ impl SecNonce {
         let mut pk = [0u8; 33];
         pk.copy_from_slice(&self.bytes[64..]);
         pk
+    }
+
+    /// The 66-byte public nonce of this secret nonce. Fails with
+    /// [`Error::InvalidSecNonce`] if it is out of range (such as zeroized).
+    pub fn public_nonce(&self) -> Result<[u8; 66], Error> {
+        let k1 = nonzero_scalar(&arr32(&self.bytes[..32])).ok_or(Error::InvalidSecNonce)?;
+        let k2 = nonzero_scalar(&arr32(&self.bytes[32..64])).ok_or(Error::InvalidSecNonce)?;
+        pubnonce_of(&k1, &k2)
     }
 
     fn from_parts(k1: &Scalar, k2: &Scalar, pk: &[u8; 33]) -> SecNonce {

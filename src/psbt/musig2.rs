@@ -480,8 +480,9 @@ impl<'a> Psbt<'a> {
     /// into `out` (`self.len() + 150` bytes suffice).
     ///
     /// Needs every participant's public nonce ([`musig2::Error::MissingNonce`]
-    /// otherwise). The nonce is consumed whatever the outcome: on failure,
-    /// start again from a new nonce.
+    /// otherwise), the signer's being the one `secnonce` produced
+    /// ([`musig2::Error::NonceMismatch`] otherwise). The nonce is consumed
+    /// whatever the outcome: on failure, start again from a new nonce.
     pub fn add_musig2_partial_sig(
         &self,
         index: usize,
@@ -497,6 +498,16 @@ impl<'a> Psbt<'a> {
         let inp = self.input(index).ok_or(Error::InputIndex)?;
         let (sighash, _) = self.musig2_sighash(index, session)?;
         let ctx = self.musig2_context(&inp, session, &sighash)?;
+        // the PSBT must hold this very nonce for the signer: a nonce from
+        // another session, or one replaced in the PSBT, is refused
+        let i = session
+            .participants
+            .iter()
+            .position(|p| *p == pk)
+            .ok_or(Error::KeyNotInvolved)?;
+        if session.nonce(&inp, i) != Some(secnonce.public_nonce()?) {
+            return Err(musig2::Error::NonceMismatch.into());
+        }
         let psig = ctx.sign(secnonce, &signer.secret_bytes())?;
         self.set_musig2_partial_sig(index, session, &pk, &psig, out)
     }

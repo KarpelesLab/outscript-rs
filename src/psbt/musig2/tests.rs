@@ -235,7 +235,7 @@ fn signer_errors() {
             .unwrap_err(),
         Error::KeyNotInvolved
     );
-    // a nonce generated for another session's key is refused by Sign
+    // a nonce generated for another participant's key is refused
     let (sec, _) = crate::musig2::nonce_gen(
         &[3; 32],
         None,
@@ -248,7 +248,22 @@ fn signer_errors() {
     assert_eq!(
         psbt.add_musig2_partial_sig(0, &session, &keys[0], sec, &mut buf)
             .unwrap_err(),
-        Error::Musig2(musig2::Error::SecNonceKeyMismatch)
+        Error::Musig2(musig2::Error::NonceMismatch)
+    );
+    // so is a nonce of the right key that is not the one in the PSBT
+    let (sec, _) = crate::musig2::nonce_gen(
+        &[4; 32],
+        None,
+        &keys[0].public_key().serialize_compressed(),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        psbt.add_musig2_partial_sig(0, &session, &keys[0], sec, &mut buf)
+            .unwrap_err(),
+        Error::Musig2(musig2::Error::NonceMismatch)
     );
 
     // without the third nonce, signing fails naming the participant
