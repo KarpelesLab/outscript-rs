@@ -2,20 +2,25 @@
 //! (`Stellar-transaction.x`, `Stellar-ledger-entries.x`, `Stellar-types.x`).
 //!
 //! [`TransactionEnvelope`] covers `ENVELOPE_TYPE_TX` (a [`Transaction`]
-//! with its signatures) and `ENVELOPE_TYPE_TX_FEE_BUMP` (a
-//! [`FeeBumpTransaction`] wrapping one). A transaction holds its source
-//! ([`MuxedAccount`]), fee, sequence number, [`Preconditions`] (none, time
-//! bounds or V2), [`Memo`] and [`Operation`]s; the operations modelled are
-//! those of [`OperationBody`]: account creation and merge, payments and
-//! path payments, trust lines (including liquidity-pool shares), offers,
-//! sequence bumps and reserve sponsorship. Soroban transactions (a
-//! transaction extension, or an operation type not listed) and legacy
-//! `ENVELOPE_TYPE_TX_V0` envelopes fail with [`Error::UnsupportedField`] or
-//! [`Error::UnsupportedTxType`].
+//! with its signatures), `ENVELOPE_TYPE_TX_FEE_BUMP` (a
+//! [`FeeBumpTransaction`] wrapping one) and the legacy
+//! `ENVELOPE_TYPE_TX_V0` ([`TransactionV0`]). A transaction holds its
+//! source ([`MuxedAccount`]), fee, sequence number, [`Preconditions`]
+//! (none, time bounds or V2), [`Memo`], [`Operation`]s and, for Soroban,
+//! its [`SorobanTransactionData`] (footprint, resources and resource fee).
+//! [`OperationBody`] has every operation type: the classic ones and
+//! Soroban's [`InvokeHostFunctionOp`] (contract calls with [`ScVal`]
+//! arguments and [`SorobanAuthorizationEntry`]s, Wasm uploads and contract
+//! creation), `ExtendFootprintTtl` and `RestoreFootprint`.
+//!
+//! The types follow the stellar-xdr `.x` files at commit
+//! `579a90b2654e3811e8b672e128a5e094c7325b27` (branch `curr`).
 //!
 //! Decoding is strict, so a decoded value re-encodes to the same bytes:
-//! padding must be zero, booleans 0 or 1, every length within its bound
-//! and no byte may follow the value.
+//! padding must be zero, booleans 0 or 1, enums and union arms known,
+//! every length within its bound and no byte may follow the value.
+//! Recursive values (`SCVal`s, claim predicates, invocation trees) nest at
+//! most 128 deep.
 //!
 //! ```
 //! use outscript::crypto::ed25519;
@@ -42,7 +47,9 @@
 
 use crate::prelude::*;
 
-use super::{DecoratedSignature, ENVELOPE_TYPE_TX, ENVELOPE_TYPE_TX_FEE_BUMP, StrKey};
+use super::{
+    DecoratedSignature, ENVELOPE_TYPE_TX, ENVELOPE_TYPE_TX_FEE_BUMP, ENVELOPE_TYPE_TX_V0, StrKey,
+};
 pub use crate::Error;
 
 const MAX_OPERATIONS: usize = 100;
@@ -53,8 +60,13 @@ const MAX_MEMO_TEXT: usize = 28;
 
 // --- the XDR primitives ---
 
+/// How deeply recursive values (`SCVal`, claim predicates, authorized
+/// invocations) may nest when decoding.
+const MAX_DEPTH: u32 = 128;
+
 struct Reader<'a> {
     data: &'a [u8],
+    depth: u32,
 }
 
 impl<'a> Reader<'a> {
@@ -110,12 +122,29 @@ impl<'a> Reader<'a> {
     }
 
     /// The length of a variable-length array of at most `max` elements.
+    /// Every element takes at least 4 bytes, so a length the remaining data
+    /// cannot hold fails before anything is allocated for it.
     fn array_len(&mut self, max: usize) -> Result<usize, Error> {
         let len = self.u32()? as usize;
         if len > max {
             return Err(Error::TooLarge);
         }
+        if len > self.data.len() / 4 {
+            return Err(Error::UnexpectedEof);
+        }
         Ok(len)
+    }
+
+    /// Reads a value one level deeper, refusing more than [`MAX_DEPTH`]
+    /// levels ([`Error::TooLarge`]).
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        if self.depth >= MAX_DEPTH {
+            return Err(Error::TooLarge);
+        }
+        self.depth += 1;
+        let v = f(self);
+        self.depth -= 1;
+        v
     }
 
     fn vec<T>(
@@ -210,7 +239,7 @@ fn to_xdr<T: Xdr>(v: &T) -> Result<Vec<u8>, Error> {
 }
 
 fn from_xdr<T: Xdr>(data: &[u8]) -> Result<T, Error> {
-    let mut r = Reader { data };
+    let mut r = Reader { data, depth: 0 };
     let v = T::read(&mut r)?;
     r.finish()?;
     Ok(v)
@@ -243,6 +272,21 @@ macro_rules! xdr_methods {
     };
 }
 
+mod ledger;
+mod soroban;
+
+pub use ledger::{
+    AssetCode, ClaimPredicate, Claimant, ContractDataDurability, LedgerKey, RevokeSponsorship,
+    SetOptionsOp, Signer, TrustLineAsset,
+};
+pub use soroban::{
+    ContractExecutable, ContractIdPreimage, CreateContractArgs, CreateContractArgsV2, HostFunction,
+    InvokeContractArgs, InvokeHostFunctionOp, LedgerFootprint, SC_SYMBOL_LIMIT, ScAddress,
+    ScContractInstance, ScError, ScMapEntry, ScVal, SorobanAddressCredentials,
+    SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+    SorobanCredentials, SorobanDelegateSignature, SorobanResources, SorobanTransactionData,
+};
+
 // --- accounts and assets ---
 
 fn read_account_id(r: &mut Reader<'_>) -> Result<[u8; 32], Error> {
@@ -256,6 +300,19 @@ fn read_account_id(r: &mut Reader<'_>) -> Result<[u8; 32], Error> {
 fn write_account_id(w: &mut Vec<u8>, key: &[u8; 32]) {
     put_u32(w, 0);
     w.extend_from_slice(key);
+}
+
+/// A `ClaimableBalanceID`: `CLAIMABLE_BALANCE_ID_TYPE_V0` and its hash.
+fn read_balance_id(r: &mut Reader<'_>) -> Result<[u8; 32], Error> {
+    match r.u32()? {
+        0 => r.array(),
+        _ => Err(Error::InvalidData),
+    }
+}
+
+fn write_balance_id(w: &mut Vec<u8>, id: &[u8; 32]) {
+    put_u32(w, 0);
+    w.extend_from_slice(id);
 }
 
 /// A `MuxedAccount`: an ed25519 account, optionally with a 64-bit id
@@ -902,6 +959,110 @@ pub enum OperationBody {
     },
     /// `END_SPONSORING_FUTURE_RESERVES` (17).
     EndSponsoringFutureReserves,
+    /// `SET_OPTIONS` (5).
+    SetOptions(SetOptionsOp),
+    /// `ALLOW_TRUST` (7), superseded by `SetTrustLineFlags`.
+    AllowTrust {
+        /// The account holding the trust line.
+        trustor: [u8; 32],
+        /// The asset (issued by the source account).
+        asset: AssetCode,
+        /// The new authorization flags.
+        authorize: u32,
+    },
+    /// `INFLATION` (9), disabled since protocol 12.
+    Inflation,
+    /// `MANAGE_DATA` (10).
+    ManageData {
+        /// The entry's name (up to 64 bytes).
+        data_name: Vec<u8>,
+        /// Its value (up to 64 bytes), or `None` to delete it.
+        data_value: Option<Vec<u8>>,
+    },
+    /// `CREATE_CLAIMABLE_BALANCE` (14).
+    CreateClaimableBalance {
+        /// The asset.
+        asset: Asset,
+        /// The amount, in stroops.
+        amount: i64,
+        /// Who may claim it, and when (1 to 10).
+        claimants: Vec<Claimant>,
+    },
+    /// `CLAIM_CLAIMABLE_BALANCE` (15).
+    ClaimClaimableBalance {
+        /// The balance (its V0 hash).
+        balance_id: [u8; 32],
+    },
+    /// `REVOKE_SPONSORSHIP` (18).
+    RevokeSponsorship(RevokeSponsorship),
+    /// `CLAWBACK` (19).
+    Clawback {
+        /// The asset (issued by the source account).
+        asset: Asset,
+        /// The account clawed back from.
+        from: MuxedAccount,
+        /// The amount, in stroops.
+        amount: i64,
+    },
+    /// `CLAWBACK_CLAIMABLE_BALANCE` (20).
+    ClawbackClaimableBalance {
+        /// The balance (its V0 hash).
+        balance_id: [u8; 32],
+    },
+    /// `SET_TRUST_LINE_FLAGS` (21).
+    SetTrustLineFlags {
+        /// The account holding the trust line.
+        trustor: [u8; 32],
+        /// The asset (issued by the source account).
+        asset: Asset,
+        /// Flags to clear.
+        clear_flags: u32,
+        /// Flags to set.
+        set_flags: u32,
+    },
+    /// `LIQUIDITY_POOL_DEPOSIT` (22).
+    LiquidityPoolDeposit {
+        /// The pool.
+        liquidity_pool_id: [u8; 32],
+        /// The most of the first asset to deposit.
+        max_amount_a: i64,
+        /// The most of the second asset to deposit.
+        max_amount_b: i64,
+        /// The least deposit price (A per B).
+        min_price: Price,
+        /// The most deposit price (A per B).
+        max_price: Price,
+    },
+    /// `LIQUIDITY_POOL_WITHDRAW` (23).
+    LiquidityPoolWithdraw {
+        /// The pool.
+        liquidity_pool_id: [u8; 32],
+        /// The pool shares to redeem.
+        amount: i64,
+        /// The least of the first asset to receive.
+        min_amount_a: i64,
+        /// The least of the second asset to receive.
+        min_amount_b: i64,
+    },
+    /// `INVOKE_HOST_FUNCTION` (24): a Soroban call, upload or deployment.
+    InvokeHostFunction(InvokeHostFunctionOp),
+    /// `EXTEND_FOOTPRINT_TTL` (25): extends the TTL of the footprint's
+    /// read-only entries.
+    ExtendFootprintTtl {
+        /// The ledgers from the current one they will live at least.
+        extend_to: u32,
+    },
+    /// `RESTORE_FOOTPRINT` (26): restores the footprint's archived
+    /// read-write entries.
+    RestoreFootprint,
+}
+
+/// An `ExtensionPoint`, whose only arm is v0.
+fn read_ext_v0(r: &mut Reader<'_>) -> Result<(), Error> {
+    match r.u32()? {
+        0 => Ok(()),
+        _ => Err(Error::InvalidData),
+    }
 }
 
 fn write_path(w: &mut Vec<u8>, path: &[Asset]) -> Result<(), Error> {
@@ -1021,6 +1182,117 @@ impl Xdr for OperationBody {
                 write_account_id(w, sponsored_id);
             }
             OperationBody::EndSponsoringFutureReserves => put_u32(w, 17),
+            OperationBody::SetOptions(o) => {
+                put_u32(w, 5);
+                o.write(w)?;
+            }
+            OperationBody::AllowTrust {
+                trustor,
+                asset,
+                authorize,
+            } => {
+                put_u32(w, 7);
+                write_account_id(w, trustor);
+                asset.write(w)?;
+                put_u32(w, *authorize);
+            }
+            OperationBody::Inflation => put_u32(w, 9),
+            OperationBody::ManageData {
+                data_name,
+                data_value,
+            } => {
+                check_len(data_name.len(), ledger::MAX_STRING64)?;
+                put_u32(w, 10);
+                put_var_opaque(w, data_name);
+                put_option(w, data_value, |w, v| {
+                    check_len(v.len(), ledger::MAX_STRING64)?;
+                    put_var_opaque(w, v);
+                    Ok(())
+                })?;
+            }
+            OperationBody::CreateClaimableBalance {
+                asset,
+                amount,
+                claimants,
+            } => {
+                put_u32(w, 14);
+                asset.write(w)?;
+                put_i64(w, *amount);
+                ledger::write_claimants(w, claimants)?;
+            }
+            OperationBody::ClaimClaimableBalance { balance_id } => {
+                put_u32(w, 15);
+                write_balance_id(w, balance_id);
+            }
+            OperationBody::RevokeSponsorship(r) => {
+                put_u32(w, 18);
+                r.write(w)?;
+            }
+            OperationBody::Clawback {
+                asset,
+                from,
+                amount,
+            } => {
+                put_u32(w, 19);
+                asset.write(w)?;
+                from.write(w)?;
+                put_i64(w, *amount);
+            }
+            OperationBody::ClawbackClaimableBalance { balance_id } => {
+                put_u32(w, 20);
+                write_balance_id(w, balance_id);
+            }
+            OperationBody::SetTrustLineFlags {
+                trustor,
+                asset,
+                clear_flags,
+                set_flags,
+            } => {
+                put_u32(w, 21);
+                write_account_id(w, trustor);
+                asset.write(w)?;
+                put_u32(w, *clear_flags);
+                put_u32(w, *set_flags);
+            }
+            OperationBody::LiquidityPoolDeposit {
+                liquidity_pool_id,
+                max_amount_a,
+                max_amount_b,
+                min_price,
+                max_price,
+            } => {
+                put_u32(w, 22);
+                w.extend_from_slice(liquidity_pool_id);
+                put_i64(w, *max_amount_a);
+                put_i64(w, *max_amount_b);
+                min_price.write(w)?;
+                max_price.write(w)?;
+            }
+            OperationBody::LiquidityPoolWithdraw {
+                liquidity_pool_id,
+                amount,
+                min_amount_a,
+                min_amount_b,
+            } => {
+                put_u32(w, 23);
+                w.extend_from_slice(liquidity_pool_id);
+                put_i64(w, *amount);
+                put_i64(w, *min_amount_a);
+                put_i64(w, *min_amount_b);
+            }
+            OperationBody::InvokeHostFunction(op) => {
+                put_u32(w, 24);
+                op.write(w)?;
+            }
+            OperationBody::ExtendFootprintTtl { extend_to } => {
+                put_u32(w, 25);
+                put_u32(w, 0); // ext: v0
+                put_u32(w, *extend_to);
+            }
+            OperationBody::RestoreFootprint => {
+                put_u32(w, 26);
+                put_u32(w, 0); // ext: v0
+            }
         }
         Ok(())
     }
@@ -1084,6 +1356,64 @@ impl Xdr for OperationBody {
                 sponsored_id: read_account_id(r)?,
             },
             17 => OperationBody::EndSponsoringFutureReserves,
+            5 => OperationBody::SetOptions(SetOptionsOp::read(r)?),
+            7 => OperationBody::AllowTrust {
+                trustor: read_account_id(r)?,
+                asset: AssetCode::read(r)?,
+                authorize: r.u32()?,
+            },
+            9 => OperationBody::Inflation,
+            10 => OperationBody::ManageData {
+                data_name: r.var_opaque(ledger::MAX_STRING64)?.to_vec(),
+                data_value: r.option(|r| Ok(r.var_opaque(ledger::MAX_STRING64)?.to_vec()))?,
+            },
+            14 => OperationBody::CreateClaimableBalance {
+                asset: Asset::read(r)?,
+                amount: r.i64()?,
+                claimants: ledger::read_claimants(r)?,
+            },
+            15 => OperationBody::ClaimClaimableBalance {
+                balance_id: read_balance_id(r)?,
+            },
+            18 => OperationBody::RevokeSponsorship(RevokeSponsorship::read(r)?),
+            19 => OperationBody::Clawback {
+                asset: Asset::read(r)?,
+                from: MuxedAccount::read(r)?,
+                amount: r.i64()?,
+            },
+            20 => OperationBody::ClawbackClaimableBalance {
+                balance_id: read_balance_id(r)?,
+            },
+            21 => OperationBody::SetTrustLineFlags {
+                trustor: read_account_id(r)?,
+                asset: Asset::read(r)?,
+                clear_flags: r.u32()?,
+                set_flags: r.u32()?,
+            },
+            22 => OperationBody::LiquidityPoolDeposit {
+                liquidity_pool_id: r.array()?,
+                max_amount_a: r.i64()?,
+                max_amount_b: r.i64()?,
+                min_price: Price::read(r)?,
+                max_price: Price::read(r)?,
+            },
+            23 => OperationBody::LiquidityPoolWithdraw {
+                liquidity_pool_id: r.array()?,
+                amount: r.i64()?,
+                min_amount_a: r.i64()?,
+                min_amount_b: r.i64()?,
+            },
+            24 => OperationBody::InvokeHostFunction(InvokeHostFunctionOp::read(r)?),
+            25 => {
+                read_ext_v0(r)?;
+                OperationBody::ExtendFootprintTtl {
+                    extend_to: r.u32()?,
+                }
+            }
+            26 => {
+                read_ext_v0(r)?;
+                OperationBody::RestoreFootprint
+            }
             _ => return Err(Error::UnsupportedField),
         })
     }
@@ -1150,6 +1480,8 @@ pub struct Transaction {
     pub memo: Memo,
     /// The operations (1 to 100).
     pub operations: Vec<Operation>,
+    /// A Soroban transaction's resources and resource fee (`ext` v1).
+    pub soroban_data: Option<SorobanTransactionData>,
 }
 
 impl Transaction {
@@ -1162,6 +1494,7 @@ impl Transaction {
             cond: Preconditions::None,
             memo: Memo::None,
             operations: Vec::new(),
+            soroban_data: None,
         }
     }
 
@@ -1188,24 +1521,30 @@ impl Xdr for Transaction {
         for op in &self.operations {
             op.write(w)?;
         }
-        put_u32(w, 0); // ext: v0
+        match &self.soroban_data {
+            None => put_u32(w, 0),
+            Some(d) => {
+                put_u32(w, 1);
+                d.write(w)?;
+            }
+        }
         Ok(())
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
-        let tx = Transaction {
+        Ok(Transaction {
             source_account: MuxedAccount::read(r)?,
             fee: r.u32()?,
             seq_num: r.i64()?,
             cond: Preconditions::read(r)?,
             memo: Memo::read(r)?,
             operations: r.vec(MAX_OPERATIONS, Operation::read)?,
-        };
-        // ext v1 carries Soroban resources
-        match r.u32()? {
-            0 => Ok(tx),
-            _ => Err(Error::UnsupportedField),
-        }
+            soroban_data: match r.u32()? {
+                0 => None,
+                1 => Some(SorobanTransactionData::read(r)?),
+                _ => return Err(Error::InvalidData),
+            },
+        })
     }
 }
 
@@ -1266,6 +1605,127 @@ impl Xdr for TransactionV1Envelope {
     fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(TransactionV1Envelope {
             tx: Transaction::read(r)?,
+            signatures: read_signatures(r)?,
+        })
+    }
+}
+
+/// A legacy `TransactionV0` (before protocol 13): an ed25519 source, and
+/// time bounds as the only precondition.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct TransactionV0 {
+    /// The source account's ed25519 key.
+    pub source_account_ed25519: [u8; 32],
+    /// The total fee, in stroops.
+    pub fee: u32,
+    /// The sequence number.
+    pub seq_num: i64,
+    /// The time bounds.
+    pub time_bounds: Option<TimeBounds>,
+    /// The memo.
+    pub memo: Memo,
+    /// The operations (1 to 100).
+    pub operations: Vec<Operation>,
+}
+
+impl TransactionV0 {
+    /// The same transaction in the v1 form: a `KEY_TYPE_ED25519` source
+    /// and `PRECOND_NONE` or `PRECOND_TIME`.
+    pub fn to_v1(&self) -> Transaction {
+        Transaction {
+            source_account: MuxedAccount::Ed25519(self.source_account_ed25519),
+            fee: self.fee,
+            seq_num: self.seq_num,
+            cond: self
+                .time_bounds
+                .map_or(Preconditions::None, Preconditions::Time),
+            memo: self.memo.clone(),
+            operations: self.operations.clone(),
+            soroban_data: None,
+        }
+    }
+
+    /// The transaction hash on the network of `network_id`. As in
+    /// stellar-core (`TransactionFrame::getContentsHash`), it is the hash
+    /// of the v1 form ([`to_v1`](Self::to_v1)): the signature base is
+    /// `network_id || ENVELOPE_TYPE_TX || KEY_TYPE_ED25519 (0) || tx_v0`,
+    /// whose bytes are those of the v1 transaction.
+    pub fn hash(&self, network_id: &[u8; 32]) -> Result<[u8; 32], Error> {
+        self.to_v1().hash(network_id)
+    }
+}
+
+impl Xdr for TransactionV0 {
+    fn write(&self, w: &mut Vec<u8>) -> Result<(), Error> {
+        check_len(self.operations.len(), MAX_OPERATIONS)?;
+        w.extend_from_slice(&self.source_account_ed25519);
+        put_u32(w, self.fee);
+        put_i64(w, self.seq_num);
+        put_option(w, &self.time_bounds, |w, t| t.write(w))?;
+        self.memo.write(w)?;
+        put_u32(w, self.operations.len() as u32);
+        for op in &self.operations {
+            op.write(w)?;
+        }
+        put_u32(w, 0); // ext: v0
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
+        let tx = TransactionV0 {
+            source_account_ed25519: r.array()?,
+            fee: r.u32()?,
+            seq_num: r.i64()?,
+            time_bounds: r.option(TimeBounds::read)?,
+            memo: Memo::read(r)?,
+            operations: r.vec(MAX_OPERATIONS, Operation::read)?,
+        };
+        read_ext_v0(r)?;
+        Ok(tx)
+    }
+}
+
+xdr_methods!(TransactionV0, "legacy v0 transaction");
+
+/// A `TransactionV0Envelope`: a legacy transaction and its signatures.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct TransactionV0Envelope {
+    /// The transaction.
+    pub tx: TransactionV0,
+    /// Its signatures (up to 20).
+    pub signatures: Vec<DecoratedSignature>,
+}
+
+impl TransactionV0Envelope {
+    /// An unsigned envelope.
+    pub fn new(tx: TransactionV0) -> Self {
+        TransactionV0Envelope {
+            tx,
+            signatures: Vec::new(),
+        }
+    }
+
+    /// The same envelope in the v1 form, with the same signatures (which
+    /// stay valid: the hash is the same).
+    pub fn to_v1(&self) -> TransactionV1Envelope {
+        TransactionV1Envelope {
+            tx: self.tx.to_v1(),
+            signatures: self.signatures.clone(),
+        }
+    }
+}
+
+impl Xdr for TransactionV0Envelope {
+    fn write(&self, w: &mut Vec<u8>) -> Result<(), Error> {
+        self.tx.write(w)?;
+        write_signatures(w, &self.signatures)
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(TransactionV0Envelope {
+            tx: TransactionV0::read(r)?,
             signatures: read_signatures(r)?,
         })
     }
@@ -1387,6 +1847,8 @@ pub enum TransactionEnvelope {
     Tx(TransactionV1Envelope),
     /// `ENVELOPE_TYPE_TX_FEE_BUMP`.
     FeeBump(FeeBumpTransactionEnvelope),
+    /// `ENVELOPE_TYPE_TX_V0`: a legacy transaction.
+    TxV0(TransactionV0Envelope),
 }
 
 impl TransactionEnvelope {
@@ -1396,6 +1858,7 @@ impl TransactionEnvelope {
         match self {
             TransactionEnvelope::Tx(e) => e.tx.hash(network_id),
             TransactionEnvelope::FeeBump(e) => e.tx.hash(network_id),
+            TransactionEnvelope::TxV0(e) => e.tx.hash(network_id),
         }
     }
 
@@ -1405,6 +1868,7 @@ impl TransactionEnvelope {
         match self {
             TransactionEnvelope::Tx(e) => &e.signatures,
             TransactionEnvelope::FeeBump(e) => &e.signatures,
+            TransactionEnvelope::TxV0(e) => &e.signatures,
         }
     }
 
@@ -1414,6 +1878,12 @@ impl TransactionEnvelope {
         match self {
             TransactionEnvelope::Tx(e) => e.sign(network_id, seed),
             TransactionEnvelope::FeeBump(e) => e.sign(network_id, seed),
+            TransactionEnvelope::TxV0(e) => {
+                let hash = e.tx.hash(network_id)?;
+                check_len(e.signatures.len() + 1, MAX_SIGNATURES)?;
+                e.signatures.push(super::sign_hash(seed, &hash));
+                Ok(())
+            }
         }
     }
 }
@@ -1429,6 +1899,10 @@ impl Xdr for TransactionEnvelope {
                 put_u32(w, ENVELOPE_TYPE_TX_FEE_BUMP);
                 e.write(w)
             }
+            TransactionEnvelope::TxV0(e) => {
+                put_u32(w, ENVELOPE_TYPE_TX_V0);
+                e.write(w)
+            }
         }
     }
 
@@ -1438,7 +1912,7 @@ impl Xdr for TransactionEnvelope {
             ENVELOPE_TYPE_TX_FEE_BUMP => Ok(TransactionEnvelope::FeeBump(
                 FeeBumpTransactionEnvelope::read(r)?,
             )),
-            // ENVELOPE_TYPE_TX_V0 (pre-protocol 13) included
+            ENVELOPE_TYPE_TX_V0 => Ok(TransactionEnvelope::TxV0(TransactionV0Envelope::read(r)?)),
             _ => Err(Error::UnsupportedTxType),
         }
     }

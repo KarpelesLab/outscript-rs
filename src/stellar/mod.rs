@@ -9,11 +9,15 @@
 //! - Signing, without a heap: the [`network_id`] of a passphrase, the
 //!   [`transaction_hash`] of a transaction's XDR (the SHA-256 of the
 //!   signature base `network id || envelope type || tx`), and
-//!   [`DecoratedSignature`]s with their 4-byte hints.
-//! - With `alloc`, `xdr`: `TransactionEnvelope` (`ENVELOPE_TYPE_TX` and
-//!   `ENVELOPE_TYPE_TX_FEE_BUMP`) with its transaction, preconditions,
-//!   memo and the classic payment, trust line, offer and sponsorship
-//!   operations, encoded and decoded byte for byte, in binary or base64.
+//!   [`DecoratedSignature`]s with their 4-byte hints, including those of
+//!   signed-payload signers ([`sign_payload`], [`signed_payload_hint`]).
+//! - With `alloc`, `xdr`: `TransactionEnvelope` (`ENVELOPE_TYPE_TX`,
+//!   `ENVELOPE_TYPE_TX_FEE_BUMP` and the legacy `ENVELOPE_TYPE_TX_V0`)
+//!   with its transaction, preconditions, memo, every operation (classic
+//!   and Soroban: contract calls with their `SCVal` arguments and
+//!   authorization entries, uploads, deployments, TTL extension and
+//!   restoration) and the Soroban resources, encoded and decoded byte for
+//!   byte, in binary or base64.
 //!
 //! A Stellar account is an ed25519 key: an `S...` seed is the RFC 8032
 //! private key of [`crypto::ed25519`](crate::crypto::ed25519), and its
@@ -58,6 +62,9 @@ pub const MAINNET_PASSPHRASE: &str = "Public Global Stellar Network ; September 
 /// The passphrase of the SDF test network.
 pub const TESTNET_PASSPHRASE: &str = "Test SDF Network ; September 2015";
 
+/// `ENVELOPE_TYPE_TX_V0`: the tag of a legacy (pre-protocol 13)
+/// transaction envelope. Its transactions are signed as v1 ones.
+pub const ENVELOPE_TYPE_TX_V0: u32 = 0;
 /// `ENVELOPE_TYPE_TX`: the tag of a (v1) transaction's signature base.
 pub const ENVELOPE_TYPE_TX: u32 = 2;
 /// `ENVELOPE_TYPE_TX_FEE_BUMP`: the tag of a fee-bump transaction's
@@ -117,6 +124,47 @@ impl DecoratedSignature {
         };
         self.hint == signature_hint(pubkey) && ed25519::verify(pubkey, hash, sig)
     }
+}
+
+impl DecoratedSignature {
+    /// Whether this satisfies a signed-payload signer (CAP-40): the hint
+    /// must be [`signed_payload_hint`] and the signature the key's ed25519
+    /// signature of the payload itself (not of a transaction hash).
+    pub fn verify_payload(&self, signer: &SignedPayload) -> bool {
+        let Ok(sig) = <&[u8; 64]>::try_from(self.signature()) else {
+            return false;
+        };
+        self.hint == signed_payload_hint(signer)
+            && ed25519::verify(&signer.ed25519, signer.payload(), sig)
+    }
+}
+
+/// The hint of a signature for a signed-payload signer (CAP-40): the last 4
+/// bytes of its key XOR the last 4 bytes of its payload. A payload of under
+/// 4 bytes is taken whole and zero padded at the end, as stellar-core's
+/// `getHint` (`src/transactions/SignatureUtils.cpp`, commit
+/// `56c259d231cfbde10e1101f0303ca1be3bb27007`) and js-stellar-base's
+/// `Keypair.signPayloadDecorated` (`src/keypair.js`, commit
+/// `6ad55f781139898ade2bbb54987c268af0d6ecb6`) both do: the payload `01 02`
+/// gives `01 02 00 00`.
+pub fn signed_payload_hint(signer: &SignedPayload) -> [u8; 4] {
+    let p = signer.payload();
+    let tail = &p[p.len().saturating_sub(4)..];
+    let mut hint = signature_hint(&signer.ed25519);
+    for (h, b) in hint.iter_mut().zip(tail) {
+        *h ^= b;
+    }
+    hint
+}
+
+/// Signs the payload of a signed-payload signer (CAP-40) with its ed25519
+/// seed, with the [`signed_payload_hint`]. The payload is signed as is; the
+/// signature goes on a transaction with that signer (or an extra-signers
+/// precondition) beside the usual ones.
+pub fn sign_payload(seed: &[u8; 32], payload: &[u8]) -> Result<DecoratedSignature, Error> {
+    let signer = SignedPayload::new(ed25519::public_from_seed(seed), payload)?;
+    let sig = ed25519::sign(seed, payload);
+    DecoratedSignature::new(signed_payload_hint(&signer), &sig)
 }
 
 /// Signs a transaction hash (see [`transaction_hash`]) with an ed25519

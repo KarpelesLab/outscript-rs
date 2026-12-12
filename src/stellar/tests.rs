@@ -477,6 +477,36 @@ fn network_ids_and_signing() {
     assert!(DecoratedSignature::new([0; 4], &[0; 65]).is_err());
 }
 
+/// js-stellar-base `test/unit/keypair_test.js` (commit
+/// 6ad55f781139898ade2bbb54987c268af0d6ecb6, "returning the correct
+/// hints", generated with the Go SDK): a short payload's hint is zero padded
+/// at the end. (Its empty-payload case is not a valid CAP-40 signer.)
+#[test]
+fn signed_payload_hints() {
+    let StrKey::Seed(seed) = "SDVSYBKP7ESCODJSNGVDNXAJB63NPS5GQXSBZXLNT2Y4YVUJCFZWODGJ"
+        .parse()
+        .unwrap()
+    else {
+        panic!("not a seed")
+    };
+    let public = ed25519::public_from_seed(&seed);
+    assert_eq!(signature_hint(&public), [8, 170, 203, 16]);
+    for (data, hint) in [
+        (&[1u8, 2, 3, 4, 5, 6][..], [11u8, 174, 206, 22]),
+        (&[1, 2][..], [9, 168, 203, 16]),
+    ] {
+        let signer = SignedPayload::new(public, data).unwrap();
+        assert_eq!(signed_payload_hint(&signer), hint);
+        let sig = sign_payload(&seed, data).unwrap();
+        assert_eq!(sig.hint, hint);
+        assert_eq!(sig.signature(), &ed25519::sign(&seed, data)[..]);
+        assert!(sig.verify_payload(&signer));
+        let other = SignedPayload::new(public, &[9, 9]).unwrap();
+        assert!(!sig.verify_payload(&other));
+    }
+    assert_eq!(sign_payload(&seed, &[]), Err(Error::InvalidLength));
+}
+
 // --- XDR ---
 
 #[cfg(feature = "alloc")]
@@ -600,6 +630,11 @@ mod xdr_tests {
                 TransactionEnvelope::Tx(e) => {
                     assert!(v.inner_hash.is_none());
                     check_signatures(&e.signatures, &candidates(&e.tx), &env.hash(&net).unwrap());
+                }
+                TransactionEnvelope::TxV0(e) => {
+                    assert!(v.inner_hash.is_none());
+                    let v1 = e.tx.to_v1();
+                    check_signatures(&e.signatures, &candidates(&v1), &env.hash(&net).unwrap());
                 }
                 TransactionEnvelope::FeeBump(e) => {
                     let inner = &e.tx.inner_tx;
@@ -890,6 +925,340 @@ mod xdr_tests {
         assert!(Memo::text(&"x".repeat(29)).is_err());
     }
 
+    fn round_trip_op(body: OperationBody) {
+        let seed = [5u8; 32];
+        let source = MuxedAccount::Ed25519(ed25519::public_from_seed(&seed));
+        let mut tx = Transaction::new(source, 1000, 77);
+        tx.operations.push(Operation::new(body));
+        let net = network_id(TESTNET_PASSPHRASE);
+        let mut env = TransactionEnvelope::Tx(TransactionV1Envelope::new(tx));
+        env.sign(&net, &seed).unwrap();
+        let bytes = env.to_xdr().unwrap();
+        let back = TransactionEnvelope::from_xdr(&bytes).unwrap();
+        assert_eq!(back, env);
+        assert!(back.signatures()[0].verify(&source.ed25519(), &back.hash(&net).unwrap()));
+    }
+
+    /// Every classic operation added here, built and round-tripped.
+    #[test]
+    fn classic_operations() {
+        let a = [3u8; 32];
+        let usd = Asset::credit("USD", a).unwrap();
+        let mut so = SetOptionsOp::new();
+        so.home_domain = Some(b"example.com".to_vec());
+        so.master_weight = Some(1);
+        so.signer = Some(Signer::new(
+            SignerKey::Ed25519SignedPayload(SignedPayload::new(a, &[1, 2, 3]).unwrap()),
+            1,
+        ));
+        let pred = ClaimPredicate::And(vec![
+            ClaimPredicate::Not(Some(Box::new(ClaimPredicate::BeforeRelativeTime(60)))),
+            ClaimPredicate::Or(vec![
+                ClaimPredicate::Unconditional,
+                ClaimPredicate::BeforeAbsoluteTime(1_800_000_000),
+            ]),
+        ]);
+        for body in [
+            OperationBody::SetOptions(so),
+            OperationBody::AllowTrust {
+                trustor: a,
+                asset: AssetCode::Alphanum4(*b"USD\0"),
+                authorize: 1,
+            },
+            OperationBody::Inflation,
+            OperationBody::ManageData {
+                data_name: b"config".to_vec(),
+                data_value: Some(vec![1; 64]),
+            },
+            OperationBody::ManageData {
+                data_name: b"gone".to_vec(),
+                data_value: None,
+            },
+            OperationBody::CreateClaimableBalance {
+                asset: usd,
+                amount: 5,
+                claimants: vec![Claimant::new(a, pred)],
+            },
+            OperationBody::ClaimClaimableBalance {
+                balance_id: [7; 32],
+            },
+            OperationBody::RevokeSponsorship(RevokeSponsorship::LedgerEntry(
+                LedgerKey::TrustLine {
+                    account_id: a,
+                    asset: TrustLineAsset::PoolShare([8; 32]),
+                },
+            )),
+            OperationBody::RevokeSponsorship(RevokeSponsorship::Signer {
+                account_id: a,
+                signer_key: SignerKey::HashX([9; 32]),
+            }),
+            OperationBody::Clawback {
+                asset: usd,
+                from: MuxedAccount::Muxed { id: 4, ed25519: a },
+                amount: 10,
+            },
+            OperationBody::ClawbackClaimableBalance {
+                balance_id: [7; 32],
+            },
+            OperationBody::SetTrustLineFlags {
+                trustor: a,
+                asset: usd,
+                clear_flags: 1,
+                set_flags: 2,
+            },
+            OperationBody::LiquidityPoolDeposit {
+                liquidity_pool_id: [8; 32],
+                max_amount_a: 100,
+                max_amount_b: 200,
+                min_price: Price { n: 1, d: 3 },
+                max_price: Price { n: 1, d: 1 },
+            },
+            OperationBody::LiquidityPoolWithdraw {
+                liquidity_pool_id: [8; 32],
+                amount: 50,
+                min_amount_a: 1,
+                min_amount_b: 2,
+            },
+        ] {
+            round_trip_op(body);
+        }
+        // bounds: a 65-byte data value, 11 claimants, 3 predicates
+        let mut tx = Transaction::new(MuxedAccount::Ed25519(a), 100, 1);
+        tx.operations
+            .push(Operation::new(OperationBody::ManageData {
+                data_name: b"x".to_vec(),
+                data_value: Some(vec![0; 65]),
+            }));
+        assert_eq!(tx.to_xdr(), Err(Error::TooLarge));
+        tx.operations[0] = Operation::new(OperationBody::CreateClaimableBalance {
+            asset: Asset::Native,
+            amount: 1,
+            claimants: vec![Claimant::new(a, ClaimPredicate::Unconditional); 11],
+        });
+        assert_eq!(tx.to_xdr(), Err(Error::TooLarge));
+    }
+
+    /// Soroban: an invocation with every kind of `SCVal`, authorization
+    /// entries, uploads and deployments, footprints of every ledger key,
+    /// and the transaction data.
+    #[test]
+    fn soroban_operations() {
+        let c = ScAddress::Contract([1; 32]);
+        let acct = ScAddress::Account([2; 32]);
+        let every = vec![
+            ScVal::Bool(true),
+            ScVal::Void,
+            ScVal::Error(ScError::Contract(7)),
+            ScVal::Error(ScError::Host {
+                error_type: 9,
+                code: 3,
+            }),
+            ScVal::U32(1),
+            ScVal::I32(-1),
+            ScVal::U64(2),
+            ScVal::I64(-2),
+            ScVal::Timepoint(3),
+            ScVal::Duration(4),
+            ScVal::U128(u128::MAX),
+            ScVal::I128(-5),
+            ScVal::U256([6; 32]),
+            ScVal::I256([0xff; 32]),
+            ScVal::Bytes(vec![1, 2, 3]),
+            ScVal::String(b"hello".to_vec()),
+            ScVal::symbol("transfer").unwrap(),
+            ScVal::Vec(None),
+            ScVal::Map(Some(vec![ScMapEntry::new(
+                ScVal::symbol("k").unwrap(),
+                ScVal::vec(vec![ScVal::Void]),
+            )])),
+            ScVal::Address(acct),
+            ScVal::Address(ScAddress::MuxedAccount {
+                id: 9,
+                ed25519: [2; 32],
+            }),
+            ScVal::Address(ScAddress::ClaimableBalance([3; 32])),
+            ScVal::Address(ScAddress::LiquidityPool([4; 32])),
+            ScVal::Address(ScAddress::MuxedContract {
+                id: 1,
+                contract_id: [1; 32],
+            }),
+            ScVal::ContractInstance(ScContractInstance::new(ContractExecutable::StellarAsset)),
+            ScVal::LedgerKeyContractInstance,
+            ScVal::LedgerKeyNonce(-9),
+            ScVal::ExecutableTag(b"t".to_vec()),
+        ];
+        for v in &every {
+            assert_eq!(&ScVal::from_xdr(&v.to_xdr().unwrap()).unwrap(), v);
+        }
+        let call = InvokeContractArgs::new(c, "transfer", every.clone()).unwrap();
+        let mut creds = SorobanAddressCredentials::new(acct, 42, 1000);
+        creds.signature = ScVal::vec(vec![]);
+        let mut root =
+            SorobanAuthorizedInvocation::new(SorobanAuthorizedFunction::ContractFn(call.clone()));
+        root.sub_invocations.push(SorobanAuthorizedInvocation::new(
+            SorobanAuthorizedFunction::CreateContractHostFn(CreateContractArgs::new(
+                ContractIdPreimage::FromAsset(Asset::Native),
+                ContractExecutable::StellarAsset,
+            )),
+        ));
+        let mut op = InvokeHostFunctionOp::new(HostFunction::InvokeContract(call));
+        op.auth = vec![
+            SorobanAuthorizationEntry::new(SorobanCredentials::SourceAccount, root.clone()),
+            SorobanAuthorizationEntry::new(SorobanCredentials::Address(creds.clone()), root),
+            SorobanAuthorizationEntry::new(
+                SorobanCredentials::AddressWithDelegates {
+                    address_credentials: creds,
+                    delegates: vec![SorobanDelegateSignature::new(c, ScVal::Void)],
+                },
+                SorobanAuthorizedInvocation::new(
+                    SorobanAuthorizedFunction::CreateContractV2HostFn(CreateContractArgsV2::new(
+                        ContractIdPreimage::FromAddress {
+                            address: acct,
+                            salt: [5; 32],
+                        },
+                        ContractExecutable::Wasm([6; 32]),
+                        vec![ScVal::U32(1)],
+                    )),
+                ),
+            ),
+        ];
+        let keys = vec![
+            LedgerKey::Account {
+                account_id: [2; 32],
+            },
+            LedgerKey::TrustLine {
+                account_id: [2; 32],
+                asset: TrustLineAsset::Asset(Asset::credit("USDC", [3; 32]).unwrap()),
+            },
+            LedgerKey::Offer {
+                seller_id: [2; 32],
+                offer_id: 5,
+            },
+            LedgerKey::Data {
+                account_id: [2; 32],
+                data_name: b"n".to_vec(),
+            },
+            LedgerKey::ClaimableBalance {
+                balance_id: [3; 32],
+            },
+            LedgerKey::LiquidityPool {
+                liquidity_pool_id: [4; 32],
+            },
+            LedgerKey::ContractData {
+                contract: c,
+                key: ScVal::LedgerKeyContractInstance,
+                durability: ContractDataDurability::Persistent,
+            },
+            LedgerKey::ContractCode { hash: [6; 32] },
+            LedgerKey::ConfigSetting {
+                config_setting_id: 10,
+            },
+            LedgerKey::Ttl { key_hash: [7; 32] },
+        ];
+        for k in &keys {
+            assert_eq!(&LedgerKey::from_xdr(&k.to_xdr().unwrap()).unwrap(), k);
+        }
+        let mut res = SorobanResources::new();
+        res.footprint.read_only = keys.clone();
+        res.footprint.read_write = keys;
+        res.instructions = 1_000_000;
+        let mut data = SorobanTransactionData::new(res, 12345);
+        data.archived_soroban_entries = Some(vec![0, 2]);
+        assert_eq!(
+            SorobanTransactionData::from_xdr(&data.to_xdr().unwrap()).unwrap(),
+            data
+        );
+
+        for body in [
+            OperationBody::InvokeHostFunction(op),
+            OperationBody::InvokeHostFunction(InvokeHostFunctionOp::new(
+                HostFunction::UploadContractWasm(b"\0asm\x01\0\0\0".to_vec()),
+            )),
+            OperationBody::InvokeHostFunction(InvokeHostFunctionOp::new(
+                HostFunction::CreateContract(CreateContractArgs::new(
+                    ContractIdPreimage::FromAddress {
+                        address: acct,
+                        salt: [1; 32],
+                    },
+                    ContractExecutable::Wasm([2; 32]),
+                )),
+            )),
+            OperationBody::ExtendFootprintTtl { extend_to: 500_000 },
+            OperationBody::RestoreFootprint,
+        ] {
+            round_trip_op(body);
+        }
+
+        let mut tx = Transaction::new(MuxedAccount::Ed25519([2; 32]), 100, 1);
+        tx.operations
+            .push(Operation::new(OperationBody::RestoreFootprint));
+        tx.soroban_data = Some(data);
+        assert_eq!(Transaction::from_xdr(&tx.to_xdr().unwrap()).unwrap(), tx);
+
+        // strictness: a bad SCVal type, a symbol over 32 bytes, an unknown
+        // host error, a config setting id past the last
+        assert_eq!(ScVal::from_xdr(&[0, 0, 0, 23]), Err(Error::InvalidData));
+        assert!(ScVal::symbol(&"a".repeat(33)).is_err());
+        assert!(ScVal::symbol("a-b").is_err());
+        assert_eq!(
+            ScVal::from_xdr(&[0, 0, 0, 2, 0, 0, 0, 10, 0, 0, 0, 0]),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(
+            LedgerKey::from_xdr(&[0, 0, 0, 8, 0, 0, 0, 21]),
+            Err(Error::InvalidData)
+        );
+        // nesting: 128 levels decode, 129 do not
+        let mut deep = ScVal::Void;
+        for _ in 0..127 {
+            deep = ScVal::vec(vec![deep]);
+        }
+        let bytes = deep.to_xdr().unwrap();
+        assert_eq!(ScVal::from_xdr(&bytes).unwrap(), deep);
+        let deeper = ScVal::vec(vec![deep]).to_xdr().unwrap();
+        assert_eq!(ScVal::from_xdr(&deeper), Err(Error::TooLarge));
+        // a vector claiming more elements than the data holds fails before
+        // allocating them
+        assert_eq!(
+            ScVal::from_xdr(&[0, 0, 0, 16, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff]),
+            Err(Error::UnexpectedEof)
+        );
+    }
+
+    /// A v0 envelope hashes, and is signed, as its v1 form.
+    #[test]
+    fn v0_envelopes() {
+        let seed = [4u8; 32];
+        let public = ed25519::public_from_seed(&seed);
+        let mut tx = TransactionV0 {
+            source_account_ed25519: public,
+            fee: 100,
+            seq_num: 3,
+            time_bounds: Some(TimeBounds {
+                min_time: 1,
+                max_time: 2,
+            }),
+            memo: Memo::Id(5),
+            operations: vec![Operation::new(OperationBody::Inflation)],
+        };
+        let net = network_id(MAINNET_PASSPHRASE);
+        let v0 = tx.to_xdr().unwrap();
+        let v1 = tx.to_v1().to_xdr().unwrap();
+        // the v1 bytes are KEY_TYPE_ED25519 then the v0 bytes
+        assert_eq!(v1[..4], [0, 0, 0, 0]);
+        assert_eq!(v1[4..], v0[..]);
+        assert_eq!(tx.hash(&net).unwrap(), tx.to_v1().hash(&net).unwrap());
+        let mut env = TransactionEnvelope::TxV0(TransactionV0Envelope::new(tx.clone()));
+        env.sign(&net, &seed).unwrap();
+        let bytes = env.to_xdr().unwrap();
+        assert_eq!(bytes[..4], [0, 0, 0, 0]);
+        let back = TransactionEnvelope::from_xdr(&bytes).unwrap();
+        assert_eq!(back, env);
+        assert!(back.signatures()[0].verify(&public, &tx.hash(&net).unwrap()));
+        tx.time_bounds = None;
+        assert_eq!(tx.to_v1().cond, Preconditions::None);
+    }
+
     #[test]
     fn strict_decoding() {
         // a minimal transaction: source, fee, seq, no cond, text memo "a"
@@ -910,16 +1279,18 @@ mod xdr_tests {
         assert_eq!(Transaction::from_xdr(&bad), Err(Error::InvalidData));
         // an unknown operation type
         let mut bad = good.clone();
-        bad[75] = 24;
+        bad[75] = 99;
         assert_eq!(Transaction::from_xdr(&bad), Err(Error::UnsupportedField));
-        // a Soroban extension
+        // an unknown extension, and a Soroban one without its data
         let mut bad = good.clone();
         let n = bad.len();
+        bad[n - 1] = 2;
+        assert_eq!(Transaction::from_xdr(&bad), Err(Error::InvalidData));
         bad[n - 1] = 1;
-        assert_eq!(Transaction::from_xdr(&bad), Err(Error::UnsupportedField));
-        // a v0 envelope
+        assert_eq!(Transaction::from_xdr(&bad), Err(Error::UnexpectedEof));
+        // not a transaction envelope (ENVELOPE_TYPE_SCP)
         assert_eq!(
-            TransactionEnvelope::from_xdr(&[0; 4]),
+            TransactionEnvelope::from_xdr(&[0, 0, 0, 1]),
             Err(Error::UnsupportedTxType)
         );
     }
