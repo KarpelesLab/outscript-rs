@@ -519,7 +519,10 @@ mod type_tag;
 #[cfg(feature = "alloc")]
 pub(crate) use type_tag::decode_identifier;
 #[cfg(feature = "alloc")]
-pub use type_tag::{StructTag, TypeTag, is_valid_identifier};
+pub use type_tag::{
+    ABILITY_COPY, ABILITY_DROP, ABILITY_KEY, ABILITY_STORE, FunctionParamOrReturnTag, FunctionTag,
+    StructTag, TypeTag, is_valid_identifier,
+};
 
 #[cfg(test)]
 mod tests {
