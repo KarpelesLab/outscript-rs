@@ -18,7 +18,9 @@
 //! - The Aptos mainnet keyless transactions of `../testdata/mainnet.txt`,
 //!   signed through Google's key `9e7b714e8bfb4ef03bac2570eb322bfb7d686ee9`,
 //!   as archived by UnitVectorY-Labs/jwks-observer at
-//!   `a1ea6a5ad90e924a3cd9139a4a5a61a9e2e3ad59`.
+//!   `a1ea6a5ad90e924a3cd9139a4a5a61a9e2e3ad59`, under the mainnet keyless
+//!   configuration and verifying key of `../testdata/keyless-config.txt`
+//!   (fetched from the `0x1` resources).
 
 use super::*;
 use crate::aptos::PrivateKey;
@@ -345,6 +347,32 @@ fn verifying_keys_and_configuration() {
 }
 
 #[test]
+fn mainnet_configuration() {
+    let text = include_str!("../testdata/keyless-config.txt");
+    let mut l = text.lines().filter(|l| !l.starts_with('#'));
+    let (bcs, config_json, vk_json) = (l.next().unwrap(), l.next().unwrap(), l.next().unwrap());
+    let bcs = hex::decode(bcs).unwrap();
+    let config = Configuration::from_bcs(&bcs).unwrap();
+    assert_eq!(config, Configuration::mainnet());
+    assert_eq!(config.to_bcs(), bcs);
+    let tw = hex::encode(MAINNET_TRAINING_WHEELS_PUBKEY);
+    assert!(config_json.contains(&format!(r#""training_wheels_pubkey":{{"vec":["0x{tw}"]}}"#)));
+    // the on-chain verifying key is `Groth16VerificationKey::mainnet`
+    let vk = Groth16VerificationKey::mainnet();
+    let field = |name: &str, v: &[u8]| format!(r#""{name}":"0x{}""#, hex::encode(v));
+    assert!(vk_json.contains(&field("alpha_g1", &vk.alpha_g1)));
+    assert!(vk_json.contains(&field("beta_g2", &vk.beta_g2)));
+    assert!(vk_json.contains(&field("gamma_g2", &vk.gamma_g2)));
+    assert!(vk_json.contains(&field("delta_g2", &vk.delta_g2)));
+    let abc: Vec<_> = vk
+        .gamma_abc_g1
+        .iter()
+        .map(|p| format!(r#""0x{}""#, hex::encode(p)))
+        .collect();
+    assert!(vk_json.contains(&format!(r#""gamma_abc_g1":[{}]"#, abc.join(","))));
+}
+
+#[test]
 fn mainnet_transactions() {
     let google = [RsaJwk::new(
         "https://accounts.google.com",
@@ -355,8 +383,12 @@ fn mainnet_transactions() {
     )
     .unwrap()];
     let vk = Groth16VerificationKey::mainnet();
-    // the circuit's limits; the training-wheels key is not checked
-    let config = Configuration::new_for_devnet();
+    // the on-chain configuration, training wheels included
+    let config = Configuration::mainnet();
+    let mut no_tw = config.clone();
+    no_tw.training_wheels_pubkey = None;
+    let mut other_tw = config.clone();
+    other_tw.training_wheels_pubkey = Some(esk().public_key().to_vec());
     let mut seen = 0;
     for line in include_str!("../testdata/mainnet.txt").lines() {
         let mut it = line.split(' ');
@@ -376,6 +408,13 @@ fn mainnet_transactions() {
         assert_eq!(
             tx.verify_keyless(&KeylessVerifier::new(&[], &vk, &config, now)),
             Err(Error::MissingKey)
+        );
+        // the proof is co-signed by the mainnet training-wheels key only
+        tx.verify_keyless(&KeylessVerifier::new(&google, &vk, &no_tw, now))
+            .unwrap();
+        assert_eq!(
+            tx.verify_keyless(&KeylessVerifier::new(&google, &vk, &other_tw, now)),
+            Err(Error::InvalidSignature)
         );
         seen += 1;
     }

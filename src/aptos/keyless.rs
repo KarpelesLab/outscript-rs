@@ -50,6 +50,14 @@ pub const MAX_UID_KEY_BYTES: usize = 30;
 pub const MAX_UID_VAL_BYTES: usize = 330;
 /// The RSA modulus size the circuit takes, in bytes.
 pub const RSA_MODULUS_BYTES: usize = 256;
+/// The mainnet training-wheels ed25519 public key: the
+/// `training_wheels_pubkey` of `0x1::keyless_account::Configuration` at
+/// `0x1` (`https://api.mainnet.aptoslabs.com/v1/accounts/0x1/resource/
+/// 0x1::keyless_account::Configuration`, fetched 2026-12-13).
+pub const MAINNET_TRAINING_WHEELS_PUBKEY: [u8; 32] = [
+    0x13, 0x88, 0xde, 0x35, 0x8c, 0xf4, 0x70, 0x16, 0x96, 0xbd, 0x58, 0xed, 0x4b, 0x96, 0xe9, 0xd6,
+    0x70, 0xcb, 0xbb, 0x91, 0x4b, 0x88, 0x8b, 0xe1, 0xce, 0xda, 0x63, 0x74, 0xa3, 0x09, 0x8e, 0xd4,
+];
 
 fn salt_hash(salt: &[u8]) -> [u8; 32] {
     Sha3_256::digest(salt)
@@ -503,6 +511,23 @@ impl Configuration {
             max_signatures_per_txn: 3,
             max_exp_horizon_secs: 10_000_000,
             training_wheels_pubkey: None,
+            max_commited_epk_bytes: 3 * BYTES_PER_SCALAR as u16,
+            max_iss_val_bytes: 120,
+            max_extra_field_bytes: 350,
+            max_jwt_header_b64_bytes: 300,
+        }
+    }
+
+    /// The mainnet configuration, as `0x1::keyless_account::Configuration`
+    /// held it on 2026-12-13: no override `aud`, the circuit's limits and
+    /// the training-wheels key [`MAINNET_TRAINING_WHEELS_PUBKEY`]. The chain
+    /// may change it by governance.
+    pub fn mainnet() -> Self {
+        Configuration {
+            override_aud_vals: Vec::new(),
+            max_signatures_per_txn: 3,
+            max_exp_horizon_secs: 10_000_000,
+            training_wheels_pubkey: Some(MAINNET_TRAINING_WHEELS_PUBKEY.to_vec()),
             max_commited_epk_bytes: 3 * BYTES_PER_SCALAR as u16,
             max_iss_val_bytes: 120,
             max_extra_field_bytes: 350,
