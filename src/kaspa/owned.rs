@@ -142,6 +142,37 @@ impl KaspaUtxo {
 /// Its hashing serialization is [`to_bytes`](Self::to_bytes) and
 /// [`from_bytes`](Self::from_bytes); with `serde`, it also reads and writes
 /// the node's RPC JSON form.
+///
+#[cfg_attr(feature = "serde", doc = "```")]
+#[cfg_attr(not(feature = "serde"), doc = "```ignore")]
+/// use outscript::crypto::secp256k1::SecpPrivateKey;
+/// use outscript::kaspa::{
+///     self, KaspaInput, KaspaOutput, KaspaTx, KaspaUtxo, Outpoint, Prefix, ScriptPublicKey,
+///     SigHashType,
+/// };
+///
+/// let key = SecpPrivateKey::from_bytes(&[7u8; 32])?;
+/// let me = kaspa::p2pk_address(Prefix::Mainnet, &key);
+/// let to: kaspa::KaspaAddress =
+///     "kaspa:qpauqsvk7yf9unexwmxsnmg547mhyga37csh0kj53q6xxgl24ydxjsgzthw5j".parse()?;
+///
+/// // spend 2 KAS held by `me`: 1.5 KAS to `to`, the rest back minus the fee
+/// let utxos = vec![KaspaUtxo::new(200_000_000, ScriptPublicKey::from_address(&me))];
+/// let mut tx = KaspaTx::new(
+///     0,
+///     vec![KaspaInput::new(Outpoint::new([0x11; 32], 0))],
+///     vec![
+///         KaspaOutput::new(150_000_000, ScriptPublicKey::from_address(&to)),
+///         KaspaOutput::new(49_990_000, ScriptPublicKey::from_address(&me)),
+///     ],
+/// );
+/// assert_eq!(tx.sign(&utxos, &key, SigHashType::ALL)?, 1);
+/// tx.verify(&utxos)?;
+/// let id = tx.id();
+/// let json = tx.to_json(); // rusty-kaspa's RpcTransaction form
+/// assert_eq!(KaspaTx::from_json(&json)?.id(), id);
+/// # Ok::<(), outscript::Error>(())
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct KaspaTx {
