@@ -4,13 +4,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use super::amount::{hex_to_slice, parse_drops, parse_mpt_value};
+use super::body::TX_TYPES;
 use super::tx::{
-    F, T_ACCOUNT, T_AMOUNT, T_ARRAY, T_BLOB, T_HASH128, T_HASH256, T_OBJECT, T_PATHSET, T_UINT8,
-    T_UINT16, T_UINT32, TX_TYPES, V,
+    F, T_ACCOUNT, T_AMOUNT, T_ARRAY, T_BLOB, T_HASH128, T_HASH192, T_HASH256, T_ISSUE, T_OBJECT,
+    T_PATHSET, T_UINT8, T_UINT16, T_UINT32, T_UINT64, T_VECTOR256, V,
 };
 use super::{
-    AccountId, Currency, IouValue, IssuedAmount, MptAmount, XrpAmount, XrpPathStep, XrpTx,
-    address_from_str, address_to_string,
+    AccountId, Currency, IouValue, IssuedAmount, MptAmount, XAddress, XrpAmount, XrpIssue,
+    XrpPathStep, XrpTx, address_from_str, address_to_string,
 };
 use crate::Error;
 use crate::prelude::*;
@@ -102,6 +103,64 @@ pub(super) fn amount_from_json(v: &Value) -> Result<XrpAmount, Error> {
     }
 }
 
+/// The `UInt64` fields ripple-binary-codec writes in base 10 (its
+/// `BASE10_AMOUNT_FIELDS`); the others are 16 hex digits.
+fn is_base10_u64(f: F) -> bool {
+    f == F::MaximumAmount
+}
+
+fn uint64_from_json(f: F, v: &Value) -> Result<u64, Error> {
+    if let Some(x) = v.as_u64() {
+        return Ok(x);
+    }
+    let s = v.as_str().ok_or(Error::InvalidData)?;
+    let ok = if is_base10_u64(f) {
+        (1..=20).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit())
+    } else {
+        (1..=16).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit())
+    };
+    if !ok {
+        return Err(Error::InvalidData);
+    }
+    let radix = if is_base10_u64(f) { 10 } else { 16 };
+    u64::from_str_radix(s, radix).map_err(|_| Error::InvalidData)
+}
+
+fn issue_to_json(i: &XrpIssue) -> Value {
+    let mut m = Map::new();
+    match i {
+        XrpIssue::Mpt(id) => {
+            m.insert("mpt_issuance_id".into(), hex_upper(id).into());
+        }
+        XrpIssue::Issued { currency, issuer } => {
+            m.insert("currency".into(), currency.to_string().into());
+            m.insert("issuer".into(), address_to_string(issuer).into());
+        }
+        XrpIssue::Xrp => {
+            m.insert("currency".into(), "XRP".into());
+        }
+    }
+    Value::Object(m)
+}
+
+fn issue_from_json(v: &Value) -> Result<XrpIssue, Error> {
+    let m = v.as_object().ok_or(Error::InvalidData)?;
+    match (
+        m.len(),
+        m.get("currency"),
+        m.get("issuer"),
+        m.get("mpt_issuance_id"),
+    ) {
+        (1, Some(c), None, None) if currency(c)?.is_xrp() => Ok(XrpIssue::Xrp),
+        (2, Some(c), Some(i), None) => Ok(XrpIssue::Issued {
+            currency: currency(c)?,
+            issuer: account(i)?,
+        }),
+        (1, None, None, Some(id)) => Ok(XrpIssue::Mpt(hex_array(id)?)),
+        _ => Err(Error::InvalidData),
+    }
+}
+
 fn object_to_json(fields: &[(F, V)]) -> Map<String, Value> {
     let mut m = Map::new();
     for (k, v) in fields {
@@ -119,8 +178,13 @@ fn value_to_json(f: F, v: &V) -> Value {
             .map_or_else(|| (*t).into(), |e| e.1.into()),
         V::U16(x) => (*x).into(),
         V::U32(x) => (*x).into(),
+        V::U64(x) if is_base10_u64(f) => x.to_string().into(),
+        V::U64(x) => hex_upper(&x.to_be_bytes()).into(),
         V::H128(h) => hex_upper(h).into(),
+        V::H192(h) => hex_upper(h).into(),
         V::H256(h) => hex_upper(h).into(),
+        V::Vector256(hs) => Value::Array(hs.iter().map(|h| hex_upper(h).into()).collect()),
+        V::Issue(i) => issue_to_json(i),
         V::Amount(a) => amount_to_json(a),
         V::Blob(b) => hex_upper(b).into(),
         V::Account(a) => address_to_string(a).into(),
@@ -186,6 +250,25 @@ fn object_from_json(m: &Map<String, Value>, top: bool) -> Result<Vec<(F, V)>, Er
             continue;
         }
         let f = F::from_name(name).ok_or(Error::UnsupportedField)?;
+        if f.type_code() == T_ACCOUNT
+            && let Some(x) = v.as_str().and_then(|s| s.parse::<XAddress>().ok())
+        {
+            // ripple-binary-codec's `handleXAddress`: the tag moves to the
+            // account's tag field, which must not also be given
+            fields.push((f, V::Account(x.account)));
+            if let Some(tag) = x.tag {
+                let t = match f {
+                    F::Account => F::SourceTag,
+                    F::Destination => F::DestinationTag,
+                    _ => return Err(Error::InvalidAddress),
+                };
+                if m.contains_key(t.name()) {
+                    return Err(Error::InvalidData);
+                }
+                fields.push((t, V::U32(tag)));
+            }
+            continue;
+        }
         fields.push((f, value_from_json(f, v)?));
     }
     Ok(fields)
@@ -204,8 +287,18 @@ fn value_from_json(f: F, v: &Value) -> Result<V, Error> {
         }
         T_UINT16 => V::U16(uint(v)?),
         T_UINT32 => V::U32(uint(v)?),
+        T_UINT64 => V::U64(uint64_from_json(f, v)?),
         T_HASH128 => V::H128(hex_array(v)?),
+        T_HASH192 => V::H192(hex_array(v)?),
         T_HASH256 => V::H256(hex_array(v)?),
+        T_VECTOR256 => V::Vector256(
+            v.as_array()
+                .ok_or(Error::InvalidData)?
+                .iter()
+                .map(hex_array)
+                .collect::<Result<_, _>>()?,
+        ),
+        T_ISSUE => V::Issue(issue_from_json(v)?),
         T_AMOUNT => V::Amount(amount_from_json(v)?),
         T_BLOB => V::Blob(hex_vec(v)?),
         T_ACCOUNT => V::Account(account(v)?),
@@ -254,6 +347,18 @@ fn value_from_json(f: F, v: &Value) -> Result<V, Error> {
         }
         _ => unreachable!("every listed type is handled"),
     })
+}
+
+/// The JSON form of some fields.
+#[cfg(test)]
+pub(super) fn fields_to_json(fields: &[(F, V)]) -> Value {
+    Value::Object(object_to_json(fields))
+}
+
+/// Some fields from their JSON form.
+#[cfg(test)]
+pub(super) fn fields_from_json(v: &Value) -> Result<Vec<(F, V)>, Error> {
+    object_from_json(v.as_object().ok_or(Error::InvalidData)?, true)
 }
 
 impl XrpTx {

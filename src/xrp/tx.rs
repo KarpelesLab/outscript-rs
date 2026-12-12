@@ -1,6 +1,7 @@
 //! XRPL transactions in rippled's canonical binary form.
 
-use super::amount::{Currency, IssuedAmount, XrpAmount};
+use super::amount::{Currency, IssuedAmount, XrpAmount, XrpIssue};
+use super::body::{XrpAccountSet, XrpPayment, XrpTrustSet, XrpTxBody};
 use super::{
     AccountId, PREFIX_TX_ID, PREFIX_TX_MULTISIGN, PREFIX_TX_SIGN, XrpPrivateKey, sha512_half,
     verify,
@@ -11,6 +12,7 @@ use crate::prelude::*;
 // Type codes (`definitions.json` TYPES).
 pub(super) const T_UINT16: u8 = 1;
 pub(super) const T_UINT32: u8 = 2;
+pub(super) const T_UINT64: u8 = 3;
 pub(super) const T_HASH128: u8 = 4;
 pub(super) const T_HASH256: u8 = 5;
 pub(super) const T_AMOUNT: u8 = 6;
@@ -20,90 +22,209 @@ pub(super) const T_OBJECT: u8 = 14;
 pub(super) const T_ARRAY: u8 = 15;
 pub(super) const T_UINT8: u8 = 16;
 pub(super) const T_PATHSET: u8 = 18;
+pub(super) const T_VECTOR256: u8 = 19;
+pub(super) const T_HASH192: u8 = 21;
+pub(super) const T_ISSUE: u8 = 24;
 
 /// The fields this module knows, with their JSON names, type codes and
-/// field codes (`definitions.json` FIELDS).
+/// field codes: `definitions.json` FIELDS of ripple-binary-codec at xrpl.js
+/// commit `0797aa3586968121e34aa7dd20dec3607c44645c`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum F {
     TransactionType,
+    SignerWeight,
+    TransferFee,
+    TradingFee,
     NetworkId,
     Flags,
     SourceTag,
     Sequence,
+    Expiration,
     TransferRate,
+    WalletSize,
     DestinationTag,
     QualityIn,
     QualityOut,
+    OfferSequence,
     LastLedgerSequence,
     SetFlag,
     ClearFlag,
+    SignerQuorum,
+    CancelAfter,
+    FinishAfter,
+    SettleDelay,
+    TicketCount,
     TicketSequence,
+    NfTokenTaxon,
+    MaximumAmount,
     EmailHash,
     WalletLocator,
     AccountTxnId,
+    NfTokenId,
     InvoiceId,
+    Channel,
+    CheckId,
+    NfTokenBuyOffer,
+    NfTokenSellOffer,
+    DomainId,
     Amount,
+    Balance,
     LimitAmount,
+    TakerPays,
+    TakerGets,
     Fee,
     SendMax,
     DeliverMin,
+    Amount2,
+    BidMin,
+    BidMax,
+    NfTokenBrokerFee,
+    LpTokenOut,
+    LpTokenIn,
+    EPrice,
+    PublicKey,
     MessageKey,
     SigningPubKey,
     TxnSignature,
+    Uri,
+    Signature,
     Domain,
     MemoType,
     MemoData,
     MemoFormat,
+    Fulfillment,
+    Condition,
+    MpTokenMetadata,
+    CredentialType,
     Account,
+    Owner,
     Destination,
+    Issuer,
+    Authorize,
+    Unauthorize,
+    RegularKey,
     NfTokenMinter,
+    Holder,
     Memo,
+    SignerEntry,
     Signer,
+    AuthAccount,
+    Credential,
     Signers,
+    SignerEntries,
     Memos,
+    AuthAccounts,
+    AuthorizeCredentials,
+    UnauthorizeCredentials,
+    AssetScale,
     TickSize,
     Paths,
+    NfTokenOffers,
+    CredentialIds,
+    MpTokenIssuanceId,
+    Asset,
+    Asset2,
 }
 
 pub(super) const FIELDS: &[(F, &str, u8, u8)] = &[
     (F::TransactionType, "TransactionType", T_UINT16, 2),
+    (F::SignerWeight, "SignerWeight", T_UINT16, 3),
+    (F::TransferFee, "TransferFee", T_UINT16, 4),
+    (F::TradingFee, "TradingFee", T_UINT16, 5),
     (F::NetworkId, "NetworkID", T_UINT32, 1),
     (F::Flags, "Flags", T_UINT32, 2),
     (F::SourceTag, "SourceTag", T_UINT32, 3),
     (F::Sequence, "Sequence", T_UINT32, 4),
+    (F::Expiration, "Expiration", T_UINT32, 10),
     (F::TransferRate, "TransferRate", T_UINT32, 11),
+    (F::WalletSize, "WalletSize", T_UINT32, 12),
     (F::DestinationTag, "DestinationTag", T_UINT32, 14),
     (F::QualityIn, "QualityIn", T_UINT32, 20),
     (F::QualityOut, "QualityOut", T_UINT32, 21),
+    (F::OfferSequence, "OfferSequence", T_UINT32, 25),
     (F::LastLedgerSequence, "LastLedgerSequence", T_UINT32, 27),
     (F::SetFlag, "SetFlag", T_UINT32, 33),
     (F::ClearFlag, "ClearFlag", T_UINT32, 34),
+    (F::SignerQuorum, "SignerQuorum", T_UINT32, 35),
+    (F::CancelAfter, "CancelAfter", T_UINT32, 36),
+    (F::FinishAfter, "FinishAfter", T_UINT32, 37),
+    (F::SettleDelay, "SettleDelay", T_UINT32, 39),
+    (F::TicketCount, "TicketCount", T_UINT32, 40),
     (F::TicketSequence, "TicketSequence", T_UINT32, 41),
+    (F::NfTokenTaxon, "NFTokenTaxon", T_UINT32, 42),
+    (F::MaximumAmount, "MaximumAmount", T_UINT64, 24),
     (F::EmailHash, "EmailHash", T_HASH128, 1),
     (F::WalletLocator, "WalletLocator", T_HASH256, 7),
     (F::AccountTxnId, "AccountTxnID", T_HASH256, 9),
+    (F::NfTokenId, "NFTokenID", T_HASH256, 10),
     (F::InvoiceId, "InvoiceID", T_HASH256, 17),
+    (F::Channel, "Channel", T_HASH256, 22),
+    (F::CheckId, "CheckID", T_HASH256, 24),
+    (F::NfTokenBuyOffer, "NFTokenBuyOffer", T_HASH256, 28),
+    (F::NfTokenSellOffer, "NFTokenSellOffer", T_HASH256, 29),
+    (F::DomainId, "DomainID", T_HASH256, 34),
     (F::Amount, "Amount", T_AMOUNT, 1),
+    (F::Balance, "Balance", T_AMOUNT, 2),
     (F::LimitAmount, "LimitAmount", T_AMOUNT, 3),
+    (F::TakerPays, "TakerPays", T_AMOUNT, 4),
+    (F::TakerGets, "TakerGets", T_AMOUNT, 5),
     (F::Fee, "Fee", T_AMOUNT, 8),
     (F::SendMax, "SendMax", T_AMOUNT, 9),
     (F::DeliverMin, "DeliverMin", T_AMOUNT, 10),
+    (F::Amount2, "Amount2", T_AMOUNT, 11),
+    (F::BidMin, "BidMin", T_AMOUNT, 12),
+    (F::BidMax, "BidMax", T_AMOUNT, 13),
+    (F::NfTokenBrokerFee, "NFTokenBrokerFee", T_AMOUNT, 19),
+    (F::LpTokenOut, "LPTokenOut", T_AMOUNT, 25),
+    (F::LpTokenIn, "LPTokenIn", T_AMOUNT, 26),
+    (F::EPrice, "EPrice", T_AMOUNT, 27),
+    (F::PublicKey, "PublicKey", T_BLOB, 1),
     (F::MessageKey, "MessageKey", T_BLOB, 2),
     (F::SigningPubKey, "SigningPubKey", T_BLOB, 3),
     (F::TxnSignature, "TxnSignature", T_BLOB, 4),
+    (F::Uri, "URI", T_BLOB, 5),
+    (F::Signature, "Signature", T_BLOB, 6),
     (F::Domain, "Domain", T_BLOB, 7),
     (F::MemoType, "MemoType", T_BLOB, 12),
     (F::MemoData, "MemoData", T_BLOB, 13),
     (F::MemoFormat, "MemoFormat", T_BLOB, 14),
+    (F::Fulfillment, "Fulfillment", T_BLOB, 16),
+    (F::Condition, "Condition", T_BLOB, 17),
+    (F::MpTokenMetadata, "MPTokenMetadata", T_BLOB, 30),
+    (F::CredentialType, "CredentialType", T_BLOB, 31),
     (F::Account, "Account", T_ACCOUNT, 1),
+    (F::Owner, "Owner", T_ACCOUNT, 2),
     (F::Destination, "Destination", T_ACCOUNT, 3),
+    (F::Issuer, "Issuer", T_ACCOUNT, 4),
+    (F::Authorize, "Authorize", T_ACCOUNT, 5),
+    (F::Unauthorize, "Unauthorize", T_ACCOUNT, 6),
+    (F::RegularKey, "RegularKey", T_ACCOUNT, 8),
     (F::NfTokenMinter, "NFTokenMinter", T_ACCOUNT, 9),
+    (F::Holder, "Holder", T_ACCOUNT, 11),
     (F::Memo, "Memo", T_OBJECT, 10),
+    (F::SignerEntry, "SignerEntry", T_OBJECT, 11),
     (F::Signer, "Signer", T_OBJECT, 16),
+    (F::AuthAccount, "AuthAccount", T_OBJECT, 27),
+    (F::Credential, "Credential", T_OBJECT, 33),
     (F::Signers, "Signers", T_ARRAY, 3),
+    (F::SignerEntries, "SignerEntries", T_ARRAY, 4),
     (F::Memos, "Memos", T_ARRAY, 9),
+    (F::AuthAccounts, "AuthAccounts", T_ARRAY, 25),
+    (F::AuthorizeCredentials, "AuthorizeCredentials", T_ARRAY, 26),
+    (
+        F::UnauthorizeCredentials,
+        "UnauthorizeCredentials",
+        T_ARRAY,
+        27,
+    ),
+    (F::AssetScale, "AssetScale", T_UINT8, 5),
     (F::TickSize, "TickSize", T_UINT8, 16),
     (F::Paths, "Paths", T_PATHSET, 1),
+    (F::NfTokenOffers, "NFTokenOffers", T_VECTOR256, 4),
+    (F::CredentialIds, "CredentialIDs", T_VECTOR256, 5),
+    (F::MpTokenIssuanceId, "MPTokenIssuanceID", T_HASH192, 1),
+    (F::Asset, "Asset", T_ISSUE, 3),
+    (F::Asset2, "Asset2", T_ISSUE, 4),
 ];
 
 impl F {
@@ -143,7 +264,7 @@ impl F {
 
     /// Whether signatures cover the field.
     fn is_signing(self) -> bool {
-        !matches!(self, F::TxnSignature | F::Signers)
+        !matches!(self, F::TxnSignature | F::Signers | F::Signature)
     }
 }
 
@@ -153,7 +274,9 @@ pub(super) enum V {
     U8(u8),
     U16(u16),
     U32(u32),
+    U64(u64),
     H128([u8; 16]),
+    H192([u8; 24]),
     H256([u8; 32]),
     Amount(XrpAmount),
     Blob(Vec<u8>),
@@ -163,17 +286,9 @@ pub(super) enum V {
     /// The objects of an array, each wrapped in its field.
     Array(Vec<(F, Vec<(F, V)>)>),
     PathSet(Vec<Vec<XrpPathStep>>),
+    Vector256(Vec<[u8; 32]>),
+    Issue(XrpIssue),
 }
-
-const TT_PAYMENT: u16 = 0;
-const TT_ACCOUNT_SET: u16 = 3;
-const TT_TRUST_SET: u16 = 20;
-
-pub(super) const TX_TYPES: &[(u16, &str)] = &[
-    (TT_PAYMENT, "Payment"),
-    (TT_ACCOUNT_SET, "AccountSet"),
-    (TT_TRUST_SET, "TrustSet"),
-];
 
 /// A step of a payment path: an account to ripple through, or a currency
 /// and/or issuer to convert into.
@@ -251,100 +366,6 @@ impl XrpSigner {
             txn_signature,
         }
     }
-}
-
-/// The fields of a `Payment`.
-#[derive(Clone, PartialEq, Eq, Debug)]
-#[non_exhaustive]
-pub struct XrpPayment {
-    /// The receiving account.
-    pub destination: AccountId,
-    /// The amount to deliver (`Amount`; `DeliverMax` in API v2 JSON).
-    pub amount: XrpAmount,
-    /// The destination tag.
-    pub destination_tag: Option<u32>,
-    /// The most the sender spends (cross-currency payments).
-    pub send_max: Option<XrpAmount>,
-    /// The least to deliver (partial payments).
-    pub deliver_min: Option<XrpAmount>,
-    /// An arbitrary 256-bit invoice ID.
-    pub invoice_id: Option<[u8; 32]>,
-    /// The payment paths (none when empty).
-    pub paths: Vec<Vec<XrpPathStep>>,
-}
-
-impl XrpPayment {
-    /// A payment of `amount` to `destination`.
-    pub fn new(destination: AccountId, amount: XrpAmount) -> Self {
-        XrpPayment {
-            destination,
-            amount,
-            destination_tag: None,
-            send_max: None,
-            deliver_min: None,
-            invoice_id: None,
-            paths: Vec::new(),
-        }
-    }
-}
-
-/// The fields of a `TrustSet`.
-#[derive(Clone, PartialEq, Eq, Debug)]
-#[non_exhaustive]
-pub struct XrpTrustSet {
-    /// The trust line's limit, currency and counterparty.
-    pub limit_amount: IssuedAmount,
-    /// `QualityIn`.
-    pub quality_in: Option<u32>,
-    /// `QualityOut`.
-    pub quality_out: Option<u32>,
-}
-
-impl XrpTrustSet {
-    /// A trust line up to `limit_amount`.
-    pub fn new(limit_amount: IssuedAmount) -> Self {
-        XrpTrustSet {
-            limit_amount,
-            quality_in: None,
-            quality_out: None,
-        }
-    }
-}
-
-/// The fields of an `AccountSet`.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-#[non_exhaustive]
-pub struct XrpAccountSet {
-    /// An `asf` flag to set.
-    pub set_flag: Option<u32>,
-    /// An `asf` flag to clear.
-    pub clear_flag: Option<u32>,
-    /// The domain (ASCII, lowercase), or empty to clear it.
-    pub domain: Option<Vec<u8>>,
-    /// `EmailHash`.
-    pub email_hash: Option<[u8; 16]>,
-    /// `MessageKey`.
-    pub message_key: Option<Vec<u8>>,
-    /// `TransferRate`.
-    pub transfer_rate: Option<u32>,
-    /// `TickSize`.
-    pub tick_size: Option<u8>,
-    /// `WalletLocator`.
-    pub wallet_locator: Option<[u8; 32]>,
-    /// `NFTokenMinter`.
-    pub nftoken_minter: Option<AccountId>,
-}
-
-/// What a transaction does, with the fields of its type.
-#[derive(Clone, PartialEq, Eq, Debug)]
-#[non_exhaustive]
-pub enum XrpTxBody {
-    /// `Payment`.
-    Payment(XrpPayment),
-    /// `TrustSet`.
-    TrustSet(XrpTrustSet),
-    /// `AccountSet`.
-    AccountSet(XrpAccountSet),
 }
 
 /// An XRPL transaction: the common fields and an [`XrpTxBody`].
@@ -463,17 +484,12 @@ impl XrpTx {
 
     /// The `TransactionType` code.
     pub fn tx_type(&self) -> u16 {
-        match self.body {
-            XrpTxBody::Payment(_) => TT_PAYMENT,
-            XrpTxBody::TrustSet(_) => TT_TRUST_SET,
-            XrpTxBody::AccountSet(_) => TT_ACCOUNT_SET,
-        }
+        self.body.tx_type()
     }
 
     /// The `TransactionType` name.
     pub fn tx_type_name(&self) -> &'static str {
-        let t = self.tx_type();
-        TX_TYPES.iter().find(|e| e.0 == t).expect("known type").1
+        self.body.tx_type_name()
     }
 
     /// The fields, unsorted.
@@ -540,53 +556,7 @@ impl XrpTx {
                 .collect();
             f.push((F::Signers, V::Array(signers)));
         }
-        match &self.body {
-            XrpTxBody::Payment(p) => {
-                f.push((F::Destination, V::Account(p.destination)));
-                f.push((F::Amount, V::Amount(p.amount)));
-                opt_u32(&mut f, F::DestinationTag, p.destination_tag);
-                if let Some(a) = p.send_max {
-                    f.push((F::SendMax, V::Amount(a)));
-                }
-                if let Some(a) = p.deliver_min {
-                    f.push((F::DeliverMin, V::Amount(a)));
-                }
-                if let Some(h) = p.invoice_id {
-                    f.push((F::InvoiceId, V::H256(h)));
-                }
-                if !p.paths.is_empty() {
-                    f.push((F::Paths, V::PathSet(p.paths.clone())));
-                }
-            }
-            XrpTxBody::TrustSet(t) => {
-                f.push((F::LimitAmount, V::Amount(XrpAmount::Issued(t.limit_amount))));
-                opt_u32(&mut f, F::QualityIn, t.quality_in);
-                opt_u32(&mut f, F::QualityOut, t.quality_out);
-            }
-            XrpTxBody::AccountSet(a) => {
-                opt_u32(&mut f, F::SetFlag, a.set_flag);
-                opt_u32(&mut f, F::ClearFlag, a.clear_flag);
-                opt_u32(&mut f, F::TransferRate, a.transfer_rate);
-                if let Some(d) = &a.domain {
-                    f.push((F::Domain, V::Blob(d.clone())));
-                }
-                if let Some(h) = a.email_hash {
-                    f.push((F::EmailHash, V::H128(h)));
-                }
-                if let Some(k) = &a.message_key {
-                    f.push((F::MessageKey, V::Blob(k.clone())));
-                }
-                if let Some(t) = a.tick_size {
-                    f.push((F::TickSize, V::U8(t)));
-                }
-                if let Some(h) = a.wallet_locator {
-                    f.push((F::WalletLocator, V::H256(h)));
-                }
-                if let Some(m) = a.nftoken_minter {
-                    f.push((F::NfTokenMinter, V::Account(m)));
-                }
-            }
-        }
+        self.body.push_fields(&mut f);
         f
     }
 
@@ -600,39 +570,26 @@ impl XrpTx {
                 _ => None,
             })
             .ok_or(Error::InvalidData)?;
+        let (common, body) = split_common(fields);
+        let body = XrpTxBody::from_fields(tt, body)?;
+        let mut tx = XrpTx::new([0; 20], 0, 0, body);
         let (mut account, mut fee, mut sequence) = (None, None, None);
-        let mut tx = XrpTx::new(
-            [0; 20],
-            0,
-            0,
-            match tt {
-                TT_PAYMENT => XrpTxBody::Payment(XrpPayment::new([0; 20], XrpAmount::Drops(0))),
-                TT_TRUST_SET => XrpTxBody::TrustSet(XrpTrustSet::new(IssuedAmount::new(
-                    super::IouValue::ZERO,
-                    Currency::XRP,
-                    [0; 20],
-                ))),
-                TT_ACCOUNT_SET => XrpTxBody::AccountSet(XrpAccountSet::default()),
-                _ => return Err(Error::UnsupportedTxType),
-            },
-        );
-        let (mut destination, mut amount, mut limit) = (None, None, None);
-        for (k, v) in fields {
-            match (k, v, &mut tx.body) {
-                (F::TransactionType, _, _) => {}
-                (F::Account, V::Account(a), _) => account = Some(a),
-                (F::Fee, V::Amount(XrpAmount::Drops(d)), _) => fee = Some(d),
-                (F::Fee, V::Amount(_), _) => return Err(Error::InvalidAmount),
-                (F::Sequence, V::U32(s), _) => sequence = Some(s),
-                (F::Flags, V::U32(x), _) => tx.flags = Some(x),
-                (F::LastLedgerSequence, V::U32(x), _) => tx.last_ledger_sequence = Some(x),
-                (F::SourceTag, V::U32(x), _) => tx.source_tag = Some(x),
-                (F::TicketSequence, V::U32(x), _) => tx.ticket_sequence = Some(x),
-                (F::NetworkId, V::U32(x), _) => tx.network_id = Some(x),
-                (F::AccountTxnId, V::H256(h), _) => tx.account_txn_id = Some(h),
-                (F::SigningPubKey, V::Blob(b), _) => tx.signing_pub_key = Some(b),
-                (F::TxnSignature, V::Blob(b), _) => tx.txn_signature = Some(b),
-                (F::Memos, V::Array(items), _) => {
+        for (k, v) in common {
+            match (k, v) {
+                (F::TransactionType, _) => {}
+                (F::Account, V::Account(a)) => account = Some(a),
+                (F::Fee, V::Amount(XrpAmount::Drops(d))) => fee = Some(d),
+                (F::Fee, V::Amount(_)) => return Err(Error::InvalidAmount),
+                (F::Sequence, V::U32(s)) => sequence = Some(s),
+                (F::Flags, V::U32(x)) => tx.flags = Some(x),
+                (F::LastLedgerSequence, V::U32(x)) => tx.last_ledger_sequence = Some(x),
+                (F::SourceTag, V::U32(x)) => tx.source_tag = Some(x),
+                (F::TicketSequence, V::U32(x)) => tx.ticket_sequence = Some(x),
+                (F::NetworkId, V::U32(x)) => tx.network_id = Some(x),
+                (F::AccountTxnId, V::H256(h)) => tx.account_txn_id = Some(h),
+                (F::SigningPubKey, V::Blob(b)) => tx.signing_pub_key = Some(b),
+                (F::TxnSignature, V::Blob(b)) => tx.txn_signature = Some(b),
+                (F::Memos, V::Array(items)) => {
                     for (wrap, obj) in items {
                         if wrap != F::Memo {
                             return Err(Error::UnsupportedField);
@@ -649,7 +606,7 @@ impl XrpTx {
                         tx.memos.push(m);
                     }
                 }
-                (F::Signers, V::Array(items), _) => {
+                (F::Signers, V::Array(items)) => {
                     for (wrap, obj) in items {
                         if wrap != F::Signer {
                             return Err(Error::UnsupportedField);
@@ -669,50 +626,12 @@ impl XrpTx {
                         }
                     }
                 }
-                (F::Destination, V::Account(a), XrpTxBody::Payment(_)) => destination = Some(a),
-                (F::Amount, V::Amount(a), XrpTxBody::Payment(_)) => amount = Some(a),
-                (F::DestinationTag, V::U32(x), XrpTxBody::Payment(p)) => {
-                    p.destination_tag = Some(x)
-                }
-                (F::SendMax, V::Amount(a), XrpTxBody::Payment(p)) => p.send_max = Some(a),
-                (F::DeliverMin, V::Amount(a), XrpTxBody::Payment(p)) => p.deliver_min = Some(a),
-                (F::InvoiceId, V::H256(h), XrpTxBody::Payment(p)) => p.invoice_id = Some(h),
-                (F::Paths, V::PathSet(ps), XrpTxBody::Payment(p)) => p.paths = ps,
-                (F::LimitAmount, V::Amount(XrpAmount::Issued(a)), XrpTxBody::TrustSet(_)) => {
-                    limit = Some(a)
-                }
-                (F::LimitAmount, V::Amount(_), XrpTxBody::TrustSet(_)) => {
-                    return Err(Error::InvalidAmount);
-                }
-                (F::QualityIn, V::U32(x), XrpTxBody::TrustSet(t)) => t.quality_in = Some(x),
-                (F::QualityOut, V::U32(x), XrpTxBody::TrustSet(t)) => t.quality_out = Some(x),
-                (F::SetFlag, V::U32(x), XrpTxBody::AccountSet(a)) => a.set_flag = Some(x),
-                (F::ClearFlag, V::U32(x), XrpTxBody::AccountSet(a)) => a.clear_flag = Some(x),
-                (F::TransferRate, V::U32(x), XrpTxBody::AccountSet(a)) => a.transfer_rate = Some(x),
-                (F::Domain, V::Blob(b), XrpTxBody::AccountSet(a)) => a.domain = Some(b),
-                (F::EmailHash, V::H128(h), XrpTxBody::AccountSet(a)) => a.email_hash = Some(h),
-                (F::MessageKey, V::Blob(b), XrpTxBody::AccountSet(a)) => a.message_key = Some(b),
-                (F::TickSize, V::U8(x), XrpTxBody::AccountSet(a)) => a.tick_size = Some(x),
-                (F::WalletLocator, V::H256(h), XrpTxBody::AccountSet(a)) => {
-                    a.wallet_locator = Some(h)
-                }
-                (F::NfTokenMinter, V::Account(m), XrpTxBody::AccountSet(a)) => {
-                    a.nftoken_minter = Some(m)
-                }
-                _ => return Err(Error::UnsupportedField),
+                _ => return Err(Error::InvalidData),
             }
         }
         tx.account = account.ok_or(Error::InvalidData)?;
         tx.fee = fee.ok_or(Error::InvalidData)?;
         tx.sequence = sequence.ok_or(Error::InvalidData)?;
-        match &mut tx.body {
-            XrpTxBody::Payment(p) => {
-                p.destination = destination.ok_or(Error::InvalidData)?;
-                p.amount = amount.ok_or(Error::InvalidData)?;
-            }
-            XrpTxBody::TrustSet(t) => t.limit_amount = limit.ok_or(Error::InvalidData)?,
-            XrpTxBody::AccountSet(_) => {}
-        }
         Ok(tx)
     }
 
@@ -854,6 +773,55 @@ impl XrpTx {
     }
 }
 
+/// Whether a field is one of the common fields [`XrpTx`] models itself.
+fn is_common(f: F) -> bool {
+    matches!(
+        f,
+        F::TransactionType
+            | F::Account
+            | F::Fee
+            | F::Sequence
+            | F::Flags
+            | F::LastLedgerSequence
+            | F::SourceTag
+            | F::TicketSequence
+            | F::NetworkId
+            | F::AccountTxnId
+            | F::SigningPubKey
+            | F::TxnSignature
+            | F::Memos
+            | F::Signers
+    )
+}
+
+/// Splits a transaction's fields into the common ones and its type's.
+#[allow(clippy::type_complexity)]
+pub(super) fn split_common(fields: Vec<(F, V)>) -> (Vec<(F, V)>, Vec<(F, V)>) {
+    fields.into_iter().partition(|(k, _)| is_common(*k))
+}
+
+/// A transaction's fields, decoded without the requirements of [`XrpTx`]
+/// (fixtures that lack common fields): the fields, and the body they hold.
+#[cfg(test)]
+pub(super) fn decode_partial(blob: &[u8]) -> Result<(Vec<(F, V)>, XrpTxBody), Error> {
+    let mut r = Reader { data: blob, pos: 0 };
+    let fields = read_object(&mut r, 0)?;
+    let tt = match fields.first() {
+        Some((F::TransactionType, V::U16(t))) => *t,
+        _ => return Err(Error::InvalidData),
+    };
+    let body = XrpTxBody::from_fields(tt, split_common(fields.clone()).1)?;
+    Ok((fields, body))
+}
+
+/// The binary form of some fields.
+#[cfg(test)]
+pub(super) fn encode_fields(fields: Vec<(F, V)>) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    write_object(&mut out, fields, false)?;
+    Ok(out)
+}
+
 // --- binary writing ---
 
 fn write_header(out: &mut Vec<u8>, type_code: u8, nth: u8) {
@@ -917,8 +885,16 @@ fn write_value(out: &mut Vec<u8>, v: V, signing: bool) -> Result<(), Error> {
         V::U8(x) => out.push(x),
         V::U16(x) => out.extend_from_slice(&x.to_be_bytes()),
         V::U32(x) => out.extend_from_slice(&x.to_be_bytes()),
+        V::U64(x) => out.extend_from_slice(&x.to_be_bytes()),
         V::H128(h) => out.extend_from_slice(&h),
+        V::H192(h) => out.extend_from_slice(&h),
         V::H256(h) => out.extend_from_slice(&h),
+        V::Vector256(hs) => write_vl(out, &hs.concat())?,
+        V::Issue(i) => {
+            let mut buf = [0u8; 44];
+            let n = i.to_slice(&mut buf)?;
+            out.extend_from_slice(&buf[..n]);
+        }
         V::Amount(a) => {
             let mut buf = [0u8; 48];
             let n = a.to_slice(&mut buf)?;
@@ -1078,8 +1054,22 @@ fn read_value(r: &mut Reader<'_>, f: F, depth: u32) -> Result<V, Error> {
         T_UINT8 => V::U8(r.byte()?),
         T_UINT16 => V::U16(u16::from_be_bytes(r.array()?)),
         T_UINT32 => V::U32(u32::from_be_bytes(r.array()?)),
+        T_UINT64 => V::U64(u64::from_be_bytes(r.array()?)),
         T_HASH128 => V::H128(r.array()?),
+        T_HASH192 => V::H192(r.array()?),
         T_HASH256 => V::H256(r.array()?),
+        T_VECTOR256 => {
+            let (hs, rest) = r.vl()?.as_chunks::<32>();
+            if !rest.is_empty() {
+                return Err(Error::InvalidLength);
+            }
+            V::Vector256(hs.to_vec())
+        }
+        T_ISSUE => {
+            let (i, n) = XrpIssue::from_slice(&r.data[r.pos..])?;
+            r.pos += n;
+            V::Issue(i)
+        }
         T_AMOUNT => {
             let (a, n) = XrpAmount::from_slice(&r.data[r.pos..])?;
             r.pos += n;

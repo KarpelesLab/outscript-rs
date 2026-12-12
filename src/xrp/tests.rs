@@ -382,10 +382,14 @@ mod txs {
     fn rejects() {
         let v = vectors();
         let blob = h(s(&v["codec_payment"][0]["binary"]));
-        // a field this crate does not model (OfferSequence, UInt32 25)
+        // a field this crate does not know (UInt32 200)
         let mut with_unknown = vec![blob[0], blob[1], blob[2]];
-        with_unknown.extend_from_slice(&[0x20, 0x19, 0, 0, 0, 1]);
-        with_unknown.extend_from_slice(&blob[3..]);
+        with_unknown.extend_from_slice(&[0x20, 0xc8, 0, 0, 0, 1]);
+        assert_eq!(XrpTx::decode(&with_unknown), Err(Error::UnsupportedField));
+        // a known field the type does not have (OfferSequence, UInt32 25)
+        let (mut fields, _) = crate::xrp::tx::decode_partial(&blob).unwrap();
+        fields.push((crate::xrp::tx::F::OfferSequence, crate::xrp::tx::V::U32(1)));
+        let with_unknown = crate::xrp::tx::encode_fields(fields).unwrap();
         assert_eq!(XrpTx::decode(&with_unknown), Err(Error::UnsupportedField));
         // fields out of order: Flags (22...) before TransactionType (12...)
         let mut swapped = blob[3..8].to_vec();
@@ -397,10 +401,10 @@ mod txs {
         let mut long = blob.clone();
         long.push(0);
         assert!(XrpTx::decode(&long).is_err());
-        // an unsupported transaction type (OfferCreate)
-        let mut offer = blob.clone();
-        offer[2] = 7;
-        assert_eq!(XrpTx::decode(&offer), Err(Error::UnsupportedTxType));
+        // an unsupported transaction type (DIDSet)
+        let mut did = blob.clone();
+        did[2] = 49;
+        assert_eq!(XrpTx::decode(&did), Err(Error::UnsupportedTxType));
         // a Payment field in a TrustSet
         let mut trust = blob.clone();
         trust[2] = 20;
@@ -414,6 +418,268 @@ mod txs {
             j["DeliverMax"] = "1".into();
             assert_eq!(XrpTx::from_json(&j), Err(Error::InvalidData));
         }
+    }
+}
+
+#[cfg(feature = "alloc")]
+mod types {
+    use super::*;
+    use crate::prelude::*;
+    use crate::xrp::tx::{decode_partial, encode_fields};
+
+    /// Every transaction of a supported type in ripple-binary-codec's
+    /// `codec-fixtures.json`: decodes, re-encodes byte for byte, and its
+    /// JSON matches.
+    #[test]
+    fn codec_transactions() {
+        let v = vectors();
+        let txs = v["codec_transactions"].as_array().unwrap();
+        assert_eq!(txs.len(), 14);
+        for c in txs {
+            let blob = h(s(&c["binary"]));
+            let tx = XrpTx::decode(&blob).unwrap();
+            assert_eq!(tx.encode().unwrap(), blob);
+            assert_eq!(tx.tx_type_name(), s(&c["json"]["TransactionType"]));
+            #[cfg(feature = "serde")]
+            {
+                assert_eq!(tx.to_json(), c["json"]);
+                assert_eq!(XrpTx::from_json(&c["json"]).unwrap(), tx);
+            }
+        }
+    }
+
+    /// ripple-binary-codec's per-type fixtures. Some lack `Fee` or
+    /// `Sequence` and are checked at the field level (and against their
+    /// type's fields); the others decode as transactions, and the real ones
+    /// (with a `hash`) hash to it and verify.
+    #[test]
+    fn fixture_txs() {
+        let v = vectors();
+        let txs = v["fixture_txs"].as_array().unwrap();
+        assert_eq!(txs.len(), 15);
+        for c in txs {
+            let blob = h(s(&c["binary"]));
+            let (fields, body) = decode_partial(&blob).unwrap();
+            assert_eq!(encode_fields(fields.clone()).unwrap(), blob);
+            assert_eq!(body.tx_type_name(), s(&c["json"]["TransactionType"]));
+            #[cfg(feature = "serde")]
+            {
+                let mut j = c["json"].clone();
+                // rippled's informational path-step types
+                if let Some(paths) = j.get_mut("Paths") {
+                    for p in paths.as_array_mut().unwrap() {
+                        for step in p.as_array_mut().unwrap() {
+                            let m = step.as_object_mut().unwrap();
+                            m.remove("type");
+                            m.remove("type_hex");
+                        }
+                    }
+                }
+                assert_eq!(crate::xrp::json::fields_to_json(&fields), j);
+                let back = crate::xrp::json::fields_from_json(&c["json"]).unwrap();
+                assert_eq!(encode_fields(back).unwrap(), blob);
+            }
+            let full = c["json"].get("Fee").is_some() && c["json"].get("Sequence").is_some();
+            if full {
+                let tx = XrpTx::decode(&blob).unwrap();
+                assert_eq!(tx.body, body);
+                assert_eq!(tx.encode().unwrap(), blob);
+                if let Some(hash) = c.get("hash") {
+                    assert_eq!(tx.hash().unwrap()[..], h(s(hash))[..]);
+                    tx.verify().unwrap();
+                }
+            } else {
+                assert_eq!(XrpTx::decode(&blob), Err(Error::InvalidData));
+            }
+        }
+    }
+
+    /// `x-codec-fixtures.json`: X-addresses in `Account` and `Destination`
+    /// read as the classic address and a `SourceTag` / `DestinationTag`.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn x_address_json() {
+        let v = vectors();
+        let txs = v["x_codec"].as_array().unwrap();
+        assert_eq!(txs.len(), 7);
+        for c in txs {
+            let r = XrpTx::from_json(&c["rjson"]).unwrap();
+            let x = XrpTx::from_json(&c["xjson"]).unwrap();
+            assert_eq!(x, r);
+            assert_eq!(x.to_json(), c["rjson"]);
+        }
+        // an X-address with a tag and the tag field both
+        let x0 = &txs[0]["xjson"];
+        let mut j = x0.clone();
+        j["SourceTag"] = 1.into();
+        assert_eq!(XrpTx::from_json(&j), Err(Error::InvalidData));
+        let mut j = x0.clone();
+        j["DestinationTag"] = 1.into();
+        assert_eq!(XrpTx::from_json(&j), Err(Error::InvalidData));
+    }
+
+    fn sign_round_trip(body: XrpTxBody) {
+        let v = vectors();
+        let key = XrpPrivateKey::from_seed(&s(&v["keypairs"]["ed25519"]["seed"]).parse().unwrap())
+            .unwrap();
+        let mut tx = XrpTx::new(key.account_id(), 12, 3, body);
+        tx.sign(&key).unwrap();
+        tx.verify().unwrap();
+        let blob = tx.encode().unwrap();
+        let back = XrpTx::decode(&blob).unwrap();
+        assert_eq!(back, tx);
+        back.verify().unwrap();
+        #[cfg(feature = "serde")]
+        assert_eq!(XrpTx::from_json(&tx.to_json()).unwrap(), tx);
+    }
+
+    /// Every type, built from its constructor with some optional fields,
+    /// signs, round-trips and verifies.
+    #[test]
+    fn build_each_type() {
+        let a = address_from_str("rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN").unwrap();
+        let usd = IssuedAmount::new("1.5".parse().unwrap(), "USD".parse().unwrap(), a);
+        let xrp = XrpAmount::Drops(1000);
+        let id = [7u8; 32];
+        let mpt = [9u8; 24];
+        let usd_issue = XrpIssue::Issued {
+            currency: "USD".parse().unwrap(),
+            issuer: a,
+        };
+        let mut offer = XrpOfferCreate::new(xrp, XrpAmount::Issued(usd));
+        offer.expiration = Some(800_000_000);
+        let mut fin = XrpEscrowFinish::new(a, 5);
+        fin.credential_ids = vec![id, [8; 32]];
+        let mut claim = XrpPaymentChannelClaim::new(id);
+        claim.signature = Some(vec![1, 2, 3]);
+        claim.balance = Some(xrp);
+        let mut sl = XrpSignerListSet::new(2);
+        sl.signer_entries = vec![XrpSignerEntry::new(a, 1), {
+            let mut e = XrpSignerEntry::new([1; 20], 1);
+            e.wallet_locator = Some(id);
+            e
+        }];
+        let mut dp = XrpDepositPreauth::new();
+        dp.authorize_credentials = vec![XrpCredential::new(a, b"KYC".to_vec())];
+        let mut mint = XrpNfTokenMint::new(3);
+        mint.uri = Some(b"ipfs://x".to_vec());
+        mint.transfer_fee = Some(500);
+        let mut bid = XrpAmmBid::new(XrpIssue::Xrp, usd_issue);
+        bid.auth_accounts = vec![a, [2; 20]];
+        let mut wd = XrpAmmWithdraw::new(XrpIssue::Mpt(mpt), usd_issue);
+        wd.lp_token_in = Some(XrpAmount::Issued(usd));
+        let mut mic = XrpMpTokenIssuanceCreate::new();
+        mic.maximum_amount = Some(u64::MAX >> 1);
+        mic.asset_scale = Some(2);
+        let mut ms = XrpMpTokenIssuanceSet::new(mpt);
+        ms.holder = Some(a);
+        let bodies: Vec<XrpTxBody> = vec![
+            offer.into(),
+            XrpOfferCancel::new(4).into(),
+            XrpEscrowCreate::new(a, xrp).into(),
+            fin.into(),
+            XrpEscrowCancel::new(a, 5).into(),
+            XrpCheckCreate::new(a, xrp).into(),
+            XrpCheckCash::new(id).into(),
+            XrpCheckCancel::new(id).into(),
+            XrpPaymentChannelCreate::new(a, xrp, 60, vec![0xed; 33]).into(),
+            XrpPaymentChannelFund::new(id, xrp).into(),
+            claim.into(),
+            XrpSetRegularKey::default().into(),
+            sl.into(),
+            XrpAccountDelete::new(a).into(),
+            XrpTicketCreate::new(10).into(),
+            dp.into(),
+            mint.into(),
+            XrpNfTokenCreateOffer::new(id, xrp).into(),
+            XrpNfTokenAcceptOffer::default().into(),
+            XrpNfTokenCancelOffer::new(vec![id]).into(),
+            XrpNfTokenBurn::new(id).into(),
+            XrpAmmDeposit::new(XrpIssue::Xrp, usd_issue).into(),
+            wd.into(),
+            XrpAmmCreate::new(xrp, XrpAmount::Issued(usd), 500).into(),
+            XrpAmmVote::new(XrpIssue::Xrp, usd_issue, 600).into(),
+            bid.into(),
+            XrpMpTokenAuthorize::new(mpt).into(),
+            mic.into(),
+            XrpMpTokenIssuanceDestroy::new(mpt).into(),
+            ms.into(),
+        ];
+        for b in bodies {
+            sign_round_trip(b);
+        }
+    }
+
+    /// A claim's `Signature` is not signed: changing it leaves the
+    /// transaction's signature valid.
+    #[test]
+    fn claim_signature_not_signed() {
+        let v = vectors();
+        let key =
+            XrpPrivateKey::from_seed(&s(&v["keypairs"]["secp256k1"]["seed"]).parse().unwrap())
+                .unwrap();
+        let mut claim = XrpPaymentChannelClaim::new([3; 32]);
+        claim.signature = Some(vec![1; 64]);
+        let mut tx = XrpTx::new(key.account_id(), 12, 3, claim.into());
+        tx.sign(&key).unwrap();
+        if let XrpTxBody::PaymentChannelClaim(c) = &mut tx.body {
+            c.signature = Some(vec![2; 64]);
+        }
+        tx.verify().unwrap();
+    }
+
+    #[test]
+    fn issue_codec() {
+        let a = address_from_str("rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN").unwrap();
+        let mut buf = [0u8; 44];
+        // XRP: 20 zero bytes
+        assert_eq!(XrpIssue::Xrp.to_slice(&mut buf), Ok(20));
+        assert_eq!(XrpIssue::from_slice(&[0; 20]), Ok((XrpIssue::Xrp, 20)));
+        // an issued currency that would read back as something else
+        let bad = XrpIssue::Issued {
+            currency: Currency::XRP,
+            issuer: a,
+        };
+        assert_eq!(bad.to_slice(&mut buf), Err(Error::InvalidData));
+        // MPT: issuer, 0x00..01, sequence little-endian
+        let mut id = [0u8; 24];
+        id[..4].copy_from_slice(&[0, 0, 1, 2]);
+        id[4..].copy_from_slice(&a);
+        let m = XrpIssue::Mpt(id);
+        assert_eq!(m.to_slice(&mut buf), Ok(44));
+        assert_eq!(buf[..20], a);
+        assert_eq!(buf[39], 1);
+        assert_eq!(buf[40..], [2, 1, 0, 0]);
+        assert_eq!(XrpIssue::from_slice(&buf), Ok((m, 44)));
+        assert_eq!(XrpIssue::from_slice(&buf[..30]), Err(Error::UnexpectedEof));
+    }
+
+    #[test]
+    fn strictness() {
+        let a = address_from_str("rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN").unwrap();
+        let tx = XrpTx::new(a, 12, 1, XrpTicketCreate::new(2).into());
+        let blob = tx.encode().unwrap();
+        // a required field missing: drop TicketCount (2028...)
+        let i = blob.windows(2).position(|w| w == [0x20, 0x28]).unwrap();
+        let mut missing = blob[..i].to_vec();
+        missing.extend_from_slice(&blob[i + 6..]);
+        assert_eq!(XrpTx::decode(&missing), Err(Error::InvalidData));
+        // an empty list field present: a SignerListSet with `SignerEntries`
+        // and no entry
+        let sl = XrpTx::new(a, 12, 1, XrpSignerListSet::new(0).into());
+        let mut blob = sl.encode().unwrap();
+        blob.extend_from_slice(&[0xf4, 0xf1]);
+        assert_eq!(XrpTx::decode(&blob), Err(Error::NonCanonical));
+        // a Vector256 that is not whole hashes
+        let c = XrpTx::new(a, 12, 1, XrpNfTokenCancelOffer::new(vec![[1; 32]]).into());
+        let mut blob = c.encode().unwrap();
+        let i = blob
+            .windows(3)
+            .position(|w| w == [0x04, 0x13, 0x20])
+            .unwrap();
+        blob[i + 2] = 0x1f;
+        blob.remove(i + 3);
+        assert_eq!(XrpTx::decode(&blob), Err(Error::InvalidLength));
     }
 }
 

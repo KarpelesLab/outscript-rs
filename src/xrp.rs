@@ -17,10 +17,16 @@
 //! - Amounts ([`XrpAmount`]): XRP drops, issued currencies (the 64-bit
 //!   mantissa/exponent encoding, [`IouValue`]; 3-letter and 160-bit
 //!   [`Currency`] codes) and MPT amounts.
-//! - With `alloc`, `XrpTx`: `Payment`, `TrustSet` and `AccountSet`
-//!   transactions in rippled's canonical binary form, with their signing
-//!   data and hashes, single and multi-signing, and (with `serde`) their
-//!   `tx_json` form.
+//! - With `alloc`, `XrpTx`: transactions in rippled's canonical binary
+//!   form, with their signing data and hashes, single and multi-signing,
+//!   and (with `serde`) their `tx_json` form (where X-addresses are read in
+//!   `Account` and `Destination`, their tags moved to `SourceTag` and
+//!   `DestinationTag` as ripple-binary-codec does). The types: payments
+//!   (`Payment`, checks, escrows, payment channels), the DEX (`OfferCreate`,
+//!   `OfferCancel`), account setup (`AccountSet`, `TrustSet`,
+//!   `SetRegularKey`, `SignerListSet`, `AccountDelete`, `TicketCreate`,
+//!   `DepositPreauth`), NFTs, AMMs and MPTs; each refuses fields its type
+//!   does not have.
 //!
 //! None of this needs a heap but the transactions.
 //!
@@ -51,6 +57,8 @@ use crate::crypto::secp256k1::{
 use crate::hash::{dsha256, hash160};
 
 mod amount;
+#[cfg(feature = "alloc")]
+mod body;
 #[cfg(feature = "serde")]
 mod json;
 #[cfg(test)]
@@ -58,11 +66,20 @@ mod tests;
 #[cfg(feature = "alloc")]
 mod tx;
 
-pub use amount::{Currency, IouValue, IssuedAmount, MAX_DROPS, MptAmount, XrpAmount};
+pub use amount::{Currency, IouValue, IssuedAmount, MAX_DROPS, MptAmount, XrpAmount, XrpIssue};
 #[cfg(feature = "alloc")]
-pub use tx::{
-    XrpAccountSet, XrpMemo, XrpPathStep, XrpPayment, XrpSigner, XrpTrustSet, XrpTx, XrpTxBody,
+pub use body::{
+    XrpAccountDelete, XrpAccountSet, XrpAmmBid, XrpAmmCreate, XrpAmmDeposit, XrpAmmVote,
+    XrpAmmWithdraw, XrpCheckCancel, XrpCheckCash, XrpCheckCreate, XrpCredential, XrpDepositPreauth,
+    XrpEscrowCancel, XrpEscrowCreate, XrpEscrowFinish, XrpMpTokenAuthorize,
+    XrpMpTokenIssuanceCreate, XrpMpTokenIssuanceDestroy, XrpMpTokenIssuanceSet,
+    XrpNfTokenAcceptOffer, XrpNfTokenBurn, XrpNfTokenCancelOffer, XrpNfTokenCreateOffer,
+    XrpNfTokenMint, XrpOfferCancel, XrpOfferCreate, XrpPayment, XrpPaymentChannelClaim,
+    XrpPaymentChannelCreate, XrpPaymentChannelFund, XrpSetRegularKey, XrpSignerEntry,
+    XrpSignerListSet, XrpTicketCreate, XrpTrustSet, XrpTxBody,
 };
+#[cfg(feature = "alloc")]
+pub use tx::{XrpMemo, XrpPathStep, XrpSigner, XrpTx};
 
 /// The XRPL base58 alphabet.
 pub const ALPHABET: &[u8; 58] = b"rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz";

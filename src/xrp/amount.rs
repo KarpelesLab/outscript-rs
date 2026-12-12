@@ -517,3 +517,102 @@ pub(super) fn parse_mpt_value(s: &str) -> Result<u64, Error> {
     }
     Ok(v)
 }
+
+/// An asset without an amount (the `Issue` field type, as in an AMM's
+/// `Asset` and `Asset2`): XRP, an issued currency, or an MPT.
+///
+/// The binary form follows ripple-binary-codec's `Issue`: 20 zero bytes for
+/// XRP; the currency and the issuer for an issued currency; and for an MPT
+/// the issuer (bytes 4..24 of the issuance ID), the account `0x00...01` and
+/// the issuance's sequence (bytes 0..4 of the ID) little-endian.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum XrpIssue {
+    /// XRP.
+    Xrp,
+    /// An issued currency.
+    Issued {
+        /// The currency (not [`Currency::XRP`]).
+        currency: Currency,
+        /// The issuer (not the account `0x00...01`, which marks an MPT).
+        issuer: AccountId,
+    },
+    /// A multi-purpose token, by its 24-byte `MPTokenIssuanceID`.
+    Mpt([u8; 24]),
+}
+
+/// The account that marks an MPT `Issue`.
+const MPT_MARKER: AccountId = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+impl XrpIssue {
+    /// The length of the binary form: 20, 40 or 44 bytes.
+    pub fn encoded_len(&self) -> usize {
+        match self {
+            XrpIssue::Xrp => 20,
+            XrpIssue::Issued { .. } => 40,
+            XrpIssue::Mpt(_) => 44,
+        }
+    }
+
+    /// Writes the binary form into `out`, returning its length. An issued
+    /// currency of [`Currency::XRP`] or issued by `0x00...01` cannot be
+    /// told apart from the other kinds and fails with
+    /// [`Error::InvalidData`].
+    pub fn to_slice(&self, out: &mut [u8]) -> Result<usize, Error> {
+        let n = self.encoded_len();
+        let out = out.get_mut(..n).ok_or(Error::BufferTooSmall)?;
+        match self {
+            XrpIssue::Xrp => out.fill(0),
+            XrpIssue::Issued { currency, issuer } => {
+                if currency.is_xrp() || *issuer == MPT_MARKER {
+                    return Err(Error::InvalidData);
+                }
+                out[..20].copy_from_slice(&currency.0);
+                out[20..].copy_from_slice(issuer);
+            }
+            XrpIssue::Mpt(id) => {
+                out[..20].copy_from_slice(&id[4..]);
+                out[20..40].copy_from_slice(&MPT_MARKER);
+                let seq = u32::from_be_bytes(id[..4].try_into().expect("4 bytes"));
+                out[40..].copy_from_slice(&seq.to_le_bytes());
+            }
+        }
+        Ok(n)
+    }
+
+    /// Decodes a binary `Issue` from the start of `data`, returning it and
+    /// its length.
+    pub fn from_slice(data: &[u8]) -> Result<(Self, usize), Error> {
+        let first: [u8; 20] = data
+            .get(..20)
+            .ok_or(Error::UnexpectedEof)?
+            .try_into()
+            .expect("20 bytes");
+        if first == [0; 20] {
+            return Ok((XrpIssue::Xrp, 20));
+        }
+        let second: AccountId = data
+            .get(20..40)
+            .ok_or(Error::UnexpectedEof)?
+            .try_into()
+            .expect("20 bytes");
+        if second == MPT_MARKER {
+            let seq: [u8; 4] = data
+                .get(40..44)
+                .ok_or(Error::UnexpectedEof)?
+                .try_into()
+                .expect("4 bytes");
+            let mut id = [0u8; 24];
+            id[..4].copy_from_slice(&u32::from_le_bytes(seq).to_be_bytes());
+            id[4..].copy_from_slice(&first);
+            return Ok((XrpIssue::Mpt(id), 44));
+        }
+        Ok((
+            XrpIssue::Issued {
+                currency: Currency(first),
+                issuer: second,
+            },
+            40,
+        ))
+    }
+}
