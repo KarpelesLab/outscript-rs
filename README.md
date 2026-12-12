@@ -41,6 +41,7 @@ All cryptography is provided by the pure-Rust
 | Cosmos SDK (Cosmos Hub, Osmosis, Noble, Celestia, dYdX, Injective, Ethermint chains, ...) | bech32 accounts under any prefix (`cosmos1...`, `osmo1...`, `noble1...`, `inj1...`) and validators (`cosmosvaloper1...`); secp256k1 and Ethermint (EVM address) keys | `cosmos::Tx` (protobuf `TxRaw`; MsgSend, MsgDelegate, MsgUndelegate, MsgWithdrawDelegatorReward, IBC MsgTransfer, any other message as `Any`; `SIGN_MODE_DIRECT` and `SIGN_MODE_LEGACY_AMINO_JSON`) |
 | Sui | `0x` + 64 hex (BLAKE2b-256 of scheme flag and key), `suiprivkey1...` keys | `sui::tx::TransactionData` (programmable transactions: SUI and object transfers, coin splits and merges, Move calls; intent signing, digests) |
 | Aptos | AIP-40 `0x` addresses (short form for `0x0`..`0xf`), `ed25519-priv-0x...` keys | `aptos::tx::RawTransaction` / `SignedTransaction` (entry functions: APT, fungible asset and coin transfers; signing, hashes) |
+| TON | raw `0:...` and user-friendly `EQ...` / `UQ...` (bounceable, testnet flags) | `ton::wallet` (v4r2 and v5r1 transfers: TON with comments, TEP-74 jettons; deployment; TEP-467 normalized hashes), `ton::cell` / `ton::boc` |
 
 Segwit addresses use the prefix (human-readable part) of their network:
 
@@ -1065,6 +1066,52 @@ let hash = signed.hash();
 
 Scripts, multisig and orderless payloads, and multi-agent, fee-payer and
 multi-key authenticators fail to decode with an error.
+### TON
+
+`ton::Address` reads and writes TON addresses in both forms, the raw
+`workchain:hex` and the user-friendly base64 (`EQ...` bounceable, `UQ...`
+non-bounceable, `kQ...`/`0Q...` on the testnet) with its CRC16 checksum, and
+`ton::mnemonic` turns the 24 TON words into the wallet's ed25519 key (TON's
+own PBKDF2 scheme, not BIP-39's seed); both run without `alloc`. With
+`alloc`, `ton::cell` builds and reads cells (with their hashes, levels and
+depths), `ton::boc` encodes and decodes bags of cells as the node does, and
+`ton::wallet` computes v4r2 and v5r1 wallet addresses from a public key and
+signs their transfers. The first message carries the wallet's `StateInit` to
+deploy it.
+
+```rust
+use outscript::ton::message::{InternalMessage, JettonTransfer};
+use outscript::ton::wallet::{self, SendMessage, WalletV5R1};
+use outscript::ton::{Address, FriendlyAddress};
+
+let wallet = WalletV5R1::new(public_key, 0, wallet::MAINNET_GLOBAL_ID);
+let me = wallet.address()?;
+println!("{}", FriendlyAddress::new(me, false, false)); // UQ...
+
+// 1 TON with a comment, and 10 USDT (6 decimals) through the sender's
+// jetton wallet (its address comes from the jetton master)
+let to: Address = "UQCNaO9VAv2q3q5n4AiDeS5q_i_5Sc4ED6iasfxwCbHFI-wJ".parse()?;
+let pay = InternalMessage::new(to, 1_000_000_000, false).with_comment("invoice 42")?;
+let usdt = JettonTransfer::new(10_000_000, to, Some(me)).to_cell()?;
+let jetton = InternalMessage::new(my_usdt_wallet, 50_000_000, true).with_body(usdt);
+let msgs = [
+    SendMessage::internal(wallet::SEND_MODE_DEFAULT, &pay)?,
+    SendMessage::internal(wallet::SEND_MODE_DEFAULT, &jetton)?,
+];
+let body = wallet.transfer(seqno, valid_until, &msgs)?.sign(&private_key)?;
+let ext = wallet.external_message(body, seqno == 0)?; // deploys at seqno 0
+let boc = ext.to_cell()?.to_boc_base64(); // for toncenter's sendBoc
+let id = ext.normalized_hash()?;          // the hash explorers show
+```
+
+The hash a wallet shows for a transfer is the TEP-467 normalized hash of its
+external message (`ton::message::normalized_hash` reads it from any inbound
+external message cell): unlike the message cell's own hash, it does not change
+when a relay re-packs the message. A jetton wallet's address is known to its
+jetton master (`get_wallet_address`); `ton::wallet` computes it for the
+reference jetton implementation and for USDT's, given the wallet code the
+master's `get_jetton_data` returns, but other jettons lay out their wallets
+their own way.
 
 ### Payment URIs
 
@@ -1217,6 +1264,7 @@ from `purecrypto`. All chains are enabled by default.
 | `cosmos` | `cosmos`: bech32 account and validator addresses of secp256k1 and Ethermint keys, `SignDoc` digests, signing and transaction hashes, and with `alloc` `cosmos::Tx` (protobuf `TxBody`/`AuthInfo`/`TxRaw`, bank, staking, distribution and IBC transfer messages, parsing, `SIGN_MODE_DIRECT` and `SIGN_MODE_LEGACY_AMINO_JSON`) | `secp256k1` |
 | `sui` | `sui`: addresses, `suiprivkey` keys and their derivation, intent signing (transactions and personal messages), digests, and with `alloc` BCS `TransactionData` (`sui::tx`); with it, `bcs` | `ed25519` |
 | `aptos` | `aptos`: AIP-40 addresses, keys (derivation, AIP-80), signing messages, transaction hashes, and with `alloc` BCS `RawTransaction`/`SignedTransaction` (`aptos::tx`); with it, `bcs` | `ed25519` |
+| `ton` | `ton`: raw and user-friendly addresses and TON mnemonics without a heap, and with `alloc` cells, bags of cells, messages (comments, jetton transfers, TEP-467 normalized hashes) and the v4r2 and v5r1 wallets (addresses, signing, deployment) | `ed25519` |
 
 The transports are features too, independent of any chain and enabled by
 default:

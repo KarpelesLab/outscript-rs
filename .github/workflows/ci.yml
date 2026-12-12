@@ -58,6 +58,9 @@ jobs:
           - { name: no-alloc, flags: "--no-default-features --features bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,stellar,monero,zano,xrp,kaspa,sui,cosmos,aptos,bcur,bbqr,bip39,bip32" }
           - { name: alloc, flags: "--no-default-features --features alloc,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,stellar,monero,zano,xrp,kaspa,sui,cosmos,aptos,bcur,bbqr,bip39,bip32" }
           - { name: alloc-serde, flags: "--no-default-features --features alloc,serde,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,stellar,monero,zano,xrp,kaspa,sui,cosmos,aptos,bcur,bbqr,bip39,bip32" }
+          - { name: no-alloc, flags: "--no-default-features --features bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,stellar,monero,zano,xrp,ton,bcur,bbqr,bip39,bip32" }
+          - { name: alloc, flags: "--no-default-features --features alloc,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,stellar,monero,zano,xrp,ton,bcur,bbqr,bip39,bip32" }
+          - { name: alloc-serde, flags: "--no-default-features --features alloc,serde,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,stellar,monero,zano,xrp,ton,bcur,bbqr,bip39,bip32" }
           # the heap extra on its own, and with the chains that use it
           - { name: serde, flags: --no-default-features --features serde }
           - { name: bitcoin-serde, flags: "--no-default-features --features alloc,bitcoin,serde" }
@@ -90,6 +93,8 @@ jobs:
           - { name: aptos, flags: --no-default-features --features alloc,aptos }
           # Sui and Aptos without a heap
           - { name: move-no-alloc, flags: "--no-default-features --features sui,aptos" }
+          - { name: ton, flags: --no-default-features --features alloc,ton }
+          - { name: ton-no-alloc, flags: --no-default-features --features ton }
           - { name: no-chains, flags: --no-default-features --features alloc }
           # BIP-32 on its own, with and without a heap
           - { name: bip32, flags: --no-default-features --features alloc,bip32 }
@@ -151,6 +156,7 @@ jobs:
           set -eu
           for f in alloc alloc,bitcoin,bip32,bip39 std,bitcoin,bip32,bip39 alloc,evm std,evm \
               alloc,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,stellar,monero,zano,xrp,kaspa,sui,cosmos,aptos,bcur,bbqr,bip39,bip32; do
+              alloc,bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,stellar,monero,zano,xrp,ton,bcur,bbqr,bip39,bip32; do
             tree=$(cargo tree -e normal --prefix none --no-default-features --features "$f")
             if echo "$tree" | grep -E '^(serde|serde_core|serde_derive|serde_json|hex|num-bigint|num-integer|num-traits) '; then
               echo "::error::--features $f pulls in the crates above"
@@ -223,6 +229,7 @@ jobs:
 
       - name: Build (no_std, no alloc)
         run: cargo build --no-default-features --features bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,stellar,monero,zano,xrp,kaspa,sui,cosmos,aptos,bcur,bbqr,bip39,bip32
+        run: cargo build --no-default-features --features bitcoin,evm,solana,cardano,massa,zcash,zcash-shielded,tron,stellar,monero,zano,xrp,ton,bcur,bbqr,bip39,bip32
 
   docs:
     name: Docs build (warnings denied)
