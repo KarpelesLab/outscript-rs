@@ -383,3 +383,215 @@ fn alloc_forms() {
         .unwrap();
     assert_eq!(again, with);
 }
+
+/// An external MuSig2 signer for the tests: its secret nonces stay in it.
+struct TestSigner {
+    secret: [u8; 32],
+    counter: u8,
+    nonces: Vec<([u8; 66], musig2::SecNonce)>,
+    /// Corrupt the partial signatures it returns.
+    corrupt: bool,
+}
+
+impl TestSigner {
+    fn new(k: &SecpPrivateKey) -> TestSigner {
+        TestSigner {
+            secret: *k.secret_bytes(),
+            counter: 0,
+            nonces: Vec::new(),
+            corrupt: false,
+        }
+    }
+}
+
+impl Musig2Signer for TestSigner {
+    fn musig2_public_key(&self) -> [u8; 33] {
+        musig2::individual_pubkey(&self.secret).unwrap()
+    }
+
+    fn musig2_nonce(
+        &mut self,
+        session: &Musig2Session<'_>,
+        sighash: &[u8; 32],
+    ) -> Result<[u8; 66], SignerError> {
+        self.counter += 1;
+        let mut rand = [self.counter; 32];
+        rand[0] = self.secret[0];
+        let (sec, pubnonce) = musig2::nonce_gen(
+            &rand,
+            Some(&self.secret),
+            &self.musig2_public_key(),
+            Some(&session.key_agg().xonly_pubkey()),
+            Some(sighash),
+            None,
+        )
+        .map_err(|_| SignerError)?;
+        self.nonces.push((pubnonce, sec));
+        Ok(pubnonce)
+    }
+
+    fn musig2_sign(
+        &mut self,
+        session: &Musig2Session<'_>,
+        sighash: &[u8; 32],
+        pubnonce: &[u8; 66],
+        aggnonce: &[u8; 66],
+    ) -> Result<[u8; 32], SignerError> {
+        let i = self
+            .nonces
+            .iter()
+            .position(|(p, _)| p == pubnonce)
+            .ok_or(SignerError)?;
+        let (_, sec) = self.nonces.swap_remove(i);
+        let ctx = SessionContext::with_key_agg(
+            aggnonce,
+            session.participants,
+            session.key_agg(),
+            sighash,
+        )
+        .map_err(|_| SignerError)?;
+        let mut psig = ctx.sign(sec, &self.secret).map_err(|_| SignerError)?;
+        if self.corrupt {
+            psig[31] ^= 1;
+        }
+        Ok(psig)
+    }
+}
+
+fn sign_all(cur: &[u8], signer: &mut TestSigner) -> (Vec<u8>, usize) {
+    let psbt = Psbt::parse(cur).unwrap();
+    let mut out = vec![0u8; psbt.musig2_sign_len_bound()];
+    let (n, count) = psbt.musig2_sign_to_slice(signer, &mut out).unwrap();
+    out.truncate(n);
+    (out, count)
+}
+
+/// External signers run both rounds through `musig2_sign_to_slice`, and the
+/// finalizer aggregates the partial signatures itself.
+#[test]
+fn external_signers_and_finalizer_aggregation() {
+    for first in SPEND_CASES {
+        let (name, bytes) = case("valid", first);
+        let mut signers = WIFS.map(|w| TestSigner::new(&wif(w)));
+        // round 1: a nonce from each
+        let mut cur = bytes.clone();
+        for s in signers.iter_mut() {
+            let (next, count) = sign_all(&cur, s);
+            assert_eq!(count, 1, "{name}");
+            cur = next;
+        }
+        // again: the signer already has its nonce, and others' are in, so
+        // this is round 2 for each
+        for s in signers.iter_mut() {
+            let (next, count) = sign_all(&cur, s);
+            assert_eq!(count, 1, "{name}");
+            cur = next;
+            assert!(s.nonces.is_empty());
+        }
+        // nothing left to do
+        assert_eq!(sign_all(&cur, &mut signers[0]).1, 0);
+        // the finalizer aggregates without musig2_aggregate_to_slice
+        let psbt = Psbt::parse(&cur).unwrap();
+        let inp = psbt.input(0).unwrap();
+        assert!(inp.tap_key_sig().is_none() && inp.tap_script_sigs().next().is_none());
+        let mut fin = vec![0u8; psbt.finalized_len().unwrap()];
+        let (n, count) = psbt.finalize_to_slice(&mut fin).unwrap();
+        assert_eq!((n, count), (fin.len(), 1), "{name}");
+        assert!(Psbt::parse(&fin).unwrap().is_finalized(), "{name}");
+    }
+}
+
+/// The finalizer aggregates the partial signatures of the BIP-373 vectors
+/// ("with all partial signatures") as musig2_aggregate_to_slice does.
+#[test]
+fn finalizer_aggregates_vector_partial_signatures() {
+    for first in SPEND_CASES {
+        let (name, bytes) = case("valid", first + 2);
+        let psbt = Psbt::parse(&bytes).unwrap();
+        let mut direct = vec![0u8; psbt.finalized_len().unwrap()];
+        let (_, count) = psbt.finalize_to_slice(&mut direct).unwrap();
+        assert_eq!(count, 1, "{name}");
+        let mut agg = vec![0u8; psbt.musig2_aggregate_len_bound()];
+        let (n, _) = psbt.musig2_aggregate_to_slice(&mut agg).unwrap();
+        let agg = Psbt::parse(&agg[..n]).unwrap();
+        let mut two_step = vec![0u8; agg.finalized_len().unwrap()];
+        agg.finalize_to_slice(&mut two_step).unwrap();
+        assert_eq!(
+            Psbt::parse(&direct)
+                .unwrap()
+                .input(0)
+                .unwrap()
+                .final_script_witness(),
+            Psbt::parse(&two_step)
+                .unwrap()
+                .input(0)
+                .unwrap()
+                .final_script_witness(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn external_signer_errors() {
+    let (_, bytes) = case("valid", 0);
+    let psbt = Psbt::parse(&bytes).unwrap();
+    let session = psbt.musig2_sessions(0).unwrap().next().unwrap();
+    let mut out = vec![0u8; psbt.len() + 180];
+    // not a participant
+    let mut outsider = TestSigner::new(&SecpPrivateKey::from_bytes(&[7; 32]).unwrap());
+    assert_eq!(
+        psbt.add_musig2_nonce_from(0, &session, &mut outsider, &mut out),
+        Err(Error::KeyNotInvolved)
+    );
+    assert_eq!(sign_all(&bytes, &mut outsider).1, 0);
+    // round 2 before every nonce is in
+    let mut s0 = TestSigner::new(&wif(WIFS[0]));
+    let n = psbt
+        .add_musig2_nonce_from(0, &session, &mut s0, &mut out)
+        .unwrap();
+    let with_one = out[..n].to_vec();
+    let p1 = Psbt::parse(&with_one).unwrap();
+    let mut out2 = vec![0u8; p1.len() + 150];
+    assert_eq!(
+        p1.add_musig2_partial_sig_from(0, &session, &mut s0, &mut out2),
+        Err(musig2::Error::MissingNonce(1).into())
+    );
+    // the other nonces, then a corrupt partial signature is refused
+    let mut cur = with_one;
+    let mut s1 = TestSigner::new(&wif(WIFS[1]));
+    let mut s2 = TestSigner::new(&wif(WIFS[2]));
+    for s in [&mut s1, &mut s2] {
+        cur = sign_all(&cur, s).0;
+    }
+    let p = Psbt::parse(&cur).unwrap();
+    let mut out3 = vec![0u8; p.len() + 150];
+    s1.corrupt = true;
+    assert_eq!(
+        p.add_musig2_partial_sig_from(0, &session, &mut s1, &mut out3),
+        Err(musig2::Error::InvalidPartialSig(1).into())
+    );
+    // a signer that lost its nonce fails
+    assert_eq!(
+        p.add_musig2_partial_sig_from(0, &session, &mut s1, &mut out3),
+        Err(Error::Signer)
+    );
+    let mut out4 = vec![0u8; p.musig2_sign_len_bound()];
+    assert_eq!(
+        p.musig2_sign_to_slice(&mut s1, &mut out4),
+        Err(Error::Signer)
+    );
+    // the honest ones sign through the per-session call
+    let n = p
+        .add_musig2_partial_sig_from(0, &session, &mut s0, &mut out3)
+        .unwrap();
+    assert!(
+        Psbt::parse(&out3[..n])
+            .unwrap()
+            .input(0)
+            .unwrap()
+            .musig2_partial_sigs()
+            .count()
+            == 1
+    );
+}

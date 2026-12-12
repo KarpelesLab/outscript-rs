@@ -24,8 +24,12 @@
 //!   [`Psbt::add_musig2_nonce`] and [`Psbt::add_musig2_partial_sig`] run a
 //!   participant's two rounds, and [`Psbt::musig2_aggregate_to_slice`] turns
 //!   complete sets of partial signatures into `PSBT_IN_TAP_KEY_SIG` /
-//!   `PSBT_IN_TAP_SCRIPT_SIG` records for the finalizer. The updater side is
-//!   [`Psbt::add_input_musig2_participants`].
+//!   `PSBT_IN_TAP_SCRIPT_SIG` records (which the finalizer also does by
+//!   itself). External signers (hardware wallets, HSMs) that keep their
+//!   secret nonces take part through [`Musig2Signer`]
+//!   ([`Psbt::musig2_sign_to_slice`]). The updater side is
+//!   [`Psbt::add_input_musig2_participants`], or, from a `musig()`
+//!   descriptor, `Descriptor::update_psbt_input` in the `descriptor` module.
 //! - **Combiner**: [`Psbt::combine_to_slice`].
 //! - **Finalizer**: [`Psbt::finalize_to_slice`].
 //! - **Extractor**: [`Psbt::extract_tx_to_slice`].
@@ -46,6 +50,7 @@ mod sign;
 
 pub use musig2::{
     Musig2Contribution, Musig2PartialSig, Musig2Participants, Musig2PubNonce, Musig2Session,
+    Musig2Signer,
 };
 pub use sign::{DEFAULT_SIGHASH_TYPES, PsbtSigner, SignerError};
 
@@ -1581,6 +1586,46 @@ impl Psbt<'_> {
         to_vec(self.len() + key.len() + value.len() + 18, |out| {
             self.set_input_record(index, key, value, out)
         })
+    }
+
+    /// Sets several records of input `index` at once (each a full key, type
+    /// included, and a value), replacing records with the same keys, into a
+    /// new vector. Records of one type are written in the order given, after
+    /// the input's other records of that type.
+    pub fn set_input_records_to_vec(
+        &self,
+        index: usize,
+        records: &[(&[u8], &[u8])],
+    ) -> Result<Vec<u8>, Error> {
+        self.set_records_to_vec(MapLoc::Input(index), records)
+    }
+
+    /// [`Psbt::set_input_records_to_vec`] for output `index`.
+    pub fn set_output_records_to_vec(
+        &self,
+        index: usize,
+        records: &[(&[u8], &[u8])],
+    ) -> Result<Vec<u8>, Error> {
+        self.set_records_to_vec(MapLoc::Output(index), records)
+    }
+
+    fn set_records_to_vec(&self, at: MapLoc, records: &[(&[u8], &[u8])]) -> Result<Vec<u8>, Error> {
+        let values: Vec<&[u8]> = records.iter().map(|(_, v)| *v).collect();
+        let add: Vec<NewRecord<'_>> = records
+            .iter()
+            .zip(&values)
+            .map(|((k, _), v)| NewRecord {
+                key: k,
+                key_tail: &[],
+                value: v,
+            })
+            .collect();
+        let len = self.len()
+            + records
+                .iter()
+                .map(|(k, v)| k.len() + v.len() + 18)
+                .sum::<usize>();
+        to_vec(len, |out| self.edit_map(out, at, MapEdit::add(&add)))
     }
 
     /// [`Psbt::set_output_record`] into a new vector.

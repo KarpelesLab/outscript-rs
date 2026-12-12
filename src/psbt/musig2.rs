@@ -7,7 +7,7 @@
 //! into an ordinary `PSBT_IN_TAP_KEY_SIG` or `PSBT_IN_TAP_SCRIPT_SIG`, which
 //! the finalizer uses as any other taproot signature.
 
-use super::sign::{Kind, SignCtx, resolve, taproot_hash_type};
+use super::sign::{Kind, SignCtx, SignerError, resolve, taproot_hash_type};
 use super::{
     DEFAULT_SIGHASH_TYPES, Error, MapEdit, MapLoc, NewRecord, Psbt, PsbtInput, PsbtOutput,
     WriteValue, input, output, write_map,
@@ -405,6 +405,16 @@ impl<'a> Psbt<'a> {
         session: &'s Musig2Session<'_>,
         sighash: &[u8; 32],
     ) -> Result<SessionContext<'s>, Error> {
+        Ok(self.musig2_context_and_nonce(inp, session, sighash)?.0)
+    }
+
+    /// [`Psbt::musig2_context`], with the aggregate nonce.
+    fn musig2_context_and_nonce<'s>(
+        &self,
+        inp: &PsbtInput<'a>,
+        session: &'s Musig2Session<'_>,
+        sighash: &[u8; 32],
+    ) -> Result<(SessionContext<'s>, [u8; 66]), Error> {
         if let Some(i) = (0..session.participants.len()).find(|&i| session.nonce(inp, i).is_none())
         {
             return Err(musig2::Error::MissingNonce(i).into());
@@ -412,12 +422,13 @@ impl<'a> Psbt<'a> {
         let aggnonce = musig2::nonce_agg_with(session.participants.len(), |i| {
             session.nonce(inp, i).unwrap_or([0; 66])
         })?;
-        Ok(SessionContext::with_key_agg(
+        let ctx = SessionContext::with_key_agg(
             &aggnonce,
             session.participants,
             &session.keyagg,
             sighash,
-        )?)
+        )?;
+        Ok((ctx, aggnonce))
     }
 
     /// Generates `signer`'s public nonce for `session` of input `index` and
@@ -606,7 +617,7 @@ impl<'a> Psbt<'a> {
     }
 
     /// The aggregated signatures input `index` can take.
-    fn musig2_signatures(&self, index: usize) -> Result<AggSet, Error> {
+    pub(crate) fn musig2_signatures(&self, index: usize) -> Result<AggSet, Error> {
         let mut set = AggSet::default();
         let inp = self.input(index).ok_or(Error::InputIndex)?;
         if inp.is_finalized() || inp.musig2_partial_sigs().next().is_none() {
@@ -724,18 +735,349 @@ struct Agg {
 
 /// The aggregated signatures added to one input.
 #[derive(Clone, Copy, Default)]
-struct AggSet {
+pub(crate) struct AggSet {
     items: [Agg; 9],
     len: usize,
 }
 
 impl AggSet {
+    fn find(&self, key: &[u8]) -> Option<&[u8]> {
+        self.items[..self.len]
+            .iter()
+            .find(|a| &a.key[..] == key)
+            .map(|a| &a.value[..])
+    }
+
+    /// The aggregated key-path signature, if any.
+    pub(crate) fn tap_key_sig(&self) -> Option<&[u8]> {
+        self.find(&[input::TAP_KEY_SIG as u8])
+    }
+
+    /// The aggregated signature of `xonly` for leaf `leaf_hash`, if any.
+    pub(crate) fn tap_script_sig(&self, xonly: &[u8], leaf_hash: &[u8; 32]) -> Option<&[u8]> {
+        let mut key = [0u8; 65];
+        key[0] = input::TAP_SCRIPT_SIG as u8;
+        key[1..33].copy_from_slice(xonly.get(..32)?);
+        key[33..].copy_from_slice(leaf_hash);
+        self.find(&key)
+    }
+
     fn records(&self) -> [NewRecord<'_>; 9] {
         core::array::from_fn(|i| NewRecord {
             key: &self.items[i].key,
             key_tail: &[],
             value: &self.items[i].value,
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// External signers
+// ---------------------------------------------------------------------------
+
+/// A MuSig2 participant that keeps its secret key and its secret nonces to
+/// itself: a hardware wallet, an HSM, a remote signing service.
+///
+/// [`Psbt::add_musig2_nonce_from`], [`Psbt::add_musig2_partial_sig_from`]
+/// and [`Psbt::musig2_sign_to_slice`] drive it through BIP-327's two rounds
+/// for the sessions [`Psbt::musig2_sessions`] finds. Each call gets the
+/// session (participants, signing key, leaf hash, and the key aggregation
+/// context with every tweak applied, [`Musig2Session::key_agg`]) and the
+/// sighash to sign. With a [`SecpPrivateKey`] at hand,
+/// [`Psbt::add_musig2_nonce`] and [`Psbt::add_musig2_partial_sig`] do the
+/// same without this trait.
+///
+/// Partial signatures are verified before they enter the PSBT.
+///
+/// # Example
+///
+/// A software signer that keeps its secret nonces in memory:
+///
+#[cfg_attr(feature = "alloc", doc = "```")]
+#[cfg_attr(not(feature = "alloc"), doc = "```ignore")]
+/// use outscript::musig2::{self, SecNonce, SessionContext};
+/// use outscript::psbt::{Musig2Session, Musig2Signer, SignerError};
+///
+/// struct Signer {
+///     secret: [u8; 32],
+///     /// Fresh randomness for each nonce (from the system's RNG).
+///     rand: Box<dyn FnMut() -> [u8; 32]>,
+///     /// The secret nonces handed out, by public nonce.
+///     nonces: Vec<([u8; 66], SecNonce)>,
+/// }
+///
+/// impl Musig2Signer for Signer {
+///     fn musig2_public_key(&self) -> [u8; 33] {
+///         musig2::individual_pubkey(&self.secret).unwrap()
+///     }
+///
+///     fn musig2_nonce(
+///         &mut self,
+///         session: &Musig2Session<'_>,
+///         sighash: &[u8; 32],
+///     ) -> Result<[u8; 66], SignerError> {
+///         let (secnonce, pubnonce) = musig2::nonce_gen(
+///             &(self.rand)(),
+///             Some(&self.secret),
+///             &self.musig2_public_key(),
+///             Some(&session.key_agg().xonly_pubkey()),
+///             Some(sighash),
+///             None,
+///         )
+///         .map_err(|_| SignerError)?;
+///         self.nonces.push((pubnonce, secnonce));
+///         Ok(pubnonce)
+///     }
+///
+///     fn musig2_sign(
+///         &mut self,
+///         session: &Musig2Session<'_>,
+///         sighash: &[u8; 32],
+///         pubnonce: &[u8; 66],
+///         aggnonce: &[u8; 66],
+///     ) -> Result<[u8; 32], SignerError> {
+///         // each secret nonce signs once, whatever the outcome
+///         let i = self.nonces.iter().position(|(p, _)| p == pubnonce).ok_or(SignerError)?;
+///         let (_, secnonce) = self.nonces.swap_remove(i);
+///         let ctx = SessionContext::with_key_agg(
+///             aggnonce,
+///             session.participants,
+///             session.key_agg(),
+///             sighash,
+///         )
+///         .map_err(|_| SignerError)?;
+///         ctx.sign(secnonce, &self.secret).map_err(|_| SignerError)
+///     }
+/// }
+/// # let _ = |s: Signer| s;
+/// ```
+pub trait Musig2Signer {
+    /// The participant's compressed public key, as listed in
+    /// `PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS`.
+    fn musig2_public_key(&self) -> [u8; 33];
+
+    /// Round 1: a new public nonce to sign `sighash` in `session`.
+    ///
+    /// The signer runs BIP-327's `NonceGen` with fresh randomness (committing
+    /// to its secret key, `session.key_agg().xonly_pubkey()` and `sighash`
+    /// makes a weak random source less harmful), keeps the secret nonce, and
+    /// never hands out the same nonce twice.
+    fn musig2_nonce(
+        &mut self,
+        session: &Musig2Session<'_>,
+        sighash: &[u8; 32],
+    ) -> Result<[u8; 66], SignerError>;
+
+    /// Round 2: the partial signature of `sighash` in `session`, with the
+    /// secret nonce behind `pubnonce` (one this signer returned from
+    /// [`musig2_nonce`](Self::musig2_nonce), read back from the PSBT) under
+    /// the aggregate nonce `aggnonce` of every participant.
+    /// [`SessionContext::with_key_agg`]`(aggnonce, session.participants,
+    /// session.key_agg(), sighash)` is BIP-327's session context.
+    ///
+    /// The signer must forget the secret nonce whatever the outcome, and
+    /// refuse a `pubnonce` it does not hold: signing twice with one secret
+    /// nonce reveals the secret key.
+    fn musig2_sign(
+        &mut self,
+        session: &Musig2Session<'_>,
+        sighash: &[u8; 32],
+        pubnonce: &[u8; 66],
+        aggnonce: &[u8; 66],
+    ) -> Result<[u8; 32], SignerError>;
+}
+
+/// A MuSig2 record (public nonce or partial signature) to add to an input.
+#[derive(Clone, Copy, Default)]
+struct Contribution {
+    key: InlineBytes<99>,
+    value: InlineBytes<66>,
+}
+
+/// The MuSig2 records one external signer adds to one input.
+#[derive(Clone, Copy, Default)]
+struct ContributionSet {
+    items: [Contribution; 9],
+    len: usize,
+}
+
+impl<'a> Psbt<'a> {
+    /// Asks `signer` for its public nonce for `session` of input `index`
+    /// (round 1) and writes a copy of this PSBT with it added
+    /// (`PSBT_IN_MUSIG2_PUB_NONCE`) into `out` (`self.len() + 180` bytes
+    /// suffice). The secret nonce stays with the signer.
+    ///
+    /// Fails with [`Error::KeyNotInvolved`] if the signer is not a
+    /// participant, [`Error::Signer`] if it fails, and
+    /// [`musig2::Error::InvalidPubNonce`] for a malformed nonce.
+    pub fn add_musig2_nonce_from(
+        &self,
+        index: usize,
+        session: &Musig2Session<'_>,
+        signer: &mut dyn Musig2Signer,
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
+        let pk = signer.musig2_public_key();
+        if !session.involves(&pk) {
+            return Err(Error::KeyNotInvolved);
+        }
+        let (sighash, _) = self.musig2_sighash(index, session)?;
+        let pubnonce = signer
+            .musig2_nonce(session, &sighash)
+            .map_err(|_| Error::Signer)?;
+        musig2::nonce_agg(&[pubnonce])?;
+        self.set_musig2_pub_nonce(index, session, &pk, &pubnonce, out)
+    }
+
+    /// Asks `signer` for its partial signature for `session` of input
+    /// `index` (round 2), verifies it, and writes a copy with it added
+    /// (`PSBT_IN_MUSIG2_PARTIAL_SIG`) into `out` (`self.len() + 150` bytes
+    /// suffice).
+    ///
+    /// Needs every participant's public nonce
+    /// ([`musig2::Error::MissingNonce`] otherwise); the signer's own is the
+    /// one it signs with. A partial signature that does not verify fails
+    /// with [`musig2::Error::InvalidPartialSig`].
+    pub fn add_musig2_partial_sig_from(
+        &self,
+        index: usize,
+        session: &Musig2Session<'_>,
+        signer: &mut dyn Musig2Signer,
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
+        let pk = signer.musig2_public_key();
+        let psig = self.external_partial_sig(index, session, signer, &pk)?;
+        self.set_musig2_partial_sig(index, session, &pk, &psig, out)
+    }
+
+    /// Round 2 with an external signer: the verified partial signature.
+    fn external_partial_sig(
+        &self,
+        index: usize,
+        session: &Musig2Session<'_>,
+        signer: &mut dyn Musig2Signer,
+        pk: &[u8; 33],
+    ) -> Result<[u8; 32], Error> {
+        let i = session
+            .participants
+            .iter()
+            .position(|p| p == pk)
+            .ok_or(Error::KeyNotInvolved)?;
+        let inp = self.input(index).ok_or(Error::InputIndex)?;
+        let (sighash, _) = self.musig2_sighash(index, session)?;
+        let (ctx, aggnonce) = self.musig2_context_and_nonce(&inp, session, &sighash)?;
+        let own = session
+            .nonce(&inp, i)
+            .ok_or(musig2::Error::MissingNonce(i))?;
+        let psig = signer
+            .musig2_sign(session, &sighash, &own, &aggnonce)
+            .map_err(|_| Error::Signer)?;
+        ctx.verify_partial_sig(&psig, &own, pk)?;
+        Ok(psig)
+    }
+
+    /// Runs `signer`'s next MuSig2 step on every session it takes part in,
+    /// writing the updated PSBT into `out`
+    /// ([`Psbt::musig2_sign_len_bound`] bytes suffice). Returns the length
+    /// written and the number of records added.
+    ///
+    /// A session without the signer's public nonce gets one (round 1); a
+    /// session with every participant's nonce and without the signer's
+    /// partial signature gets that, verified (round 2). Sessions with
+    /// nonces missing from other participants, finalized and non-taproot
+    /// inputs, and sessions beyond the first 9 of an input, are left alone.
+    /// A signer failure fails the whole operation with [`Error::Signer`].
+    ///
+    /// Call it once to add the nonces, and again once every participant's
+    /// nonce is in (after [`Psbt::combine_to_slice`]) to sign.
+    pub fn musig2_sign_to_slice(
+        &self,
+        signer: &mut dyn Musig2Signer,
+        out: &mut [u8],
+    ) -> Result<(usize, usize), Error> {
+        let pk = signer.musig2_public_key();
+        let mut added = 0;
+        let n = self.emit(out, &mut |loc, map, s| {
+            if let MapLoc::Input(i) = loc {
+                let set = self.external_contributions(i, signer, &pk)?;
+                if set.len > 0 {
+                    added += set.len;
+                    let recs: [NewRecord<'_>; 9] = core::array::from_fn(|j| NewRecord {
+                        key: &set.items[j].key,
+                        key_tail: &[],
+                        value: &set.items[j].value,
+                    });
+                    write_map(s, map, &MapEdit::add(&recs[..set.len]));
+                    return Ok(());
+                }
+            }
+            write_map(s, map, &MapEdit::none());
+            Ok(())
+        })?;
+        Ok((n, added))
+    }
+
+    /// The records `signer` (with key `pk`) adds to input `index`.
+    fn external_contributions(
+        &self,
+        index: usize,
+        signer: &mut dyn Musig2Signer,
+        pk: &[u8; 33],
+    ) -> Result<ContributionSet, Error> {
+        let mut set = ContributionSet::default();
+        let inp = self.input(index).ok_or(Error::InputIndex)?;
+        if inp.is_finalized() || inp.musig2_participants().next().is_none() {
+            return Ok(set);
+        }
+        let sessions = match self.musig2_sessions(index) {
+            Ok(s) => s,
+            Err(Error::UnsupportedScript | Error::MissingUtxo) => return Ok(set),
+            Err(e) => return Err(e),
+        };
+        for session in sessions.take(set.items.len()) {
+            let Some(i) = session.participants.iter().position(|p| p == pk) else {
+                continue;
+            };
+            let item = if session.nonce(&inp, i).is_none() {
+                let (sighash, _) = self.musig2_sighash(index, &session)?;
+                let pubnonce = signer
+                    .musig2_nonce(&session, &sighash)
+                    .map_err(|_| Error::Signer)?;
+                musig2::nonce_agg(&[pubnonce])?;
+                Contribution {
+                    key: session.record_key(input::MUSIG2_PUB_NONCE, pk),
+                    value: InlineBytes::from_slice(&pubnonce).expect("fits"),
+                }
+            } else if session.partial_sig(&inp, i).is_none()
+                && (0..session.participants.len()).all(|j| session.nonce(&inp, j).is_some())
+            {
+                let psig = self.external_partial_sig(index, &session, signer, pk)?;
+                Contribution {
+                    key: session.record_key(input::MUSIG2_PARTIAL_SIG, pk),
+                    value: InlineBytes::from_slice(&psig).expect("fits"),
+                }
+            } else {
+                continue;
+            };
+            // a session found twice (one leaf under two control blocks)
+            if set.items[..set.len].iter().any(|c| c.key == item.key) {
+                continue;
+            }
+            set.items[set.len] = item;
+            set.len += 1;
+        }
+        Ok(set)
+    }
+
+    /// An upper bound on the size of the PSBT [`Psbt::musig2_sign_to_slice`]
+    /// writes.
+    pub fn musig2_sign_len_bound(&self) -> usize {
+        // a record is at most 1 + 98 key bytes, 66 value bytes and two
+        // one-byte lengths; at most 9 per input
+        let sessions: usize = (0..self.unsigned_tx().input_count())
+            .map(|i| self.musig2_sessions(i).map_or(0, |s| s.take(9).count()))
+            .sum();
+        self.len() + sessions * 167
     }
 }
 
@@ -765,6 +1107,41 @@ impl Psbt<'_> {
     ) -> Result<Vec<u8>, Error> {
         super::to_vec(self.len() + 150, |out| {
             self.add_musig2_partial_sig(index, session, signer, secnonce, out)
+        })
+    }
+
+    /// [`Psbt::musig2_sign_to_slice`] into a new vector.
+    pub fn musig2_sign_to_vec(
+        &self,
+        signer: &mut dyn Musig2Signer,
+    ) -> Result<(Vec<u8>, usize), Error> {
+        let mut buf = vec![0u8; self.musig2_sign_len_bound()];
+        let (n, count) = self.musig2_sign_to_slice(signer, &mut buf)?;
+        buf.truncate(n);
+        Ok((buf, count))
+    }
+
+    /// [`Psbt::add_musig2_nonce_from`] into a new vector.
+    pub fn add_musig2_nonce_from_to_vec(
+        &self,
+        index: usize,
+        session: &Musig2Session<'_>,
+        signer: &mut dyn Musig2Signer,
+    ) -> Result<Vec<u8>, Error> {
+        super::to_vec(self.len() + 180, |out| {
+            self.add_musig2_nonce_from(index, session, signer, out)
+        })
+    }
+
+    /// [`Psbt::add_musig2_partial_sig_from`] into a new vector.
+    pub fn add_musig2_partial_sig_from_to_vec(
+        &self,
+        index: usize,
+        session: &Musig2Session<'_>,
+        signer: &mut dyn Musig2Signer,
+    ) -> Result<Vec<u8>, Error> {
+        super::to_vec(self.len() + 150, |out| {
+            self.add_musig2_partial_sig_from(index, session, signer, out)
         })
     }
 

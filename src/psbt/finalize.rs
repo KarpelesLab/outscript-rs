@@ -1,5 +1,6 @@
 //! The PSBT finalizer role.
 
+use super::musig2::AggSet;
 use super::sign::{Kind, Resolved, SignCtx, for_each_push, resolve};
 use super::{
     Error, MapEdit, MapLoc, NewRecord, Psbt, PsbtInput, WriteValue, input, put_varint, write_map,
@@ -262,13 +263,15 @@ fn tap_template(script: &[u8]) -> Option<(usize, Stack<'_>)> {
 
 /// The witness spending a taproot input through the script path: the first
 /// provable tapscript leaf (preferring the shortest control block) whose
-/// template has enough valid signatures.
-fn tap_script_witness<'a>(
+/// template has enough valid signatures, from the input or aggregated from
+/// its MuSig2 partial signatures (`agg`).
+fn tap_script_witness<'a: 'b, 'b>(
     inp: &PsbtInput<'a>,
     output_key: &[u8; 32],
     chk: &mut Checker<'_, '_, '_>,
-) -> Option<Stack<'a>> {
-    let mut best: Option<(usize, Stack<'a>)> = None;
+    agg: &'b AggSet,
+) -> Option<Stack<'b>> {
+    let mut best: Option<(usize, Stack<'b>)> = None;
     for leaf in inp.tap_leaf_scripts() {
         if leaf.leaf_version != TAPSCRIPT_LEAF_VERSION
             || best
@@ -290,7 +293,7 @@ fn tap_script_witness<'a>(
         let path = TapScriptPath::new(leaf_hash);
         // exactly `m` signatures, from the first keys that have a valid one;
         // the other keys get an empty vector
-        let mut sigs: [&'a [u8]; 18] = [&[]; 18];
+        let mut sigs: [&'b [u8]; 18] = [&[]; 18];
         let mut count = 0;
         for (i, key) in keys.items().iter().enumerate() {
             if count == m {
@@ -299,8 +302,13 @@ fn tap_script_witness<'a>(
             let sig = inp
                 .tap_script_sigs()
                 .find(|(k, l, _)| k == key && *l == leaf_hash)
-                .map(|(_, _, sig)| sig);
-            if let Some(sig) = sig.filter(|sig| chk.schnorr(key, sig, Some(path))) {
+                .map(|(_, _, sig)| sig)
+                .filter(|sig| chk.schnorr(key, sig, Some(path)))
+                .or_else(|| {
+                    agg.tap_script_sig(key, &leaf_hash)
+                        .filter(|sig| chk.schnorr(key, sig, Some(path)))
+                });
+            if let Some(sig) = sig {
                 sigs[i] = sig;
                 count += 1;
             }
@@ -325,12 +333,16 @@ struct Final<'a> {
     witness: Stack<'a>,
 }
 
-fn build_final<'a>(
+/// The final scriptSig and witness of input `index`, if it has enough
+/// valid signatures (taproot ones possibly aggregated from MuSig2 partial
+/// signatures, in `agg`).
+fn build_final<'a: 'b, 'b>(
     ctx: &mut SignCtx<'_, 'a>,
     psbt: &Psbt<'a>,
     index: usize,
     inp: PsbtInput<'a>,
-) -> Result<Option<Final<'a>>, Error> {
+    agg: &'b AggSet,
+) -> Result<Option<Final<'b>>, Error> {
     let res = resolve(psbt, index, &inp)?;
     let mut chk = Checker {
         ctx,
@@ -371,10 +383,14 @@ fn build_final<'a>(
         Kind::P2tr(output_key) => {
             let key_sig = inp
                 .tap_key_sig()
-                .filter(|sig| chk.schnorr(&output_key, sig, None));
+                .filter(|sig| chk.schnorr(&output_key, sig, None))
+                .or_else(|| {
+                    agg.tap_key_sig()
+                        .filter(|sig| chk.schnorr(&output_key, sig, None))
+                });
             match key_sig {
                 Some(sig) => witness.push(sig),
-                None => match tap_script_witness(&inp, &output_key, &mut chk) {
+                None => match tap_script_witness(&inp, &output_key, &mut chk, agg) {
                     Some(st) => witness = st,
                     None => return Ok(None),
                 },
@@ -394,7 +410,10 @@ impl<'a> Psbt<'a> {
             if let MapLoc::Input(i) = loc
                 && !PsbtInput(map).is_finalized()
             {
-                match build_final(&mut ctx, self, i, PsbtInput(map)) {
+                // complete sets of MuSig2 partial signatures, aggregated (a
+                // set that fails to aggregate is as good as absent)
+                let agg = self.musig2_signatures(i).unwrap_or_default();
+                match build_final(&mut ctx, self, i, PsbtInput(map), &agg) {
                     Ok(Some(fin)) => {
                         *finalized += 1;
                         let witness = WitnessValue(fin.witness);
@@ -450,6 +469,12 @@ impl<'a> Psbt<'a> {
     /// through a `<key> OP_CHECKSIG` or `multi_a` leaf (up to 18 keys) with
     /// enough signatures. Finalized inputs keep only their UTXO and unknown
     /// fields.
+    ///
+    /// A MuSig2 signature (BIP-373) whose partial signatures are all in the
+    /// PSBT is aggregated here, as [`Psbt::musig2_aggregate_to_slice`] would
+    /// (verifying each partial signature): there is no need to call it
+    /// first. A set with a partial signature that does not verify counts as
+    /// no signature.
     ///
     /// Signatures are not taken on trust: one whose sighash type differs from
     /// the input's `PSBT_IN_SIGHASH_TYPE` (when declared), or that does not
