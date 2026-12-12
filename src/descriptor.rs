@@ -69,7 +69,17 @@
 //! the BIP-373 MuSig2 participants of `musig()` keys, as Bitcoin Core writes
 //! them. [`Descriptor::finalize_psbt_input`] finalizes an input spending a
 //! miniscript (below `wsh()` or in a `tr()` leaf) with Bitcoin Core's
-//! satisfier, which the generic [`Psbt::finalize_to_slice`] cannot.
+//! satisfier; the generic [`Psbt::finalize_to_slice`] does the same from
+//! the scripts alone, decoding them (see below).
+//!
+//! # From scripts
+//!
+//! [`Miniscript::from_script`](miniscript::Miniscript::from_script) decodes
+//! a script into the miniscript it compiles from (Bitcoin Core's
+//! `FromScript`), and [`Descriptor::infer`] gives the descriptor of an
+//! output script (Core's `InferDescriptor`), with what an
+//! [`InferProvider`] knows about its keys and scripts, falling back to
+//! `rawtr()`, `addr()` or `raw()`.
 //!
 //! [`Psbt::finalize_to_slice`]: crate::psbt::Psbt::finalize_to_slice
 //!
@@ -123,6 +133,7 @@ use crate::prelude::*;
 use crate::pushbytes::push_bytes;
 use crate::taproot::{MAX_TAPROOT_DEPTH, TapLeaf, p2tr_script_pubkey, tap_tree_root};
 
+mod infer;
 pub mod miniscript;
 mod satisfy;
 mod sp;
@@ -130,7 +141,10 @@ mod sp;
 mod tests;
 mod update;
 
+pub use infer::InferProvider;
 pub use sp::SilentPaymentDescriptorKeys;
+
+use infer::{lookup_key, script_key};
 
 use miniscript::{MiniscriptContext, Ms};
 

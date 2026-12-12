@@ -45,8 +45,11 @@ use crate::hexstr;
 use crate::prelude::*;
 use crate::pushbytes::push_bytes;
 
+mod decode;
 #[cfg(test)]
 mod tests;
+
+pub(super) use decode::{KeyLookup, decode, get_op, minimal_push, script_num};
 
 /// Where a miniscript is used.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1947,6 +1950,48 @@ impl Miniscript {
         Ok(Miniscript {
             node: parse(s, ctx)?,
         })
+    }
+
+    /// The miniscript whose script is `script` in context `ctx` (Bitcoin
+    /// Core's `miniscript::FromScript`), valid at the top level but not
+    /// necessarily sane ([`is_sane`](Self::is_sane)).
+    ///
+    /// Only the canonical script of a miniscript decodes, with Bitcoin
+    /// Core's rules: minimal pushes and numbers, `OP_CHECKSIGVERIFY` (and
+    /// the other `VERIFY` forms) rather than the opcode and `OP_VERIFY`, and
+    /// the decomposition Core's compiler writes (`and_v()` kept outside
+    /// wrappers, single expressions as the children of `and_b()` and
+    /// `or_b()` and the conditions of `andor()`, `or_c()` and `or_d()`).
+    /// Compiling the result gives `script` back.
+    ///
+    /// Keys are the script's: 33-byte compressed keys in P2WSH, 32-byte
+    /// x-only keys in tapscript, written as hex. A `pk_h()` names its key by
+    /// its HASH160 only, so the key must be among `pkh_keys` (in the form
+    /// the script hashes: compressed in P2WSH, x-only in tapscript, where a
+    /// compressed key also matches by its x-only form).
+    ///
+    /// Fails with [`DescriptorError::Miniscript`] if the script is not a
+    /// miniscript in this context.
+    pub fn from_script(
+        script: &[u8],
+        ctx: MiniscriptContext,
+        pkh_keys: &[&[u8]],
+    ) -> Result<Miniscript, Error> {
+        struct Keys<'k>(&'k [&'k [u8]], MiniscriptContext);
+        impl KeyLookup for Keys<'_> {
+            fn pk(&self, bytes: &[u8]) -> Option<Key> {
+                super::script_key(bytes, self.1.key_ctx())
+            }
+            fn pkh(&self, hash: &[u8; 20]) -> Option<Key> {
+                self.0.iter().find_map(|k| {
+                    let key = super::lookup_key(k, self.1.key_ctx())?;
+                    (hash160(&key.script_bytes(0, 0).ok()?) == *hash).then_some(key)
+                })
+            }
+        }
+        let node = decode(script, ctx, &Keys(pkh_keys, ctx))
+            .ok_or(Error::Descriptor(DescriptorError::Miniscript))?;
+        Ok(Miniscript { node })
     }
 
     /// The context it was parsed for.

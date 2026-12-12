@@ -79,11 +79,28 @@ fn check(v: &V, ctx: MiniscriptContext) {
     if v.exec.is_some() {
         assert_eq!(m.exec_stack_size(), v.exec, "exec {}", v.ms);
     }
+    // the script decodes back to a miniscript with the same script
+    // (`FromScript` in `Test()`), and the same canonical form
+    let decoded = from_script(&m, &script);
+    assert_eq!(decoded.script(0, 0).unwrap(), script, "{}", v.ms);
+    assert!(decoded.is_valid_top_level(), "{}", v.ms);
+    assert_eq!(decoded.type_string(), m.type_string(), "{}", v.ms);
     // the canonical form parses back to the same script and form
     let text = m.to_string();
     let again = Miniscript::parse(&text, ctx).unwrap_or_else(|e| panic!("{text}: {e}"));
     assert_eq!(again.to_string(), text);
     assert_eq!(again.script(0, 0).unwrap(), script, "{text}");
+}
+
+/// `Miniscript::from_script` of `script`, with the keys of `m` for its
+/// `pk_h()`s.
+fn from_script(m: &Miniscript, script: &[u8]) -> Miniscript {
+    let mut keys = Vec::new();
+    m.node
+        .for_each_key(&mut |k| keys.push(k.script_bytes(0, 0).unwrap()));
+    let refs: Vec<&[u8]> = keys.iter().map(|k| &k[..]).collect();
+    Miniscript::from_script(script, m.context(), &refs)
+        .unwrap_or_else(|e| panic!("{m}: cannot decode {}: {e}", hexstr::encode(script)))
 }
 
 fn check_both(v: &V) {
@@ -210,6 +227,46 @@ fn core_misc_tests() {
     ] {
         assert!(wsh(s).is_err(), "{s}");
     }
+}
+
+#[test]
+fn core_from_script() {
+    let dec = |h: &str, ctx| Miniscript::from_script(&hex::decode(h).unwrap(), ctx, &[]);
+    let (wsh, tap) = (MiniscriptContext::P2wsh, MiniscriptContext::Tapscript);
+    // miniscript_tests.cpp lines 603 to 608: a multi_a() without a key,
+    // without a key before a CHECKSIGADD, and without one before the
+    // CHECKSIG
+    for h in [
+        "ac519c",
+        "ba20c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ba519c",
+        "ac2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac20c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ba519c",
+    ] {
+        assert!(dec(h, tap).is_err(), "{h}");
+    }
+    // lines 653 to 662: a non-minimal push, and a non-minimal VERIFY
+    // (`<key> CHECKSIG VERIFY 1`)
+    for h in [
+        "0000210232780000feff00ffffffffffff21ff005f00ae21ae00000000060602060406564c2102320000060900fe00005f00ae21ae00100000060606060606000000000000000000000000000000000000000000000000000000000000000000",
+        "2103a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7ac6951",
+    ] {
+        assert!(dec(h, wsh).is_err(), "{h}");
+        assert!(dec(h, tap).is_err(), "{h}");
+    }
+    // the same with CHECKSIGVERIFY is a miniscript
+    let h = "2103a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7ad51";
+    let m = dec(h, wsh).unwrap();
+    assert_eq!(hexstr::encode(m.script(0, 0).unwrap()), h);
+    // a pk_h() needs its key
+    let k = pubkey(1);
+    let m = Miniscript::parse(&format!("pkh({k})"), wsh).unwrap();
+    let script = m.script(0, 0).unwrap();
+    assert!(Miniscript::from_script(&script, wsh, &[]).is_err());
+    assert_eq!(from_script(&m, &script).to_string(), format!("pkh({k})"));
+    // a deep nesting decodes without overflowing the stack
+    let deep = format!("{}pk({k}){}", "and_v(v:1,".repeat(50000), ")".repeat(50000));
+    let m = Miniscript::parse(&deep, tap).unwrap();
+    let script = m.script(0, 0).unwrap();
+    assert_eq!(from_script(&m, &script).script(0, 0).unwrap(), script);
 }
 
 #[test]
@@ -363,7 +420,14 @@ fn bip379_line(file: &str, line: &str) {
     } else if base.starts_with("scripts") {
         match (parsed, fields[1]) {
             (Err(_), "ERR") => {}
-            (Ok(m), hex) => assert_eq!(hexstr::encode(m.script(0, 0).unwrap()), hex, "{line}"),
+            (Ok(m), hex) => {
+                let script = m.script(0, 0).unwrap();
+                assert_eq!(hexstr::encode(&script), hex, "{line}");
+                // a valid miniscript decodes back to the same script
+                if m.is_valid_top_level() {
+                    assert_eq!(from_script(&m, &script).script(0, 0).unwrap(), script);
+                }
+            }
             (Err(e), _) => panic!("{line}: {e}"),
         }
     } else if base.starts_with("props") {

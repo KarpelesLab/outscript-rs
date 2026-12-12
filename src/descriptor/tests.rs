@@ -967,9 +967,9 @@ fn miniscript_finalizer() {
         let (signed, n) = Psbt::parse(&updated).unwrap().sign_to_vec(&key).unwrap();
         assert_eq!(n, 1);
         // without the preimage there is no satisfaction
+        let r = d.finalize_psbt_input(&Psbt::parse(&signed).unwrap(), 0, 0, 0);
         assert_eq!(
-            d.finalize_psbt_input(&Psbt::parse(&signed).unwrap(), 0, 0, 0)
-                .unwrap_err(),
+            r.unwrap_err(),
             Error::Descriptor(DescriptorError::Unsatisfiable),
             "{frag}"
         );
@@ -979,10 +979,8 @@ fn miniscript_finalizer() {
             .unwrap()
             .set_input_record_to_vec(0, &k, &preimage)
             .unwrap();
-        let fin = d
-            .finalize_psbt_input(&Psbt::parse(&with).unwrap(), 0, 0, 0)
-            .unwrap();
-        verify_final(&fin, &spk);
+        let r = d.finalize_psbt_input(&Psbt::parse(&with).unwrap(), 0, 0, 0);
+        verify_final(&r.unwrap(), &spk);
     }
 
     // descriptor_tests.cpp lines 1185 to 1189: both timelocks, under
@@ -999,7 +997,8 @@ fn miniscript_finalizer() {
             .update_psbt_input(&Psbt::parse(&start).unwrap(), 0, 0, 0)
             .unwrap();
         let (signed, _) = Psbt::parse(&updated).unwrap().sign_to_vec(&key).unwrap();
-        match d.finalize_psbt_input(&Psbt::parse(&signed).unwrap(), 0, 0, 0) {
+        let r = d.finalize_psbt_input(&Psbt::parse(&signed).unwrap(), 0, 0, 0);
+        match r {
             Ok(fin) => {
                 assert!(ok);
                 verify_final(&fin, &spk);
@@ -1037,7 +1036,8 @@ fn miniscript_finalizer() {
             .unwrap()
             .set_input_record_to_vec(0, &k, &preimage)
             .unwrap();
-        match d.finalize_psbt_input(&Psbt::parse(&cur).unwrap(), 0, 0, 0) {
+        let r = d.finalize_psbt_input(&Psbt::parse(&cur).unwrap(), 0, 0, 0);
+        match r {
             Ok(fin) => {
                 assert!(ok);
                 verify_final(&fin, &spk);
@@ -2063,6 +2063,194 @@ const CORE_CHECK: &[(&str, &str, &str, &[&[&str]])] = &[
         ],
     ),
 ];
+
+/// What Bitcoin Core's `Expand` gives `InferDescriptor` in `Check()`: the
+/// redeem, witness and taproot scripts, and the keys.
+fn expand_provider(d: &Descriptor, index: u32) -> InferProvider {
+    let mut p = InferProvider::new();
+    for out in d.derive(0, index).unwrap() {
+        p.add_derived(&out).unwrap();
+    }
+    d.node.for_each_key(&mut |k| {
+        if let Ok(b) = k.script_bytes(0, index) {
+            p.add_pubkey(&b);
+        }
+    });
+    p
+}
+
+#[test]
+fn core_infer_roundtrip() {
+    // descriptor_tests.cpp `Check()` lines 481 to 489: the descriptor
+    // inferred from each script (with what expanding the descriptor
+    // provides) is solvable (none of the cases is UNSOLVABLE) and gives the
+    // same script
+    for (prv, _, _, expected) in CORE_CHECK {
+        let d = Descriptor::parse(prv).unwrap();
+        for i in 0..expected.len() as u32 {
+            let p = expand_provider(&d, i);
+            for out in d.derive(0, i).unwrap() {
+                let inferred = Descriptor::infer(&out.script_pubkey, &p);
+                assert!(
+                    !matches!(inferred.node, Node::Raw(_) | Node::Addr(..)),
+                    "{prv}: {inferred:?}"
+                );
+                let again = inferred.derive(0, 0).unwrap();
+                assert_eq!(again.len(), 1);
+                assert_eq!(again[0].script_pubkey, out.script_pubkey, "{prv}");
+                // its canonical form parses back
+                let text = inferred.to_string();
+                let parsed = Descriptor::parse(&text);
+                if let Ok(parsed) = parsed {
+                    assert_eq!(parsed.script_pubkey(0, 0).unwrap(), out.script_pubkey);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn core_infer() {
+    // descriptor_tests.cpp `CheckInferDescriptor` cases, lines 1216 to 1227:
+    // (script, expected descriptor, known scripts, known keys with origins)
+    type Case<'a> = (&'a str, &'a str, &'a [&'a str], &'a [(&'a str, &'a str)]);
+    let cases: &[Case<'_>] = &[
+        (
+            "a9141a31ad23bf49c247dd531a623c2ef57da3c400c587",
+            "sh(pkh([deadbeef/0h/0h/0]03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd))",
+            &["76a9149a1c78a507689f6f54b847ad1cef1e614ee23f1e88ac"],
+            &[(
+                "03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd",
+                "deadbeef/0h/0h/0",
+            )],
+        ),
+        (
+            "41069228de6902abb4f541791f6d7f925b10e2078ccb1298856e5ea5cc5fd667f930eac37a00cc07f9a91ef3c2d17bf7a17db04552ff90ac312a5b8b4caca6c97aa4ac",
+            "raw(41069228de6902abb4f541791f6d7f925b10e2078ccb1298856e5ea5cc5fd667f930eac37a00cc07f9a91ef3c2d17bf7a17db04552ff90ac312a5b8b4caca6c97aa4ac)",
+            &[],
+            &[(
+                "069228de6902abb4f541791f6d7f925b10e2078ccb1298856e5ea5cc5fd667f930eac37a00cc07f9a91ef3c2d17bf7a17db04552ff90ac312a5b8b4caca6c97aa4",
+                "",
+            )],
+        ),
+        (
+            "76a91445ff7c2327866472639d507334a9a00119dfd32688ac",
+            "addr(17P7ge56F2QcdHxxRBa2NyzmejFggPwBJ9)",
+            &[],
+            &[(
+                "069228de6902abb4f541791f6d7f925b10e2078ccb1298856e5ea5cc5fd667f930eac37a00cc07f9a91ef3c2d17bf7a17db04552ff90ac312a5b8b4caca6c97aa4",
+                "",
+            )],
+        ),
+        (
+            "001422e363a523947a110d9a9eb114820de183aca313",
+            "addr(bc1qyt3k8ffrj3apzrv6n6c3fqsduxp6egcnk2r66j)",
+            &[],
+            &[(
+                "049228de6902abb4f541791f6d7f925b10e2078ccb1298856e5ea5cc5fd667f930eac37a00cc07f9a91ef3c2d17bf7a17db04552ff90ac312a5b8b4caca6c97aa4",
+                "",
+            )],
+        ),
+        (
+            "76a914a31725c74421fadc50d35520ab8751ed120af80588ac",
+            "pkh(04c56fe4a92d401bcbf1b3dfbe4ac3dac5602ca155a3681497f02c1b9a733b92d704e2da6ec4162e4846af9236ef4171069ac8b7f8234a8405b6cadd96f34f5a31)",
+            &[],
+            &[(
+                "04c56fe4a92d401bcbf1b3dfbe4ac3dac5602ca155a3681497f02c1b9a733b92d704e2da6ec4162e4846af9236ef4171069ac8b7f8234a8405b6cadd96f34f5a31",
+                "",
+            )],
+        ),
+        (
+            "4104032540df1d3c7070a8ab3a9cdd304dfc7fd1e6541369c53c4c3310b2537d91059afc8b8e7673eb812a32978dabb78c40f2e423f7757dca61d11838c7aeeb5220ac",
+            "pk(04032540df1d3c7070a8ab3a9cdd304dfc7fd1e6541369c53c4c3310b2537d91059afc8b8e7673eb812a32978dabb78c40f2e423f7757dca61d11838c7aeeb5220)",
+            &[],
+            &[(
+                "04032540df1d3c7070a8ab3a9cdd304dfc7fd1e6541369c53c4c3310b2537d91059afc8b8e7673eb812a32978dabb78c40f2e423f7757dca61d11838c7aeeb5220",
+                "",
+            )],
+        ),
+    ];
+    for (script, want, scripts, keys) in cases {
+        let mut p = InferProvider::new();
+        for s in *scripts {
+            p.add_script(&hex::decode(s).unwrap());
+        }
+        for (k, origin) in *keys {
+            let k = hex::decode(k).unwrap();
+            if origin.is_empty() {
+                p.add_pubkey(&k);
+            } else {
+                let mut parts = origin.split('/');
+                let mut fp = [0u8; 4];
+                fp.copy_from_slice(&hex::decode(parts.next().unwrap()).unwrap());
+                let path: Vec<u32> = parts.map(|s| parse_step(s).unwrap()).collect();
+                p.add_key_origin(&k, fp, &path);
+            }
+        }
+        let d = Descriptor::infer(&hex::decode(script).unwrap(), &p);
+        assert_eq!(
+            d.to_string(),
+            format!(
+                "{want}#{}",
+                core::str::from_utf8(&checksum(want).unwrap()).unwrap()
+            )
+        );
+    }
+
+    // lines 1129 to 1149: a 2-of-4 multisig with a non-minimal push of the
+    // threshold, or of the key count, is not multi() (keys made up)
+    let keys: Vec<String> = (1u8..=4)
+        .map(|i| {
+            let mut sk = [0u8; 32];
+            sk[31] = i;
+            hexstr::encode(
+                SecpPrivateKey::from_bytes(&sk)
+                    .unwrap()
+                    .public_key()
+                    .serialize_compressed(),
+            )
+        })
+        .collect();
+    let body: String = keys.iter().map(|k| format!("21{k}")).collect();
+    for script in [format!("0102{body}54ae"), format!("52{body}0104ae")] {
+        let d = Descriptor::infer(&hex::decode(&script).unwrap(), &InferProvider::new());
+        assert!(d.to_string().starts_with("raw("), "{script}");
+    }
+    // with OP_2 and OP_4 it is
+    let d = Descriptor::infer(
+        &hex::decode(format!("52{body}54ae")).unwrap(),
+        &InferProvider::new(),
+    );
+    assert!(d.to_string().starts_with("multi(2,"));
+}
+
+#[test]
+fn infer_miniscript() {
+    // descriptor_tests.cpp lines 1213 and 1214: the taproot tree with a
+    // miniscript leaf and a multi_a() leaf infers back to the descriptor,
+    // keys in hex; without the tree it is rawtr()
+    let d = Descriptor::parse("tr(a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd,{and_v(and_v(v:hash256(ae253ca2a54debcac7ecf414f6734f48c56421a08bb59182ff9f39a6fffdb588),v:pk(KykUPmR5967F4URzMUeCv9kNMU9CNRWycrPmx3ZvfkWoQLabbimL)),older(42)),multi_a(2,adf586a32ad4b0674a86022b000348b681b4c97a811f67eefe4a6e066e55080c,KztMyyi1pXUtuZfJSB7JzVdmJMAz7wfGVFoSRUR5CVZxXxULXuGR)})").unwrap();
+    let spk = d.script_pubkey(0, 0).unwrap();
+    let inferred = Descriptor::infer(&spk, &expand_provider(&d, 0));
+    assert_eq!(
+        inferred.to_string_without_checksum(),
+        "tr(a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd,{and_v(and_v(v:hash256(ae253ca2a54debcac7ecf414f6734f48c56421a08bb59182ff9f39a6fffdb588),v:pk(1c9bc926084382e76da33b5a52d17b1fa153c072aae5fb5228ecc2ccf89d79d5)),older(42)),multi_a(2,adf586a32ad4b0674a86022b000348b681b4c97a811f67eefe4a6e066e55080c,14fa4ad085cdee1e2fc73d491b36a96c192382b1d9a21108eb3533f630364f9f)})"
+    );
+    assert_eq!(
+        Descriptor::infer(&spk, &InferProvider::new()).to_string_without_checksum(),
+        format!("rawtr({})", hexstr::encode(&spk[2..]))
+    );
+    // a wsh() miniscript (line 1154's normalized form): without its
+    // witness script, the output is an address
+    let d = Descriptor::parse("wsh(and_v(vc:andor(pk(03cdabb7f2dce7bfbd8a0b9570c6fd1e712e5d64045e9d6b517b3d5072251dc204),pk_k(032707170c71d8f75e4ca4e3fce870b9409dcaf12b051d3bcadff74747fa7619c0),and_v(v:older(1),pk_k(02aa27e5eb2c185e87cd1dbc3e0efc9cb1175235e0259df1713424941c3cb40402))),after(10)))").unwrap();
+    let spk = d.script_pubkey(0, 0).unwrap();
+    let inferred = Descriptor::infer(&spk, &expand_provider(&d, 0));
+    assert_eq!(inferred.to_string(), d.to_string());
+    assert_eq!(
+        Descriptor::infer(&spk, &InferProvider::new()).to_string_without_checksum(),
+        format!("addr({})", d.address("bitcoin", 0, 0).unwrap())
+    );
+}
 
 #[test]
 fn testnet_keys() {
