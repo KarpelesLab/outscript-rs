@@ -12,7 +12,8 @@
 //!   `https://api.mainnet.aptoslabs.com/v1/transactions/by_hash/{hash}`,
 //!   rebuilt here from their fields; and, in `testdata/mainnet.txt`, the
 //!   BCS of fee-payer, orderless, keyless, multi-key, secp256k1,
-//!   account-abstraction, multi-agent and script transactions, fetched on
+//!   account-abstraction, multi-agent, script and MultiEd25519
+//!   transactions, fetched on
 //!   2026-12-13 from
 //!   `.../v1/transactions/by_version/{version}` (`Accept:
 //!   application/x-bcs`).
@@ -669,6 +670,36 @@ mod authenticators {
                     assert!(matches!(tx.raw_txn.payload, TransactionPayload::Script(_)));
                     verified.unwrap();
                 }
+                // a 4-of-7 MultiEd25519 sender (the JSON of the same
+                // endpoint: threshold 4, bitmap 0x6c000000)
+                "8461163214" => {
+                    let TransactionAuthenticator::MultiEd25519 {
+                        public_key,
+                        signature,
+                    } = &tx.authenticator
+                    else {
+                        panic!("multi-ed25519")
+                    };
+                    assert_eq!(public_key.public_keys().len(), 7);
+                    assert_eq!(public_key.threshold(), 4);
+                    assert_eq!(signature.signatures().len(), 4);
+                    assert_eq!(signature.bitmap(), [0x6c, 0, 0, 0]);
+                    assert_eq!(sender.authentication_key(), Some(tx.raw_txn.sender));
+                    verified.unwrap();
+                    // one signature dropped: under the threshold
+                    let bitmap = signature.bitmap();
+                    let mut sigs: Vec<_> = (0..32u8)
+                        .filter(|&i| bitmap[usize::from(i / 8)] >> (7 - i % 8) & 1 == 1)
+                        .zip(signature.signatures().iter().copied())
+                        .collect();
+                    sigs.pop();
+                    let short = MultiEd25519Signature::new(sigs).unwrap();
+                    let msg = tx.raw_txn.signing_message();
+                    assert_eq!(
+                        public_key.verify(&msg, &short),
+                        Err(Error::InvalidSignature)
+                    );
+                }
                 _ => panic!("{version}"),
             }
             // the signatures that verify fail over another transaction
@@ -679,7 +710,7 @@ mod authenticators {
             }
             seen += 1;
         }
-        assert_eq!(seen, 11);
+        assert_eq!(seen, 12);
     }
 
     #[test]
