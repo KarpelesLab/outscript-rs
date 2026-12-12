@@ -448,13 +448,15 @@ mod types {
         }
     }
 
-    /// A real mainnet transaction of each type: the blob round-trips,
-    /// hashes to the transaction id, its signature verifies, and the
-    /// node's JSON reads to the same transaction.
+    /// A real mainnet transaction of each type (and two multi-signed ones):
+    /// the blob round-trips, hashes to the transaction id, its signatures
+    /// verify, and the node's JSON reads to the same transaction and is
+    /// what it writes.
     #[test]
     fn mainnet_types() {
         let v = vectors();
         let txs = v["mainnet_types"].as_array().unwrap();
+        let mut multisigned = 0;
         for m in txs {
             let blob = h(s(&m["tx_blob"]));
             let tx = XrpTx::decode(&blob).unwrap_or_else(|e| panic!("{}: {e:?}", m["type"]));
@@ -465,12 +467,39 @@ mod types {
             let mut bad = tx.clone();
             bad.fee += 1;
             assert_eq!(bad.verify(), Err(Error::InvalidSignature));
+            if !tx.signers.is_empty() {
+                // multi-signed: no single signature, and each signer's own
+                // signature counts
+                multisigned += 1;
+                assert_eq!(tx.signing_pub_key, Some(Vec::new()));
+                assert!(tx.txn_signature.is_none());
+                assert!(tx.signers.windows(2).all(|w| w[0].account < w[1].account));
+                let mut bad = tx.clone();
+                bad.signers[0].txn_signature = bad.signers[1].txn_signature.clone();
+                assert_eq!(bad.verify(), Err(Error::InvalidSignature));
+            }
             #[cfg(feature = "serde")]
-            assert_eq!(
-                XrpTx::from_json(&m["tx_json"]).unwrap_or_else(|e| panic!("{}: {e:?}", m["type"])),
-                tx
-            );
+            {
+                assert_eq!(
+                    XrpTx::from_json(&m["tx_json"])
+                        .unwrap_or_else(|e| panic!("{}: {e:?}", m["type"])),
+                    tx
+                );
+                // and the JSON written is the node's, less what the node
+                // adds about the ledger (and with `Amount`, not the API v2
+                // alias `DeliverMax`)
+                let mut j = m["tx_json"].clone();
+                let o = j.as_object_mut().unwrap();
+                for k in ["ledger_index", "ctid", "date"] {
+                    o.remove(k);
+                }
+                if let Some(a) = o.remove("DeliverMax") {
+                    o.insert("Amount".into(), a);
+                }
+                assert_eq!(tx.to_json(), j, "{}", m["hash"]);
+            }
         }
+        assert_eq!(multisigned, 2);
     }
 
     /// ripple-binary-codec's per-type fixtures. Some lack `Fee` or
