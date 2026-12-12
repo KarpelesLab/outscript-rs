@@ -456,7 +456,7 @@ mod types {
     fn mainnet_types() {
         let v = vectors();
         let txs = v["mainnet_types"].as_array().unwrap();
-        let mut multisigned = 0;
+        let (mut multisigned, mut claims) = (0, 0);
         for m in txs {
             let blob = h(s(&m["tx_blob"]));
             let tx = XrpTx::decode(&blob).unwrap_or_else(|e| panic!("{}: {e:?}", m["type"]));
@@ -477,6 +477,22 @@ mod types {
                 let mut bad = tx.clone();
                 bad.signers[0].txn_signature = bad.signers[1].txn_signature.clone();
                 assert_eq!(bad.verify(), Err(Error::InvalidSignature));
+            }
+            if let XrpTxBody::PaymentChannelClaim(c) = &tx.body {
+                // the claim's own signature: `CLM\0`, the channel, the
+                // balance in drops (rippled's serializePayChanAuthorization)
+                let Some(XrpAmount::Drops(drops)) = c.balance else {
+                    panic!("claim balance")
+                };
+                let mut claim = b"CLM\0".to_vec();
+                claim.extend_from_slice(&c.channel);
+                claim.extend_from_slice(&drops.to_be_bytes());
+                let key = c.public_key.as_ref().unwrap();
+                let sig = c.signature.as_ref().unwrap();
+                assert!(verify(key, &claim, sig));
+                claim.push(0);
+                assert!(!verify(key, &claim, sig));
+                claims += 1;
             }
             #[cfg(feature = "serde")]
             {
@@ -499,7 +515,7 @@ mod types {
                 assert_eq!(tx.to_json(), j, "{}", m["hash"]);
             }
         }
-        assert_eq!(multisigned, 2);
+        assert_eq!((multisigned, claims), (2, 1));
     }
 
     /// ripple-binary-codec's per-type fixtures. Some lack `Fee` or
