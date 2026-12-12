@@ -338,6 +338,8 @@ fn ss58_dest(s: &str) -> MultiAddress {
 // and 24318602. The checkpoints are the hashes of their era birth blocks
 // 24319045, 24318872, 24318983, 24318724, 24318538 and 24318561; the
 // extrinsic hashes are those py-substrate-interface 1.9.0 reported.
+// Spec version 2007001 is still the runtime there at block 24323587
+// (`state_getRuntimeVersion`, 2026-12-13).
 const MAINNET: &[MainnetTx] = &[
     // sr25519, Balances.transfer_allow_death, era (64, 5)
     MainnetTx {
@@ -916,6 +918,115 @@ fn mainnet_kusama_relay_extrinsics() {
     let other = Additional::new(1007001, 26, KUSAMA_GENESIS, h32(KUSAMA[0].checkpoint))
         .with_metadata_hash(h32(RELAY_METADATA_HASH));
     assert!(!first.verify(&other));
+}
+
+// Fetched 2026-12-13 from https://kusama-asset-hub-rpc.polkadot.io
+// (`chain_getBlock`, `chain_getBlockHash`, `state_getRuntimeVersion`,
+// `state_call` of `Metadata_metadata_at_version(15)`): Kusama Asset Hub
+// (`statemine`) at spec version 2007001, transaction version 15, the
+// current runtime. Extrinsic 2 of blocks 24966315, 24966637, 24967199, 24967223 and 24972353; the checkpoints are the
+// hashes of their era birth blocks 24966296, 24966623, 24967197, 24967205 and 24972334, the extrinsic hashes are
+// Python's `hashlib.blake2b`, the destinations and values are decoded by
+// hand (SCALE, SS58 prefix 2). The V15 metadata at block 24972353 has
+// `Balances` at index 10 (`transfer_allow_death` 0, `transfer_keep_alive`
+// 3), as on Polkadot Asset Hub, and the extensions `AuthorizeCall`,
+// `CheckNonZeroSender`, `CheckSpecVersion`, `CheckTxVersion`,
+// `CheckGenesis`, `CheckMortality`, `CheckNonce`, `CheckWeight`,
+// `ChargeAssetTxPayment`, `PrevalidateAttests`, `CheckMetadataHash`,
+// `EthSetOrigin` and `StorageWeightReclaim`, of which only mortality,
+// nonce, the asset payment and the metadata-hash mode are encoded, and
+// only spec and transaction version, genesis, checkpoint and metadata
+// hash are signed. None of these transactions enables the metadata hash.
+const KUSAMA_ASSET_HUB: &[MainnetTx] = &[
+    // ed25519, Balances.transfer_allow_death with a tip of 1000000000, era (1024, 152)
+    MainnetTx {
+        hex: "5d0284004db736d9a81526c8a0e256de8a6b5ba9b0a01f9e9ddda4e01d14e31aee8c520a00a2c3987c915ab62b21303b17d979cb00a524899783cfdecc997231055403e77f24b1b90ddbbc007ec5d241a7fc915dcdb75bb26f76c9a0b8f6a671bb88d19f0989097d4a02286bee00000a00005b71d804ed379bd7ceb2ccc1da3ad5e31b946dc470b73c0589feb796a1eaa1000ba0f05f35e445",
+        hash: "f3234f0c047416a774ad5c7fdef0ade408d6061233b54ed5d5e85711ac1d9fd0",
+        checkpoint: "f790a14e013d4a6e01f3ae7f6330423078eb56f5f4ff5f37e1cee5b3277ac37c",
+        call: || {
+            balances_transfer(
+                ASSET_HUB_TRANSFER_ALLOW_DEATH,
+                &ss58_dest("EeDhCnEPX8eitysY6ApQXxMeiZSYMcst3YixR4nzMuARyVy"),
+                76846450340000,
+            )
+        },
+    },
+    // ed25519, Balances.transfer_keep_alive, era (1024, 479)
+    MainnetTx {
+        hex: "5102840035bc8ed9a9d3382ad1f7ea7371977546de0b4148c282c8d669924e1420d8e85700488de60c937dcf8eb516eac6c0757f175a496a8aaac6edc85487e3195536463694783f4c3bee44d904c7cee211a487cdcef13a7c2b7a176cc34fc8e48e33bd04f91d35350000000a0300b50f2ff555981936113a452f489286f4eeb4cbf25f24ab0ca7002672971e2f3a0b8080fc3f8b1e",
+        hash: "6e786d640cf5f0d2fa186d573efde40b301660dff2279ba15a40c803e88b718e",
+        checkpoint: "f44d62891787a1480051bd2ff55eee50c591aebe96db179e0ccc854227bdbcfb",
+        call: || {
+            balances_transfer(
+                ASSET_HUB_TRANSFER_KEEP_ALIVE,
+                &ss58_dest("GfihMGsSJLjTowthAWHxiqJ8iVWxRvhCJ4nUXh7ByfBCw8t"),
+                33583422800000,
+            )
+        },
+    },
+    // sr25519, Balances.transfer_allow_death, era (32, 29)
+    MainnetTx {
+        hex: "51028400e86a0bb86e84afdb1729b19fa4fe3bc22f5f9ad97fb538bac551bbe3f1373b70014083f46057f9d77e25feba39fdacfec519fe65fcc31314e0efc363951d31f61199755618793db72944b44bacc895e21538fe84e183b6c5a0a9c2a8400d4bb58ad40159020000000a00003ca65179050228ad68ac64bb834e5b472f94345efefcb014fb56c021bccd9a450be500c218301b",
+        hash: "14e154c9190aa5ffd57144788161ddb4ad805cd9c888b703d25236582a4a2a95",
+        checkpoint: "04f604bf919b41d6a486f7a6267190325d27c1356f08ba222837801e59b6febd",
+        call: || {
+            balances_transfer(
+                ASSET_HUB_TRANSFER_ALLOW_DEATH,
+                &ss58_dest("DwqoDkDMwntwnM6GVZr77FXj5KLnbkibBpiNwQhSgdF2Ujj"),
+                29893387747557,
+            )
+        },
+    },
+    // sr25519, Balances.transfer_allow_death, era (64, 37)
+    MainnetTx {
+        hex: "510284003ca65179050228ad68ac64bb834e5b472f94345efefcb014fb56c021bccd9a4501928e9346187c43c997da5c1a9c352874d11bd8a15362abf260e5be7b5d8a191f35f1059cb6b206d04e51fd74a9caa18e849728015ab05d3393cbbb9a52590281550271180000000a0000a7208d10c6622f3f7eca1551de8355fde9de577dbb308d38994ace561738a51f0b3fb69614301b",
+        hash: "146c9b4d1a9b5ec6b030e008e16dddc201860117f5dd2237aca86a0253dfeb91",
+        checkpoint: "8740af1cec6aaf664983c423559cadb75556c7992e27eda93ee5b581df934a1e",
+        call: || {
+            balances_transfer(
+                ASSET_HUB_TRANSFER_ALLOW_DEATH,
+                &ss58_dest("GMTBdw2dAoN7yR1TwiLSgZXwMfqKphpSj3DRME6AX4dJEPu"),
+                29893317801535,
+            )
+        },
+    },
+    // ed25519, Balances.transfer_allow_death with a tip of 1000000000, era (1024, 46)
+    MainnetTx {
+        hex: "59028400f2ef5493678c2fe4b3f6f0e41f6a8ee2a38ba13a11d4bc821f6ae35538f4fa96006d034cae06313f92fc849fd6042febc2925ac4a1e97006c5082daf246705178191751de68622633ef95a4c297711a0781c8786e2976dfdb2e1556ab7580f4c04e9020802286bee00000a0000abbba6ae0bfdd63ef37f0bed75417dd79cfc0f59b97440558e0cf5f3c6977f110b290ea0ae2302",
+        hash: "37762333b9543a6c28b8a8c610c083dc613a8fa2e0dec0bb4d7e65e0594df219",
+        checkpoint: "9c3b74df35bb8395a2f34cb8d877af8ab75bf7417d160e1d6b955ee08768cd9a",
+        call: || {
+            balances_transfer(
+                ASSET_HUB_TRANSFER_ALLOW_DEATH,
+                &ss58_dest("GTVT4MHLJRJwHtMX3nquS56EJwYWLshjgqrNJqZXNZVTThq"),
+                2352276835881,
+            )
+        },
+    },
+];
+
+#[test]
+fn mainnet_kusama_asset_hub_extrinsics() {
+    for (i, tx) in KUSAMA_ASSET_HUB.iter().enumerate() {
+        let bytes = hex::decode(tx.hex).unwrap();
+        let ext = SignedExtrinsic::decode(&bytes, PaymentKind::Asset).unwrap();
+        assert_eq!(ext.call, (tx.call)().as_bytes(), "call {i}");
+        let mut buf = [0u8; 256];
+        let n = ext.encode_to_slice(&mut buf).unwrap();
+        assert_eq!(buf[..n], bytes[..], "re-encoding {i}");
+        #[cfg(feature = "alloc")]
+        assert_eq!(ext.encode(), bytes);
+        assert_eq!(hex::encode(ext.hash()), tx.hash, "hash {i}");
+        assert_eq!(ext.extra.payment, Payment::Asset(None));
+        assert!(!ext.extra.metadata_hash);
+        let add = Additional::new(2007001, 15, KUSAMA_ASSET_HUB_GENESIS, h32(tx.checkpoint));
+        assert!(ext.verify(&add), "signature {i}");
+        // not on Polkadot Asset Hub, nor at another transaction version
+        let polkadot = Additional::new(2007001, 15, POLKADOT_ASSET_HUB_GENESIS, h32(tx.checkpoint));
+        assert!(!ext.verify(&polkadot));
+        let wrong = Additional::new(2007001, 14, KUSAMA_ASSET_HUB_GENESIS, h32(tx.checkpoint));
+        assert!(!ext.verify(&wrong));
+    }
 }
 
 // Polkadot Asset Hub block 24318384, extrinsic 2 (fetched as
