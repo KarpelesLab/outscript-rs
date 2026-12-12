@@ -6,7 +6,9 @@
 //! and map keys sorted length-first then lexicographically by their encoded
 //! bytes.
 //!
-//! The decoder parses definite-length items into [`Cbor`] values, and additionally provides [`scan_item`], which measures one complete
+//! The decoder parses definite-length items into [`Cbor`] values (and, with
+//! [`Cbor::decode_indefinite`], indefinite-length ones too), and additionally
+//! provides [`scan_item`], which measures one complete
 //! data item — including indefinite-length strings/arrays/maps and tags — so
 //! real on-chain transactions can be split into their raw top-level elements.
 
@@ -172,7 +174,16 @@ impl Cbor {
     /// canonical order, encode back to other bytes.
     pub fn decode(data: &[u8]) -> Result<(Cbor, usize), Error> {
         let mut pos = 0;
-        let v = decode_value(data, &mut pos, 0)?;
+        let v = decode_value(data, &mut pos, 0, false)?;
+        Ok((v, pos))
+    }
+
+    /// Decodes like [`decode`](Self::decode), but also reads
+    /// indefinite-length strings, arrays and maps, into the definite-length
+    /// values that say the same: the value then encodes back to other bytes.
+    pub fn decode_indefinite(data: &[u8]) -> Result<(Cbor, usize), Error> {
+        let mut pos = 0;
+        let v = decode_value(data, &mut pos, 0, true)?;
         Ok((v, pos))
     }
 
@@ -271,47 +282,94 @@ fn check_count(data: &[u8], pos: usize, count: u64) -> Result<usize, Error> {
 /// values are decoded, encoded and dropped recursively.
 pub const MAX_DEPTH: usize = 64;
 
-fn decode_value(data: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, Error> {
+fn decode_value(
+    data: &[u8],
+    pos: &mut usize,
+    depth: usize,
+    indefinite_ok: bool,
+) -> Result<Cbor, Error> {
     let initial = data.get(*pos).copied();
     let (major, arg, indefinite) = read_head(data, pos)?;
-    if indefinite && matches!(major, 0..=6) {
+    if indefinite && (matches!(major, 0 | 1 | 6) || (matches!(major, 2..=5) && !indefinite_ok)) {
         return Err(Error::UnsupportedIndefiniteLength);
     }
     if matches!(major, 4..=6) && depth >= MAX_DEPTH {
         return Err(Error::NestingTooDeep);
     }
+    // the items of an indefinite-length container, until its break code
+    let more = |pos: &mut usize| -> Result<bool, Error> {
+        match data.get(*pos) {
+            Some(0xff) => {
+                *pos += 1;
+                Ok(false)
+            }
+            Some(_) => Ok(true),
+            None => Err(Error::UnexpectedEof),
+        }
+    };
     match major {
         0 => Ok(Cbor::Uint(arg)),
         1 => Ok(Cbor::NegInt(arg)),
-        2 => Ok(Cbor::Bytes(take(data, pos, arg)?.to_vec())),
-        3 => {
-            let text =
-                core::str::from_utf8(take(data, pos, arg)?).map_err(|_| Error::InvalidText)?;
-            Ok(Cbor::Text(text.into()))
+        2 | 3 => {
+            let bytes = if indefinite {
+                let mut bytes = Vec::new();
+                while more(pos)? {
+                    let (m, len, indef) = read_head(data, pos)?;
+                    if m != major || indef {
+                        return Err(Error::InvalidChunk);
+                    }
+                    bytes.extend_from_slice(take(data, pos, len)?);
+                }
+                bytes
+            } else {
+                take(data, pos, arg)?.to_vec()
+            };
+            if major == 2 {
+                return Ok(Cbor::Bytes(bytes));
+            }
+            String::from_utf8(bytes)
+                .map(Cbor::Text)
+                .map_err(|_| Error::InvalidText)
+        }
+        4 if indefinite => {
+            let mut items = Vec::new();
+            while more(pos)? {
+                items.push(decode_value(data, pos, depth + 1, indefinite_ok)?);
+            }
+            Ok(Cbor::Array(items))
         }
         4 => {
             let count = check_count(data, *pos, arg)?;
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
-                items.push(decode_value(data, pos, depth + 1)?);
+                items.push(decode_value(data, pos, depth + 1, indefinite_ok)?);
             }
             Ok(Cbor::Array(items))
         }
         5 => {
+            let mut entries = Vec::new();
+            if indefinite {
+                while more(pos)? {
+                    let k = decode_value(data, pos, depth + 1, indefinite_ok)?;
+                    let v = decode_value(data, pos, depth + 1, indefinite_ok)?;
+                    entries.push((k, v));
+                }
+                return Ok(Cbor::Map(entries));
+            }
             // two items an entry
             let items = arg.checked_mul(2).ok_or(Error::UnexpectedEof)?;
             let count = check_count(data, *pos, items)? / 2;
-            let mut entries = Vec::with_capacity(count);
+            entries.reserve(count);
             for _ in 0..count {
-                let k = decode_value(data, pos, depth + 1)?;
-                let v = decode_value(data, pos, depth + 1)?;
+                let k = decode_value(data, pos, depth + 1, indefinite_ok)?;
+                let v = decode_value(data, pos, depth + 1, indefinite_ok)?;
                 entries.push((k, v));
             }
             Ok(Cbor::Map(entries))
         }
         6 => Ok(Cbor::Tag(
             arg,
-            Box::new(decode_value(data, pos, depth + 1)?),
+            Box::new(decode_value(data, pos, depth + 1, indefinite_ok)?),
         )),
         // Only the one-byte false, true and null. The argument alone does not
         // tell them from a float or a two-byte simple value that happens to
@@ -719,6 +777,44 @@ mod tests {
                 "{wrapped:x?}"
             );
         }
+    }
+
+    /// Indefinite-length items decode, on request, into the definite ones
+    /// that say the same (RFC 8949 appendix A).
+    #[test]
+    fn decodes_indefinite_on_request() {
+        for (hex, definite) in [
+            ("5f42010243030405ff", "450102030405"),
+            ("7f657374726561646d696e67ff", "6973747265616d696e67"),
+            ("9fff", "80"),
+            ("9f018202039f0405ffff", "8301820203820405"),
+            ("bf61610161629f0203ffff", "a26161016162820203"),
+            ("826161bf61626163ff", "826161a161626163"),
+        ] {
+            let bytes = hex::decode(hex).unwrap();
+            assert_eq!(
+                Cbor::decode(&bytes),
+                Err(Error::UnsupportedIndefiniteLength),
+                "{hex}"
+            );
+            let (value, len) = Cbor::decode_indefinite(&bytes).unwrap();
+            assert_eq!(len, bytes.len(), "{hex}");
+            assert_eq!(hex::encode(value.encode()), definite, "{hex}");
+        }
+        for (data, err) in [
+            (&[0x9f, 0x01][..], Error::UnexpectedEof),
+            (&[0xbf, 0x01, 0xff], Error::UnsupportedSimpleValue(0)),
+            (&[0x5f, 0x61, 0x61, 0xff], Error::InvalidChunk),
+            (&[0x7f, 0x62, 0xc3, 0x28, 0xff], Error::InvalidText),
+            (&[0x1f], Error::UnsupportedIndefiniteLength),
+            (&[0xdf, 0x00], Error::UnsupportedIndefiniteLength),
+        ] {
+            assert_eq!(Cbor::decode_indefinite(data), Err(err), "{data:x?}");
+        }
+        assert_eq!(
+            Cbor::decode_indefinite(&nested(&[0x9f], MAX_DEPTH + 1, &[0xff])),
+            Err(Error::NestingTooDeep)
+        );
     }
 
     #[test]
