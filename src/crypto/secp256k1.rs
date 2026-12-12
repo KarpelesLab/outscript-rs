@@ -230,7 +230,7 @@ impl SecpPrivateKey {
 
     /// Returns the 32-byte big-endian secret scalar, in a buffer wiped when
     /// dropped.
-    #[cfg(feature = "bip32")]
+    #[cfg(any(feature = "bip32", feature = "bitcoin"))]
     pub(crate) fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
         Zeroizing::new(self.d_be)
     }

@@ -88,7 +88,7 @@ pub const DEFAULT_SIGHASH_TYPES: &[u8] = &[0x00, 0x01, SIGHASH_UNIFIED | 0x01];
 /// The hash type to sign a taproot input with, given its declared
 /// `PSBT_IN_SIGHASH_TYPE`, if BIP-341 or the unified sighash defines it and
 /// `allowed` lists it.
-fn taproot_hash_type(declared: Option<u32>, allowed: &[u8]) -> Result<u8, Error> {
+pub(crate) fn taproot_hash_type(declared: Option<u32>, allowed: &[u8]) -> Result<u8, Error> {
     let t = match declared {
         None => 0,
         Some(t @ (0x00..=0x03 | 0x81..=0x83 | 0x21..=0x23 | 0xa1..=0xa3)) => t as u8,

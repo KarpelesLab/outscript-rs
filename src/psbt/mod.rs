@@ -16,6 +16,16 @@
 //!   [`DEFAULT_SIGHASH_TYPES`] (which commit to the whole transaction) are
 //!   signed unless the caller allows others through
 //!   [`Psbt::sign_to_slice_with_sighash_types`].
+//! - **MuSig2** (BIP-373): the participant keys, public nonces and partial
+//!   signatures of [`musig2`](crate::musig2) aggregate keys are parsed,
+//!   validated, combined and written like any other record.
+//!   [`Psbt::musig2_sessions`] finds what an input needs signed (key path or
+//!   script leaf, with BIP-328 derivation and the taproot tweak);
+//!   [`Psbt::add_musig2_nonce`] and [`Psbt::add_musig2_partial_sig`] run a
+//!   participant's two rounds, and [`Psbt::musig2_aggregate_to_slice`] turns
+//!   complete sets of partial signatures into `PSBT_IN_TAP_KEY_SIG` /
+//!   `PSBT_IN_TAP_SCRIPT_SIG` records for the finalizer. The updater side is
+//!   [`Psbt::add_input_musig2_participants`].
 //! - **Combiner**: [`Psbt::combine_to_slice`].
 //! - **Finalizer**: [`Psbt::finalize_to_slice`].
 //! - **Extractor**: [`Psbt::extract_tx_to_slice`].
@@ -31,8 +41,12 @@
 pub use crate::Error;
 
 mod finalize;
+mod musig2;
 mod sign;
 
+pub use musig2::{
+    Musig2Contribution, Musig2PartialSig, Musig2Participants, Musig2PubNonce, Musig2Session,
+};
 pub use sign::{DEFAULT_SIGHASH_TYPES, PsbtSigner, SignerError};
 
 #[cfg(feature = "alloc")]
@@ -101,6 +115,12 @@ pub mod input {
     pub const TAP_INTERNAL_KEY: u64 = 0x17;
     /// The taproot merkle root.
     pub const TAP_MERKLE_ROOT: u64 = 0x18;
+    /// A MuSig2 aggregate key and its participants (BIP-373).
+    pub const MUSIG2_PARTICIPANT_PUBKEYS: u64 = 0x1a;
+    /// A MuSig2 participant's public nonce (BIP-373).
+    pub const MUSIG2_PUB_NONCE: u64 = 0x1b;
+    /// A MuSig2 participant's partial signature (BIP-373).
+    pub const MUSIG2_PARTIAL_SIG: u64 = 0x1c;
     /// Proprietary data.
     pub const PROPRIETARY: u64 = 0xfc;
 }
@@ -119,6 +139,8 @@ pub mod output {
     pub const TAP_TREE: u64 = 0x06;
     /// A taproot key's leaf hashes and derivation path.
     pub const TAP_BIP32_DERIVATION: u64 = 0x07;
+    /// A MuSig2 aggregate key and its participants (BIP-373).
+    pub const MUSIG2_PARTICIPANT_PUBKEYS: u64 = 0x08;
     /// Proprietary data.
     pub const PROPRIETARY: u64 = 0xfc;
 }
@@ -431,7 +453,7 @@ impl<'a> Map<'a> {
     }
 
     /// The records, in encoded order.
-    pub fn records(&self) -> impl Iterator<Item = Record<'a>> + 'a {
+    pub fn records(&self) -> impl Iterator<Item = Record<'a>> + use<'a> {
         let mut r = Reader::new(self.bytes);
         core::iter::from_fn(move || {
             if r.is_empty() {
@@ -444,7 +466,7 @@ impl<'a> Map<'a> {
     }
 
     /// The records of one key type.
-    pub fn records_of(&self, key_type: u64) -> impl Iterator<Item = Record<'a>> + 'a {
+    pub fn records_of(&self, key_type: u64) -> impl Iterator<Item = Record<'a>> + use<'a> {
         self.records().filter(move |r| r.key_type() == key_type)
     }
 
@@ -608,6 +630,14 @@ fn validate_record(kind: MapKind, rec: &Record<'_>) -> Result<(), Error> {
         }
         (MapKind::Output, output::REDEEM_SCRIPT | output::WITNESS_SCRIPT | output::TAP_TREE) => {
             no_key_data()
+        }
+        (MapKind::Input, input::MUSIG2_PARTICIPANT_PUBKEYS)
+        | (MapKind::Output, output::MUSIG2_PARTICIPANT_PUBKEYS) => {
+            musig2::validate_participants(data, value)
+        }
+        (MapKind::Input, input::MUSIG2_PUB_NONCE) => musig2::validate_contribution(data, value, 66),
+        (MapKind::Input, input::MUSIG2_PARTIAL_SIG) => {
+            musig2::validate_contribution(data, value, 32)
         }
         // PSBTv2-only output fields
         (MapKind::Output, 0x03 | 0x04) => Err(Error::InvalidRecordKey),
@@ -1219,7 +1249,7 @@ impl<'a> PsbtInput<'a> {
         })
     }
     /// The partial signatures as `(pubkey, signature with sighash byte)`.
-    pub fn partial_sigs(&self) -> impl Iterator<Item = (&'a [u8], &'a [u8])> + 'a {
+    pub fn partial_sigs(&self) -> impl Iterator<Item = (&'a [u8], &'a [u8])> + use<'a> {
         self.0
             .records_of(input::PARTIAL_SIG)
             .map(|r| (r.key_data(), r.value))
@@ -1266,7 +1296,7 @@ impl<'a> PsbtInput<'a> {
         self.0.get_type(input::TAP_MERKLE_ROOT)?.try_into().ok()
     }
     /// The taproot leaf scripts, each with its control block.
-    pub fn tap_leaf_scripts(&self) -> impl Iterator<Item = TapLeafScript<'a>> + 'a {
+    pub fn tap_leaf_scripts(&self) -> impl Iterator<Item = TapLeafScript<'a>> + use<'a> {
         self.0.records_of(input::TAP_LEAF_SCRIPT).filter_map(|r| {
             let (&leaf_version, script) = r.value.split_last()?;
             Some(TapLeafScript {
@@ -1278,7 +1308,9 @@ impl<'a> PsbtInput<'a> {
     }
     /// The taproot script-path signatures as `(x-only pubkey, leaf hash,
     /// signature)`; a non-default sighash type is the signature's 65th byte.
-    pub fn tap_script_sigs(&self) -> impl Iterator<Item = (&'a [u8], &'a [u8], &'a [u8])> + 'a {
+    pub fn tap_script_sigs(
+        &self,
+    ) -> impl Iterator<Item = (&'a [u8], &'a [u8], &'a [u8])> + use<'a> {
         self.0.records_of(input::TAP_SCRIPT_SIG).filter_map(|r| {
             let (xonly, leaf_hash) = r.key_data().split_at_checked(32)?;
             Some((xonly, leaf_hash, r.value))

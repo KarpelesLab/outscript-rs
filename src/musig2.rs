@@ -129,6 +129,9 @@ pub enum Error {
     /// An input longer than BIP-327 allows (more than 2^32-1 bytes of extra
     /// input).
     TooLong,
+    /// The public nonce of the participant at this index is missing (from a
+    /// PSBT).
+    MissingNonce(usize),
 }
 
 impl fmt::Display for Error {
@@ -151,6 +154,7 @@ impl fmt::Display for Error {
             Error::CountMismatch => f.write_str("mismatched number of nonces, keys or index"),
             Error::HardenedDerivation => f.write_str("hardened derivation from an aggregate key"),
             Error::TooLong => f.write_str("input too long"),
+            Error::MissingNonce(i) => write!(f, "missing public nonce of signer {i}"),
         }
     }
 }
@@ -600,14 +604,22 @@ pub fn nonce_gen(
 /// Fails with [`Error::InvalidPubNonce`] naming the first invalid nonce, and
 /// with [`Error::Empty`] for no nonces.
 pub fn nonce_agg(pubnonces: &[[u8; 66]]) -> Result<[u8; 66], Error> {
-    if pubnonces.is_empty() {
+    nonce_agg_with(pubnonces.len(), |i| pubnonces[i])
+}
+
+/// [`nonce_agg`] over `count` nonces read through `nonce(i)`.
+pub(crate) fn nonce_agg_with(
+    count: usize,
+    nonce: impl Fn(usize) -> [u8; 66],
+) -> Result<[u8; 66], Error> {
+    if count == 0 {
         return Err(Error::Empty);
     }
     let mut out = [0u8; 66];
     for j in 0..2 {
         let mut r = ProjectivePoint::identity();
-        for (i, nonce) in pubnonces.iter().enumerate() {
-            let p = cpoint(&nonce[j * 33..(j + 1) * 33]).ok_or(Error::InvalidPubNonce(i))?;
+        for i in 0..count {
+            let p = cpoint(&nonce(i)[j * 33..(j + 1) * 33]).ok_or(Error::InvalidPubNonce(i))?;
             r = r.add(&p.to_projective());
         }
         out[j * 33..(j + 1) * 33].copy_from_slice(&cbytes_ext(&r));
@@ -816,12 +828,22 @@ impl<'a> SessionContext<'a> {
     /// [`verify_partial_sig`](Self::verify_partial_sig)), and with
     /// [`Error::Empty`].
     pub fn partial_sig_agg(&self, psigs: &[[u8; 32]]) -> Result<[u8; 64], Error> {
-        if psigs.is_empty() {
+        self.partial_sig_agg_with(psigs.len(), |i| psigs[i])
+    }
+
+    /// [`partial_sig_agg`](Self::partial_sig_agg) over `count` partial
+    /// signatures read through `psig(i)`.
+    pub(crate) fn partial_sig_agg_with(
+        &self,
+        count: usize,
+        psig: impl Fn(usize) -> [u8; 32],
+    ) -> Result<[u8; 64], Error> {
+        if count == 0 {
             return Err(Error::Empty);
         }
         let mut s = Scalar::ZERO;
-        for (i, p) in psigs.iter().enumerate() {
-            let si = Scalar::from_bytes_be(p).map_err(|_| Error::InvalidPartialSig(i))?;
+        for i in 0..count {
+            let si = Scalar::from_bytes_be(&psig(i)).map_err(|_| Error::InvalidPartialSig(i))?;
             s = s.add(&si);
         }
         let mut et = self.e.mul(&self.keyagg.tacc);
