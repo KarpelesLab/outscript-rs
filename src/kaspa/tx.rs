@@ -153,8 +153,9 @@ impl<'a> TxOutputRef<'a> {
     }
 }
 
-/// The output an input spends (rusty-kaspa's `UtxoEntry`, without its DAA
-/// score): what the signature hash commits to besides the transaction.
+/// The output an input spends (rusty-kaspa's `UtxoEntry`): its amount and
+/// script public key, which the signature hash commits to, and the DAA
+/// score, coinbase flag and covenant id the introspection opcodes read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SpentOutput<'a> {
@@ -164,16 +165,44 @@ pub struct SpentOutput<'a> {
     pub script_version: u16,
     /// The script public key's script.
     pub script: &'a [u8],
+    /// The DAA score of the block that created it.
+    pub block_daa_score: u64,
+    /// Whether a coinbase transaction created it.
+    pub is_coinbase: bool,
+    /// The covenant it carries, if any.
+    pub covenant_id: Option<Hash>,
 }
 
 impl<'a> SpentOutput<'a> {
-    /// A spent output of `amount` sompi locked by a script.
+    /// A spent output of `amount` sompi locked by a script, with a zero DAA
+    /// score, not from a coinbase and without a covenant.
     pub const fn new(amount: u64, script_version: u16, script: &'a [u8]) -> Self {
         SpentOutput {
             amount,
             script_version,
             script,
+            block_daa_score: 0,
+            is_coinbase: false,
+            covenant_id: None,
         }
+    }
+
+    /// Sets the DAA score of the block that created it.
+    pub const fn with_block_daa_score(mut self, block_daa_score: u64) -> Self {
+        self.block_daa_score = block_daa_score;
+        self
+    }
+
+    /// Marks it as created by a coinbase transaction.
+    pub const fn with_coinbase(mut self, is_coinbase: bool) -> Self {
+        self.is_coinbase = is_coinbase;
+        self
+    }
+
+    /// Sets the covenant it carries.
+    pub const fn with_covenant_id(mut self, covenant_id: Hash) -> Self {
+        self.covenant_id = Some(covenant_id);
+        self
     }
 }
 
@@ -358,50 +387,70 @@ impl<'a> TxRef<'a> {
         }
     }
 
-    /// Verifies the signature script of input `input_index` spending a P2PK
-    /// or P2PK-ECDSA output `spent`: `OP_DATA_65 <sig> <hash type>`, with the
-    /// signature valid for the script's key over the signature hash of that
-    /// hash type. A P2SH output is verified by running the signature script
-    /// and the redeem script, with the signature-checking subset of the
-    /// script engine of [`txscript`](super::txscript) (any other opcode
-    /// fails with [`Error::UnsupportedScript`]).
+    /// Verifies input `input_index` spending `spent` as the node does, by
+    /// running its scripts ([`TxRef::execute_input`]) with the default
+    /// [`EngineOptions`](super::txscript::EngineOptions): within
+    /// the script units the input commits to.
+    ///
+    /// A P2PK or P2PK-ECDSA spend with the standard signature script
+    /// (`OP_DATA_65 <sig> <hash type>`) takes a short path to the same
+    /// result. Only the output this input spends is known here: a script
+    /// reading the outputs other inputs spend (or covenant ids) fails with
+    /// [`Error::UnsupportedScript`]; [`TxRef::verify_inputs`] has them all.
+    /// So do zero-knowledge proofs. A spent output of a script version above
+    /// 0 is accepted, as by the node. Fails with [`Error::NotSigned`] for an
+    /// empty signature script that does not verify, and
+    /// [`Error::SignatureVerification`] for any other failure.
     pub fn verify_input(
         &self,
         input_index: usize,
         spent: &SpentOutput<'_>,
         reused: &mut SigHashReusedValues,
     ) -> Result<(), Error> {
+        use super::txscript::{self, DEFAULT_SIGOP_SCRIPT_UNITS, EngineOptions, Utxos};
         let input = self.inputs.get(input_index).ok_or(Error::InputIndex)?;
-        if let Some(hash) = super::txscript::p2sh_hash(spent) {
-            return super::txscript::verify_p2sh(self, input_index, spent, hash, reused);
+        let kind = p2pk_kind(spent);
+        if let (Ok(kind), [OP_DATA_65, rest @ ..]) = (&kind, input.signature_script)
+            && rest.len() == 65
+        {
+            let sig: [u8; 64] = rest[..64].try_into().expect("64 bytes");
+            let hash_type = SigHashType::from_u8(rest[64])?;
+            // the engine charges the signature check, then the true it pushes
+            let limit = txscript::allowed_script_units(
+                self.version,
+                input.sig_op_count,
+                input.compute_budget,
+            );
+            let ok = limit > DEFAULT_SIGOP_SCRIPT_UNITS
+                && match kind {
+                    P2pk::Schnorr(x) => {
+                        let h = self.signature_hash(input_index, spent, hash_type, reused)?;
+                        bip340_verify(x, &h, &sig)
+                    }
+                    P2pk::Ecdsa(c) => {
+                        let h = self.ecdsa_signature_hash(input_index, spent, hash_type, reused)?;
+                        let pk = SecpPublicKey::from_sec1(c).map_err(|_| Error::InvalidKey)?;
+                        let (r, s) = sig.split_at(32);
+                        let r: [u8; 32] = r.try_into().expect("32 bytes");
+                        let s: [u8; 32] = s.try_into().expect("32 bytes");
+                        !is_over_half_order(&s) && pk.verify(&h, &r, &s)
+                    }
+                };
+            return if ok {
+                Ok(())
+            } else {
+                Err(Error::SignatureVerification(input_index))
+            };
         }
-        let (sig, hash_type) = match input.signature_script {
-            [OP_DATA_65, rest @ ..] if rest.len() == 65 => {
-                let sig: [u8; 64] = rest[..64].try_into().expect("64 bytes");
-                (sig, SigHashType::from_u8(rest[64])?)
-            }
-            [] => return Err(Error::NotSigned),
-            _ => return Err(Error::InvalidSignature),
-        };
-        let ok = match p2pk_kind(spent)? {
-            P2pk::Schnorr(x) => {
-                let h = self.signature_hash(input_index, spent, hash_type, reused)?;
-                bip340_verify(&x, &h, &sig)
-            }
-            P2pk::Ecdsa(c) => {
-                let h = self.ecdsa_signature_hash(input_index, spent, hash_type, reused)?;
-                let pk = SecpPublicKey::from_sec1(&c).map_err(|_| Error::InvalidKey)?;
-                let (r, s) = sig.split_at(32);
-                let r: [u8; 32] = r.try_into().expect("32 bytes");
-                let s: [u8; 32] = s.try_into().expect("32 bytes");
-                !is_over_half_order(&s) && pk.verify(&h, &r, &s)
-            }
-        };
-        if ok {
-            Ok(())
-        } else {
-            Err(Error::SignatureVerification(input_index))
-        }
+        txscript::run_input(
+            self,
+            input_index,
+            Utxos::One(input_index, spent),
+            &EngineOptions::new(),
+            reused,
+        )
+        .map(|_| ())
+        .map_err(|e| txscript::script_error(self, input_index, e))
     }
 }
 

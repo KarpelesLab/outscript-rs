@@ -1,7 +1,22 @@
-//! Pay-to-script-hash spends and standard multisig: the part of
-//! rusty-kaspa's `crypto/txscript` (commit
-//! `eb30fc43b56c33662c45cd3d1ee69c35fc652690`) they need.
+//! The script engine and pay-to-script-hash spends: rusty-kaspa's
+//! `crypto/txscript` (commit `eb30fc43b56c33662c45cd3d1ee69c35fc652690`).
 //!
+//! - The engine ([`TxRef::execute_input`], [`TxRef::verify_inputs`]): every
+//!   opcode, the KIP-10 introspection opcodes and the covenant-era ones
+//!   (covenant ids and authorized outputs, `OP_CHAINBLOCKSEQCOMMIT` through
+//!   a [`SeqCommitAccessor`], signatures from the stack, BLAKE3,
+//!   `OP_NUM2BIN`/`OP_BIN2NUM`), number encodings, the stack, element,
+//!   script and operation limits, and the script unit accounting the node
+//!   runs every input under: signature operations, hashed and pushed bytes
+//!   and long script public keys, against the input's committed signature
+//!   operation count (version 0) or compute budget (version 1)
+//!   ([`EngineOptions`], [`allowed_script_units`]). The covenant rules the
+//!   node checks before running scripts come with it ([`covenant_id`]).
+//!   Zero-knowledge proofs (`OP_ZKPRECOMPILE`) are not verified: they fail
+//!   with [`ScriptError::Unsupported`]. The engine needs no heap; without
+//!   `alloc`, computed stack elements over 40 bytes are unsupported too.
+//! - Static signature operation counts ([`sig_op_count_upper_bound`],
+//!   [`p2sh_sig_op_count`]) and [`is_unspendable`].
 //! - Redeem scripts: `multisig_redeem_script` and
 //!   `multisig_redeem_script_ecdsa` of `standard/multisig.rs`
 //!   ([`multisig_redeem_script_to_slice`],
@@ -10,16 +25,7 @@
 //! - Signature scripts: `pay_to_script_hash_signature_script` of
 //!   `standard.rs` ([`p2sh_signature_script_to_slice`]): the signature
 //!   pushes, then a push of the redeem script.
-//! - Verification: the script engine's P2SH execution (`lib.rs`): the
-//!   signature script (push-only) runs, its last push must hash (BLAKE2b-256)
-//!   to the output's script hash, and the redeem script then runs on the
-//!   rest of the stack, which must end as a single true element. Of the
-//!   opcodes, only the pushes, `OP_VERIFY` and the signature checks
-//!   (`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGECDSA`,
-//!   `OP_CHECKMULTISIG`, `OP_CHECKMULTISIGVERIFY`, `OP_CHECKMULTISIGECDSA`,
-//!   `opcodes/mod.rs`) are implemented: a redeem script with any other
-//!   opcode fails with [`Error::UnsupportedScript`]. This is not a full
-//!   script engine.
+//! - [`opcodes`]: the opcode values and names.
 //!
 //! Kaspa's `OP_CHECKMULTISIG` takes no dummy element: the signatures are
 //! pushed in the order of their keys, each a 64-byte signature (Schnorr,
@@ -27,17 +33,28 @@
 //! byte, as [`TxRef::sign_multisig_input`] makes them.
 
 use crate::Error;
-use crate::crypto::secp256k1::{SecpPrivateKey, SecpPublicKey, bip340_verify, is_over_half_order};
+use crate::crypto::secp256k1::SecpPrivateKey;
 use crate::hash::blake2b_256;
 
-use super::address::{
-    KaspaAddress, OP_BLAKE2B, OP_CHECKSIG, OP_CHECKSIGECDSA, OP_DATA_32, OP_DATA_33, OP_EQUAL,
-    Prefix,
-};
+use super::address::{KaspaAddress, OP_BLAKE2B, OP_DATA_32, OP_DATA_33, OP_EQUAL, Prefix};
 use super::tx::{
-    Hash, SigHashReusedValues, SigHashType, SpentOutput, TxRef, ecdsa_signature_script,
+    SigHashReusedValues, SigHashType, SpentOutput, TxRef, ecdsa_signature_script,
     schnorr_signature_script,
 };
+
+mod engine;
+pub mod opcodes;
+
+pub use engine::{
+    CovenantError, DEFAULT_SIGOP_SCRIPT_UNITS, EngineOptions, FREE_SCRIPT_UNITS_PER_INPUT,
+    LOCK_TIME_THRESHOLD, MAX_OPS_PER_SCRIPT, MAX_SCRIPT_ELEMENT_SIZE,
+    MAX_SCRIPT_PUBLIC_KEY_VERSION, MAX_SCRIPTS_SIZE, MAX_STACK_SIZE,
+    SCRIPT_UNITS_PER_COMPUTE_BUDGET_UNIT, SCRIPT_UNITS_PER_GRAM, SCRIPT_UNITS_PER_SIGOP_COUNT_UNIT,
+    SEQUENCE_LOCK_TIME_DISABLED, SEQUENCE_LOCK_TIME_MASK, ScriptError, ScriptRun,
+    SeqCommitAccessor, allowed_script_units, covenant_id, is_unspendable, p2sh_sig_op_count,
+    sig_op_count_upper_bound,
+};
+pub(super) use engine::{Utxos, run_input};
 
 /// `OP_CHECKMULTISIG`: Schnorr multisig.
 pub const OP_CHECKMULTISIG: u8 = 0xae;
@@ -47,21 +64,7 @@ pub const OP_CHECKMULTISIGECDSA: u8 = 0xa9;
 /// `MAX_PUB_KEYS_PER_MUTLTISIG`).
 pub const MAX_MULTISIG_KEYS: usize = 20;
 
-const OP_0: u8 = 0x00;
-const OP_DATA_1: u8 = 0x01;
-const OP_DATA_75: u8 = 0x4b;
-const OP_PUSHDATA1: u8 = 0x4c;
-const OP_PUSHDATA2: u8 = 0x4d;
-const OP_PUSHDATA4: u8 = 0x4e;
-const OP_1NEGATE: u8 = 0x4f;
-const OP_1: u8 = 0x51;
-const OP_16: u8 = 0x60;
-const OP_VERIFY: u8 = 0x69;
-const OP_CHECKSIGVERIFY: u8 = 0xad;
-const OP_CHECKMULTISIGVERIFY: u8 = 0xaf;
-
-/// rusty-kaspa's `MAX_STACK_SIZE`.
-const MAX_STACK_SIZE: usize = 244;
+use opcodes::{OP_0, OP_1, OP_1NEGATE, OP_16, OP_DATA_1, OP_PUSHDATA1, OP_PUSHDATA2, OP_PUSHDATA4};
 
 // ---------------------------------------------------------------------------
 // Building
@@ -359,325 +362,23 @@ impl<'a> MultisigScript<'a> {
         self.count as u8
     }
 
+    /// The compute budget a version 1 input spending it needs: what covers
+    /// its most expensive run at [`DEFAULT_SIGOP_SCRIPT_UNITS`] per
+    /// signature check (`ComputeBudget::checked_covering_script_units`).
+    /// That run hashes the redeem script (2 units a byte), pushes its
+    /// 32-byte hash and two booleans, and checks a signature against every
+    /// key.
+    pub fn compute_budget(&self) -> u16 {
+        let units =
+            2 * self.script.len() as u64 + 32 + 2 + self.count as u64 * DEFAULT_SIGOP_SCRIPT_UNITS;
+        units
+            .saturating_sub(FREE_SCRIPT_UNITS_PER_INPUT)
+            .div_ceil(SCRIPT_UNITS_PER_COMPUTE_BUDGET_UNIT) as u16
+    }
+
     /// The P2SH address paying it.
     pub fn address(&self, prefix: Prefix) -> KaspaAddress {
         KaspaAddress::p2sh_from_redeem_script(prefix, self.script)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The script engine subset
-// ---------------------------------------------------------------------------
-
-/// Why a script failed.
-enum Fail {
-    /// An opcode outside this subset.
-    Unsupported,
-    /// The script fails.
-    Script,
-}
-
-type Run<T> = Result<T, Fail>;
-
-const TRUE: &[u8] = &[1];
-const FALSE: &[u8] = &[];
-const NUMBERS: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-const MINUS_ONE: &[u8] = &[0x81];
-
-struct Stack<'a> {
-    items: [&'a [u8]; MAX_STACK_SIZE],
-    len: usize,
-}
-
-impl<'a> Stack<'a> {
-    fn push(&mut self, item: &'a [u8]) -> Run<()> {
-        if self.len == MAX_STACK_SIZE {
-            return Err(Fail::Script);
-        }
-        self.items[self.len] = item;
-        self.len += 1;
-        Ok(())
-    }
-
-    fn pop(&mut self) -> Run<&'a [u8]> {
-        if self.len == 0 {
-            return Err(Fail::Script);
-        }
-        self.len -= 1;
-        Ok(self.items[self.len])
-    }
-
-    fn pop_bool(&mut self) -> Run<bool> {
-        Ok(as_bool(self.pop()?))
-    }
-
-    /// A number (rusty-kaspa's `deserialize_i64`, then a 32-bit one).
-    fn pop_i32(&mut self) -> Run<i32> {
-        let v = self.pop()?;
-        if v.len() > 8 {
-            return Err(Fail::Script);
-        }
-        let Some((&msb, rest)) = v.split_last() else {
-            return Ok(0);
-        };
-        let mut n = i64::from(msb & 0x7f);
-        for &b in rest.iter().rev() {
-            n = (n << 8) + i64::from(b);
-        }
-        if msb & 0x80 != 0 {
-            n = -n;
-        }
-        i32::try_from(n).map_err(|_| Fail::Script)
-    }
-}
-
-/// A stack element as a boolean: false if all zero (negative zero
-/// included).
-fn as_bool(v: &[u8]) -> bool {
-    match v.split_last() {
-        None => false,
-        Some((&last, rest)) => last & 0x7f != 0 || rest.iter().any(|&b| b != 0),
-    }
-}
-
-/// One opcode of `script` at `*pc`: the opcode and its push data.
-fn next_op<'a>(script: &'a [u8], pc: &mut usize) -> Run<(u8, &'a [u8])> {
-    let op = script[*pc];
-    *pc += 1;
-    let len = match op {
-        OP_DATA_1..=OP_DATA_75 => usize::from(op),
-        OP_PUSHDATA1 | OP_PUSHDATA2 | OP_PUSHDATA4 => {
-            let w = match op {
-                OP_PUSHDATA1 => 1,
-                OP_PUSHDATA2 => 2,
-                _ => 4,
-            };
-            let b = script.get(*pc..*pc + w).ok_or(Fail::Script)?;
-            *pc += w;
-            let mut l = [0u8; 4];
-            l[..w].copy_from_slice(b);
-            u32::from_le_bytes(l) as usize
-        }
-        _ => return Ok((op, &[])),
-    };
-    let data = script
-        .get(*pc..pc.checked_add(len).ok_or(Fail::Script)?)
-        .ok_or(Fail::Script)?;
-    *pc += len;
-    Ok((op, data))
-}
-
-/// The element a push opcode pushes, or `None` for another opcode.
-fn push_value(op: u8, data: &[u8]) -> Option<&[u8]> {
-    match op {
-        OP_0 => Some(FALSE),
-        OP_DATA_1..=OP_PUSHDATA4 => Some(data),
-        OP_1NEGATE => Some(MINUS_ONE),
-        OP_1..=OP_16 => {
-            let i = usize::from(op - OP_1);
-            Some(&NUMBERS[i..=i])
-        }
-        _ => None,
-    }
-}
-
-struct Engine<'t, 'a, 'r> {
-    tx: &'t TxRef<'a>,
-    index: usize,
-    spent: &'t SpentOutput<'t>,
-    reused: &'r mut SigHashReusedValues,
-}
-
-impl Engine<'_, '_, '_> {
-    fn sighash(&mut self, hash_type: SigHashType, ecdsa: bool) -> Run<Hash> {
-        let r = if ecdsa {
-            self.tx
-                .ecdsa_signature_hash(self.index, self.spent, hash_type, self.reused)
-        } else {
-            self.tx
-                .signature_hash(self.index, self.spent, hash_type, self.reused)
-        };
-        r.map_err(|_| Fail::Script)
-    }
-
-    /// Checks `sig` (with its hash type byte, not empty) against `key`
-    /// (rusty-kaspa's `check_schnorr_signature` / `check_ecdsa_signature`):
-    /// a malformed key or signature, or an unknown hash type, fails the
-    /// script; a wrong signature is false.
-    fn check(&mut self, sig: &[u8], key: &[u8], ecdsa: bool) -> Run<bool> {
-        let (&typ, sig) = sig.split_last().ok_or(Fail::Script)?;
-        let hash_type = SigHashType::from_u8(typ).map_err(|_| Fail::Script)?;
-        let sig: &[u8; 64] = sig.try_into().map_err(|_| Fail::Script)?;
-        if ecdsa {
-            if key.len() != 33 {
-                return Err(Fail::Script);
-            }
-            let pk = SecpPublicKey::from_sec1(key).map_err(|_| Fail::Script)?;
-            let h = self.sighash(hash_type, true)?;
-            let r: [u8; 32] = sig[..32].try_into().expect("32 bytes");
-            let s: [u8; 32] = sig[32..].try_into().expect("32 bytes");
-            // libsecp256k1 accepts only low-S signatures
-            Ok(!is_over_half_order(&s) && pk.verify(&h, &r, &s))
-        } else {
-            let x: &[u8; 32] = key.try_into().map_err(|_| Fail::Script)?;
-            let mut sec = [0x02u8; 33];
-            sec[1..].copy_from_slice(x);
-            SecpPublicKey::from_sec1(&sec).map_err(|_| Fail::Script)?;
-            let h = self.sighash(hash_type, false)?;
-            Ok(bip340_verify(x, &h, sig))
-        }
-    }
-
-    /// `OP_CHECKSIG` / `OP_CHECKSIGECDSA`.
-    fn checksig<'s>(&mut self, st: &mut Stack<'s>, ecdsa: bool) -> Run<()> {
-        let key = st.pop()?;
-        let sig = st.pop()?;
-        let ok = !sig.is_empty() && self.check(sig, key, ecdsa)?;
-        st.push(if ok { TRUE } else { FALSE })
-    }
-
-    /// `op_check_multisig_schnorr_or_ecdsa`.
-    fn checkmultisig<'s>(&mut self, st: &mut Stack<'s>, ecdsa: bool) -> Run<()> {
-        let num_keys = st.pop_i32()?;
-        if !(0..=MAX_MULTISIG_KEYS as i32).contains(&num_keys) {
-            return Err(Fail::Script);
-        }
-        let nk = num_keys as usize;
-        if st.len < nk {
-            return Err(Fail::Script);
-        }
-        let keys_at = st.len - nk;
-        st.len = keys_at;
-        let num_sigs = st.pop_i32()?;
-        if num_sigs < 0 || num_sigs > num_keys {
-            return Err(Fail::Script);
-        }
-        let ns = num_sigs as usize;
-        if st.len < ns {
-            return Err(Fail::Script);
-        }
-        let sigs_at = st.len - ns;
-        st.len = sigs_at;
-        // the popped keys and signatures stay in the array until pushed over
-        let (keys, sigs): ([&[u8]; MAX_MULTISIG_KEYS], [&[u8]; MAX_MULTISIG_KEYS]) = {
-            let mut k = [FALSE; MAX_MULTISIG_KEYS];
-            let mut s = [FALSE; MAX_MULTISIG_KEYS];
-            k[..nk].copy_from_slice(&st.items[keys_at..keys_at + nk]);
-            s[..ns].copy_from_slice(&st.items[sigs_at..sigs_at + ns]);
-            (k, s)
-        };
-        let mut failed = false;
-        let mut key_i = 0;
-        'sigs: for (sig_idx, sig) in sigs[..ns].iter().enumerate() {
-            if sig.is_empty() {
-                failed = true;
-                break;
-            }
-            loop {
-                if nk - key_i < ns - sig_idx {
-                    failed = true;
-                    break 'sigs;
-                }
-                let key = keys[key_i];
-                key_i += 1;
-                if self.check(sig, key, ecdsa)? {
-                    break;
-                }
-            }
-        }
-        // NULLFAIL: a failed check leaves every signature empty
-        if failed && sigs[..ns].iter().any(|s| !s.is_empty()) {
-            return Err(Fail::Script);
-        }
-        st.push(if failed { FALSE } else { TRUE })
-    }
-
-    /// Runs the redeem script on `st`.
-    fn run<'s>(&mut self, script: &'s [u8], st: &mut Stack<'s>) -> Run<()> {
-        let mut pc = 0;
-        while pc < script.len() {
-            let (op, data) = next_op(script, &mut pc)?;
-            if let Some(v) = push_value(op, data) {
-                st.push(v)?;
-                continue;
-            }
-            match op {
-                OP_VERIFY => {
-                    if !st.pop_bool()? {
-                        return Err(Fail::Script);
-                    }
-                }
-                OP_CHECKSIG | OP_CHECKSIGECDSA => self.checksig(st, op == OP_CHECKSIGECDSA)?,
-                OP_CHECKSIGVERIFY => {
-                    self.checksig(st, false)?;
-                    if !st.pop_bool()? {
-                        return Err(Fail::Script);
-                    }
-                }
-                OP_CHECKMULTISIG | OP_CHECKMULTISIGECDSA => {
-                    self.checkmultisig(st, op == OP_CHECKMULTISIGECDSA)?
-                }
-                OP_CHECKMULTISIGVERIFY => {
-                    self.checkmultisig(st, false)?;
-                    if !st.pop_bool()? {
-                        return Err(Fail::Script);
-                    }
-                }
-                _ => return Err(Fail::Unsupported),
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Verifies input `index` of `tx` spending the P2SH output `spent` with
-/// the hash `hash` (see the module documentation).
-pub(super) fn verify_p2sh(
-    tx: &TxRef<'_>,
-    index: usize,
-    spent: &SpentOutput<'_>,
-    hash: &[u8],
-    reused: &mut SigHashReusedValues,
-) -> Result<(), Error> {
-    let input = tx.inputs.get(index).ok_or(Error::InputIndex)?;
-    let sig_script = input.signature_script;
-    if sig_script.is_empty() {
-        return Err(Error::NotSigned);
-    }
-    let mut st = Stack {
-        items: [FALSE; MAX_STACK_SIZE],
-        len: 0,
-    };
-    let mut engine = Engine {
-        tx,
-        index,
-        spent,
-        reused,
-    };
-    let fail = Error::SignatureVerification(index);
-    let result = (|| -> Run<()> {
-        // the signature script: pushes only
-        let mut pc = 0;
-        while pc < sig_script.len() {
-            let (op, data) = next_op(sig_script, &mut pc)?;
-            st.push(push_value(op, data).ok_or(Fail::Script)?)?;
-        }
-        // the output: OP_BLAKE2B <hash> OP_EQUAL on the redeem script
-        let redeem = st.pop()?;
-        if blake2b_256(redeem) != hash {
-            return Err(Fail::Script);
-        }
-        // the redeem script, on the rest of the stack, which ends clean
-        engine.run(redeem, &mut st)?;
-        if st.len != 1 || !st.pop_bool()? {
-            return Err(Fail::Script);
-        }
-        Ok(())
-    })();
-    match result {
-        Ok(()) => Ok(()),
-        Err(Fail::Unsupported) => Err(Error::UnsupportedScript),
-        Err(Fail::Script) => Err(fail),
     }
 }
 
@@ -741,18 +442,24 @@ impl TxRef<'_> {
             return Err(Error::RedeemScriptMismatch);
         }
         let ms = MultisigScript::parse(redeem_script)?;
-        let mut engine = Engine {
-            tx: self,
-            index: input_index,
-            spent,
-            reused,
-        };
+        let ecdsa = ms.is_ecdsa();
         // the signature for each key, if any
         let mut chosen: [Option<&[u8; 66]>; MAX_MULTISIG_KEYS] = [None; MAX_MULTISIG_KEYS];
         for (i, key) in ms.keys().enumerate() {
-            chosen[i] = signatures.iter().find(|s| {
-                s[0] == 65 && matches!(engine.check(&s[1..], key, ms.is_ecdsa()), Ok(true))
-            });
+            for s in signatures {
+                let Ok(t) = SigHashType::from_u8(s[65]) else {
+                    continue;
+                };
+                let h = if ecdsa {
+                    self.ecdsa_signature_hash(input_index, spent, t, reused)?
+                } else {
+                    self.signature_hash(input_index, spent, t, reused)?
+                };
+                if s[0] == 65 && engine::check_signature(key, &s[1..65], &h, ecdsa) == Ok(true) {
+                    chosen[i] = Some(s);
+                    break;
+                }
+            }
         }
         let picked = chosen[..ms.key_count()]
             .iter()
@@ -769,5 +476,71 @@ impl TxRef<'_> {
         }
         let n = put_push(&mut out[sig_len..], redeem_script);
         Ok(sig_len + n)
+    }
+}
+
+impl TxRef<'_> {
+    /// Runs the scripts of input `input_index` as the node does
+    /// (rusty-kaspa's `TxScriptEngine::execute`): the signature script
+    /// (pushes only), the spent script public key and, for a P2SH output,
+    /// the redeem script, which must leave a single true element. `utxos`
+    /// are the outputs every input spends, in input order (with their DAA
+    /// scores, coinbase flags and covenant ids, which introspection reads),
+    /// and the covenant rules ([`TxRef::check_covenants`]) are checked
+    /// first. A spent output of a script version above
+    /// [`MAX_SCRIPT_PUBLIC_KEY_VERSION`] is accepted without running
+    /// anything. Returns the signature operations and script units used
+    /// (`get_sig_op_count` is its `used_sig_ops`).
+    pub fn execute_input(
+        &self,
+        input_index: usize,
+        utxos: &[SpentOutput<'_>],
+        options: &EngineOptions<'_>,
+        reused: &mut SigHashReusedValues,
+    ) -> Result<ScriptRun, ScriptError> {
+        self.check_covenants(utxos)?;
+        run_input(self, input_index, Utxos::All(utxos), options, reused)
+    }
+
+    /// The covenant rules the node checks before running any script
+    /// (`CovenantsContext::from_tx`): each covenant output's authorizing
+    /// input exists, and the outputs an input binds to a covenant its spent
+    /// output does not carry hash to that covenant's id ([`covenant_id`]).
+    pub fn check_covenants(&self, utxos: &[SpentOutput<'_>]) -> Result<(), ScriptError> {
+        engine::check_covenants(self, utxos).map_err(ScriptError::Covenants)
+    }
+
+    /// Verifies every input as the node does ([`TxRef::execute_input`])
+    /// spending `utxos`. Fails with [`Error::PrevOutCount`] unless there is
+    /// one spent output per input, [`Error::InvalidData`] for a covenant
+    /// rule, [`Error::UnsupportedScript`] for what this engine cannot decide
+    /// ([`ScriptError::Unsupported`]), and otherwise with
+    /// [`Error::NotSigned`] (empty signature script) or
+    /// [`Error::SignatureVerification`] for the first failing input.
+    pub fn verify_inputs(
+        &self,
+        utxos: &[SpentOutput<'_>],
+        options: &EngineOptions<'_>,
+    ) -> Result<(), Error> {
+        if utxos.len() != self.inputs.len() {
+            return Err(Error::PrevOutCount);
+        }
+        self.check_covenants(utxos)
+            .map_err(|_| Error::InvalidData)?;
+        let mut reused = SigHashReusedValues::new();
+        for i in 0..self.inputs.len() {
+            run_input(self, i, Utxos::All(utxos), options, &mut reused)
+                .map_err(|e| script_error(self, i, e))?;
+        }
+        Ok(())
+    }
+}
+
+/// The [`Error`] of a failed input.
+pub(super) fn script_error(tx: &TxRef<'_>, index: usize, e: ScriptError) -> Error {
+    match e {
+        ScriptError::Unsupported(_) => Error::UnsupportedScript,
+        _ if tx.inputs[index].signature_script.is_empty() => Error::NotSigned,
+        _ => Error::SignatureVerification(index),
     }
 }

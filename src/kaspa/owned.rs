@@ -108,7 +108,8 @@ impl KaspaOutput {
     }
 }
 
-/// An output being spent, owned: its amount and script public key.
+/// An output being spent, owned: its amount and script public key, and
+/// what the introspection opcodes read besides ([`SpentOutput`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct KaspaUtxo {
@@ -116,24 +117,40 @@ pub struct KaspaUtxo {
     pub amount: u64,
     /// The script public key.
     pub script_public_key: ScriptPublicKey,
+    /// The DAA score of the block that created it.
+    pub block_daa_score: u64,
+    /// Whether a coinbase transaction created it.
+    pub is_coinbase: bool,
+    /// The covenant it carries, if any.
+    pub covenant_id: Option<Hash>,
 }
 
 impl KaspaUtxo {
-    /// A spent output of `amount` sompi.
+    /// A spent output of `amount` sompi, with a zero DAA score, not from a
+    /// coinbase and without a covenant (set the public fields for those).
     pub fn new(amount: u64, script_public_key: ScriptPublicKey) -> Self {
         KaspaUtxo {
             amount,
             script_public_key,
+            block_daa_score: 0,
+            is_coinbase: false,
+            covenant_id: None,
         }
     }
 
     /// The borrowed form.
     pub fn as_spent(&self) -> SpentOutput<'_> {
-        SpentOutput::new(
+        let s = SpentOutput::new(
             self.amount,
             self.script_public_key.version,
             &self.script_public_key.script,
         )
+        .with_block_daa_score(self.block_daa_score)
+        .with_coinbase(self.is_coinbase);
+        match self.covenant_id {
+            Some(c) => s.with_covenant_id(c),
+            None => s,
+        }
     }
 }
 
@@ -351,8 +368,10 @@ impl KaspaTx {
     /// ([`TxRef::sign_multisig_input`]): returns the signature push, for
     /// [`set_multisig_signatures`](Self::set_multisig_signatures) once
     /// enough signers have signed. A version 0 input commits to its
-    /// signature operation count, which must be set before signing:
-    /// [`MultisigScript::sig_op_count`](super::MultisigScript::sig_op_count).
+    /// signature operation count, and a version 1 input to its compute
+    /// budget, which must be set before signing:
+    /// [`MultisigScript::sig_op_count`](super::MultisigScript::sig_op_count),
+    /// [`MultisigScript::compute_budget`](super::MultisigScript::compute_budget).
     pub fn sign_multisig_input(
         &self,
         input_index: usize,
@@ -404,19 +423,16 @@ impl KaspaTx {
         Ok(())
     }
 
-    /// Verifies the P2PK, P2PK-ECDSA and P2SH signature scripts of every
-    /// input against its spent output ([`TxRef::verify_input`]).
+    /// Verifies every input spending `utxos` as the node does, with the
+    /// script engine and the default
+    /// [`EngineOptions`](super::txscript::EngineOptions)
+    /// ([`TxRef::verify_inputs`]).
     pub fn verify(&self, utxos: &[KaspaUtxo]) -> Result<(), Error> {
         if utxos.len() != self.inputs.len() {
             return Err(Error::PrevOutCount);
         }
-        let mut reused = SigHashReusedValues::new();
-        self.with_ref(|t| {
-            for (i, u) in utxos.iter().enumerate() {
-                t.verify_input(i, &u.as_spent(), &mut reused)?;
-            }
-            Ok(())
-        })
+        let spent: Vec<SpentOutput<'_>> = utxos.iter().map(KaspaUtxo::as_spent).collect();
+        self.with_ref(|t| t.verify_inputs(&spent, &super::txscript::EngineOptions::new()))
     }
 }
 

@@ -1371,11 +1371,24 @@ fn rusty_kaspa_op_true_p2sh() {
         TxRef::new(0, &inputs, &[]).verify_input(0, &spent, &mut reused),
         Err(Error::SignatureVerification(0))
     );
-    // an opcode outside the subset
+    // any redeem script runs
     let redeem = [0x51, 0x61]; // OP_TRUE OP_NOP
     let spk = KaspaAddress::p2sh_from_redeem_script(Prefix::Mainnet, &redeem).script();
     let spent = SpentOutput::new(1000, 0, &spk);
     let inputs = [TxInputRef::new(op, &[0x02, 0x51, 0x61], u64::MAX, 1)];
+    TxRef::new(0, &inputs, &[])
+        .verify_input(0, &spent, &mut reused)
+        .unwrap();
+    // a zero-knowledge proof is not verified here
+    let redeem = [0x01, 0x20, 0xa6]; // <0x20> OP_ZKPRECOMPILE
+    let spk = KaspaAddress::p2sh_from_redeem_script(Prefix::Mainnet, &redeem).script();
+    let spent = SpentOutput::new(1000, 0, &spk);
+    let inputs = [TxInputRef::new(
+        op,
+        &[0x03, 0x01, 0x20, 0xa6],
+        u64::MAX,
+        255,
+    )];
     assert_eq!(
         TxRef::new(0, &inputs, &[]).verify_input(0, &spent, &mut reused),
         Err(Error::UnsupportedScript)
@@ -1548,6 +1561,7 @@ fn sign_multisig() {
                 let hash_type = SigHashType::from_u8(t).unwrap();
                 let mut input = KaspaInput::new(Outpoint::new([5; 32], 1));
                 input.sig_op_count = ms.sig_op_count();
+                input.compute_budget = ms.compute_budget();
                 let out = KaspaOutput::new(
                     40_000,
                     ScriptPublicKey::from_address(&p2pk_address(Prefix::Mainnet, &outsider)),

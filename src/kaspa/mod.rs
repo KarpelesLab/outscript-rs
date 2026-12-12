@@ -1,5 +1,5 @@
 //! Kaspa: addresses, keys, transactions, their ids and hashes, signature
-//! hashes, P2PK signing, and P2SH multisig.
+//! hashes, P2PK signing, P2SH multisig, and the script engine.
 //!
 //! Formats follow rusty-kaspa (`kaspanet/rusty-kaspa`, commit
 //! `eb30fc43b56c33662c45cd3d1ee69c35fc652690`):
@@ -16,10 +16,15 @@
 //!   ECDSA signature hashes for every [`SigHashType`] (with the
 //!   [`SigHashReusedValues`] cache), and P2PK signing and verification
 //!   (`consensus/core/src/hashing`). No heap.
-//! - [`txscript`]: pay-to-script-hash spends and standard multisig
-//!   ([`MultisigScript`]): redeem scripts, signature scripts, signing
-//!   ([`TxRef::sign_multisig_input`]) and verification with the part of
-//!   the script engine they need (`crypto/txscript`). No heap.
+//! - [`txscript`]: the script engine (`crypto/txscript`): every opcode,
+//!   KIP-10 introspection and the covenant opcodes included, under the
+//!   script unit budget each input commits to, as the node runs it
+//!   ([`TxRef::execute_input`], [`TxRef::verify_inputs`];
+//!   [`TxRef::verify_input`] uses it for anything but a standard P2PK
+//!   spend); and pay-to-script-hash spends with standard multisig
+//!   ([`MultisigScript`]): redeem scripts, signature scripts and signing
+//!   ([`TxRef::sign_multisig_input`]). No heap, except for computed stack
+//!   elements over 40 bytes.
 //! - With `alloc`, `KaspaTx`: an owned transaction, decoded from its hashing
 //!   serialization and signed in place; with `serde`, its RPC JSON form.
 //!
@@ -68,6 +73,8 @@ pub mod address;
 mod json;
 #[cfg(feature = "alloc")]
 mod owned;
+#[cfg(test)]
+mod script_tests;
 #[cfg(test)]
 mod tests;
 mod tx;
