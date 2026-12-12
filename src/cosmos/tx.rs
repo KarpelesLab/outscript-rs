@@ -2,6 +2,7 @@
 //! their protobuf encoding, with the bank, staking, distribution and IBC
 //! transfer messages.
 
+use super::multisig::{LegacyAminoPubKey, MULTISIG_TYPE_URL, MultiModeInfo, MultiSignature};
 use super::proto::{
     Message, Out, Reader, WIRE_LEN, put_bytes, put_len, put_msg, put_tag, put_uint, put_varint,
 };
@@ -88,7 +89,7 @@ impl Any {
         }
     }
 
-    fn decode(b: &[u8]) -> Result<Self, Error> {
+    pub(super) fn decode(b: &[u8]) -> Result<Self, Error> {
         let mut a = Any::default();
         let mut r = Reader::new(b);
         while let Some((f, w)) = r.tag()? {
@@ -610,8 +611,9 @@ impl Message for TxBody {
 
 // --- auth info ---
 
-/// A signer's public key: a secp256k1 key of one of the [`KeyType`]s, or
-/// any other key (multisig, ed25519, ...) as its `Any`.
+/// A signer's public key: a secp256k1 key of one of the [`KeyType`]s, a
+/// threshold multisig of keys, or any other key (ed25519, ...) as its
+/// `Any`.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum PublicKey {
@@ -619,6 +621,8 @@ pub enum PublicKey {
     Secp256k1(KeyType, [u8; 33]),
     /// Any other key.
     Other(Any),
+    /// A threshold multisig (`/cosmos.crypto.multisig.LegacyAminoPubKey`).
+    Multisig(LegacyAminoPubKey),
 }
 
 impl PublicKey {
@@ -627,7 +631,8 @@ impl PublicKey {
         PublicKey::Secp256k1(key_type, key.serialize_compressed())
     }
 
-    fn to_any(&self) -> Any {
+    /// The key's `Any`.
+    pub fn to_any(&self) -> Any {
         match self {
             PublicKey::Secp256k1(t, k) => {
                 let mut v = Vec::with_capacity(35);
@@ -635,10 +640,18 @@ impl PublicKey {
                 Any::new(t.type_url(), v)
             }
             PublicKey::Other(a) => a.clone(),
+            PublicKey::Multisig(m) => m.to_any(),
         }
     }
 
-    fn from_any(a: Any) -> Self {
+    /// The key of an `Any`: typed if it is one of the typed kinds and
+    /// encodes back the same, [`PublicKey::Other`] otherwise.
+    pub fn from_any(a: Any) -> Self {
+        if a.type_url == MULTISIG_TYPE_URL
+            && let Ok(m) = LegacyAminoPubKey::from_any(&a)
+        {
+            return PublicKey::Multisig(m);
+        }
         if let Some(t) = KeyType::from_type_url(&a.type_url)
             && a.value.len() == 35
             && a.value[..2] == [0x0a, 33]
@@ -658,12 +671,27 @@ pub enum ModeInfo {
     /// One key in a sign mode ([`SIGN_MODE_DIRECT`],
     /// [`SIGN_MODE_LEGACY_AMINO_JSON`], ...).
     Single(i32),
-    /// A multisig: the protobuf encoding of its `ModeInfo.Multi`.
+    /// A multisig: the protobuf encoding of its `ModeInfo.Multi` (see
+    /// [`MultiModeInfo`], [`ModeInfo::multi`] and [`ModeInfo::to_multi`]).
     Multi(Vec<u8>),
 }
 
 impl ModeInfo {
-    fn decode(b: &[u8]) -> Result<Self, Error> {
+    /// The mode info of a multisig signer.
+    pub fn multi(m: &MultiModeInfo) -> Self {
+        ModeInfo::Multi(m.encode())
+    }
+
+    /// The parsed `ModeInfo.Multi` of a multisig signer: `None` for a
+    /// single one.
+    pub fn to_multi(&self) -> Option<Result<MultiModeInfo, Error>> {
+        match self {
+            ModeInfo::Multi(b) => Some(MultiModeInfo::decode(b)),
+            ModeInfo::Single(_) => None,
+        }
+    }
+
+    pub(super) fn decode(b: &[u8]) -> Result<Self, Error> {
         let mut m = None;
         let mut r = Reader::new(b);
         while let Some((f, w)) = r.tag()? {
@@ -719,6 +747,18 @@ impl SignerInfo {
         SignerInfo {
             public_key: Some(PublicKey::new(key_type, key)),
             mode_info: ModeInfo::Single(SIGN_MODE_DIRECT),
+            sequence,
+        }
+    }
+
+    /// A threshold multisig signer at `sequence`, with no signature yet:
+    /// its mode info lists none until
+    /// [`Tx::set_multisig_signatures`] sets them.
+    pub fn multisig(key: LegacyAminoPubKey, sequence: u64) -> Self {
+        let n = key.public_keys.len();
+        SignerInfo {
+            public_key: Some(PublicKey::Multisig(key)),
+            mode_info: ModeInfo::multi(&MultiModeInfo::new(vec![false; n], Vec::new())),
             sequence,
         }
     }
@@ -1124,15 +1164,172 @@ impl Tx {
         Ok(())
     }
 
+    /// The multisig key of signer `index` ([`Error::UnsupportedKeyType`]
+    /// if it is not a multisig, [`Error::MissingKey`] without a key).
+    fn multisig_key(&self, index: usize) -> Result<&LegacyAminoPubKey, Error> {
+        match &self.signer(index)?.public_key {
+            Some(PublicKey::Multisig(m)) => Ok(m),
+            Some(_) => Err(Error::UnsupportedKeyType),
+            None => Err(Error::MissingKey),
+        }
+    }
+
+    /// The bytes a key of the multisig signer `index` signs in `mode`:
+    /// the `SignDoc` (with the auth info as it is now, the multisig's mode
+    /// info included) for [`SIGN_MODE_DIRECT`], the amino JSON
+    /// `StdSignDoc` of the multisig account for
+    /// [`SIGN_MODE_LEGACY_AMINO_JSON`].
+    fn multisig_sign_bytes(
+        &self,
+        index: usize,
+        mode: i32,
+        chain_id: &str,
+        account_number: u64,
+    ) -> Result<Vec<u8>, Error> {
+        match mode {
+            SIGN_MODE_DIRECT => Ok(self.sign_doc(chain_id, account_number).encode()),
+            SIGN_MODE_LEGACY_AMINO_JSON => super::amino::std_sign_doc(
+                &self.body,
+                &self.auth_info.fee,
+                chain_id,
+                account_number,
+                self.signer(index)?.sequence,
+            ),
+            _ => Err(Error::UnsupportedSighash),
+        }
+    }
+
+    /// Signs as `key`, one of the keys of the multisig signer `index`, in
+    /// `SIGN_MODE_LEGACY_AMINO_JSON` (what the SDK's `multisign` and
+    /// cosmjs use: its sign bytes do not depend on which keys sign), for
+    /// the multisig account's `account_number`. Returns the key's position
+    /// in the multisig and its 64-byte signature, for
+    /// [`set_multisig_signatures`](Self::set_multisig_signatures).
+    ///
+    /// Fails with [`Error::UnsupportedKeyType`] if signer `index` is not a
+    /// multisig, and [`Error::KeyNotInvolved`] if `key` is not one of its
+    /// keys.
+    pub fn sign_multisig(
+        &self,
+        index: usize,
+        key: &SecpPrivateKey,
+        chain_id: &str,
+        account_number: u64,
+    ) -> Result<(usize, Vec<u8>), Error> {
+        let multisig = self.multisig_key(index)?;
+        let compressed = key.public_key().serialize_compressed();
+        let position = multisig
+            .position(&compressed)
+            .ok_or(Error::KeyNotInvolved)?;
+        let PublicKey::Secp256k1(key_type, _) = multisig.public_keys[position] else {
+            unreachable!("found as a secp256k1 key")
+        };
+        let bytes =
+            self.multisig_sign_bytes(index, SIGN_MODE_LEGACY_AMINO_JSON, chain_id, account_number)?;
+        let sig = super::sign(key, key_type, &bytes);
+        Ok((position, sig.to_bytes().to_vec()))
+    }
+
+    /// Sets the signature of the multisig signer `index` from its keys'
+    /// `signatures` (each the key's position and signature, as
+    /// [`sign_multisig`](Self::sign_multisig) returns them, in
+    /// `SIGN_MODE_LEGACY_AMINO_JSON`): the signer bits and mode infos of
+    /// its signer info, and the `MultiSignature` in
+    /// [`signatures`](Self::signatures). This changes the auth info: the
+    /// `SIGN_MODE_DIRECT` signers must sign after.
+    ///
+    /// Fails with [`Error::UnsupportedKeyType`] if signer `index` is not a
+    /// multisig, [`Error::IndexOutOfRange`] for a position past its keys,
+    /// [`Error::DuplicateKey`] for a position given twice, and
+    /// [`Error::MissingSignatures`] for fewer signatures than its
+    /// threshold.
+    pub fn set_multisig_signatures(
+        &mut self,
+        index: usize,
+        signatures: &[(usize, Vec<u8>)],
+    ) -> Result<(), Error> {
+        let multisig = self.multisig_key(index)?;
+        let n = multisig.public_keys.len();
+        let mut signers = vec![false; n];
+        for &(position, _) in signatures {
+            let slot = signers.get_mut(position).ok_or(Error::IndexOutOfRange)?;
+            if core::mem::replace(slot, true) {
+                return Err(Error::DuplicateKey);
+            }
+        }
+        if signatures.len() < multisig.threshold as usize {
+            return Err(Error::MissingSignatures);
+        }
+        let mut sorted: Vec<&(usize, Vec<u8>)> = signatures.iter().collect();
+        sorted.sort_by_key(|(p, _)| *p);
+        let modes = vec![ModeInfo::Single(SIGN_MODE_LEGACY_AMINO_JSON); sorted.len()];
+        let sig = MultiSignature::new(sorted.into_iter().map(|(_, s)| s.clone()).collect());
+        self.auth_info.signer_infos[index].mode_info =
+            ModeInfo::multi(&MultiModeInfo::new(signers, modes));
+        if self.signatures.len() <= index {
+            self.signatures.resize(index + 1, Vec::new());
+        }
+        self.signatures[index] = sig.encode();
+        Ok(())
+    }
+
+    /// Checks the signature of the multisig signer `index`: at least
+    /// threshold signatures, each by the key its bit names and valid in
+    /// its own sign mode.
+    fn verify_multisig(
+        &self,
+        index: usize,
+        multisig: &LegacyAminoPubKey,
+        chain_id: &str,
+        account_number: u64,
+    ) -> Result<(), Error> {
+        let fail = Err(Error::SignatureVerification(index));
+        let Some(Ok(mode)) = self.signer(index)?.mode_info.to_multi() else {
+            return fail;
+        };
+        let sig = self.signatures.get(index).ok_or(Error::MissingSignatures)?;
+        let Ok(sig) = MultiSignature::decode(sig) else {
+            return fail;
+        };
+        let signed: Vec<usize> = (0..mode.signers.len())
+            .filter(|&i| mode.signers[i])
+            .collect();
+        if mode.signers.len() != multisig.public_keys.len()
+            || signed.len() != sig.signatures.len()
+            || signed.len() != mode.mode_infos.len()
+            || signed.len() < multisig.threshold as usize
+        {
+            return fail;
+        }
+        for ((&i, s), m) in signed.iter().zip(&sig.signatures).zip(&mode.mode_infos) {
+            let (PublicKey::Secp256k1(key_type, k), ModeInfo::Single(m)) =
+                (&multisig.public_keys[i], m)
+            else {
+                return Err(Error::UnsupportedKeyType);
+            };
+            let key = SecpPublicKey::from_sec1(k)?;
+            let bytes = self.multisig_sign_bytes(index, *m, chain_id, account_number)?;
+            if !verify(*key_type, &key, &bytes, s) {
+                return fail;
+            }
+        }
+        Ok(())
+    }
+
     /// Checks signer `index`'s signature with the public key of its signer
-    /// info. Fails with [`Error::MissingKey`] if the signer info has no
-    /// key, [`Error::UnsupportedKeyType`] if it is not a secp256k1 one,
+    /// info: a secp256k1 key, or a threshold multisig of them (at least
+    /// threshold signatures, each in its own sign mode, by the keys the
+    /// signer bits name). Fails with [`Error::MissingKey`] if the signer
+    /// info has no key, [`Error::UnsupportedKeyType`] if it is neither,
     /// [`Error::MissingSignatures`] if there is no signature, and
     /// [`Error::SignatureVerification`] if it does not verify.
     pub fn verify(&self, index: usize, chain_id: &str, account_number: u64) -> Result<(), Error> {
         let (key_type, key) = match &self.signer(index)?.public_key {
             Some(PublicKey::Secp256k1(t, k)) => (*t, SecpPublicKey::from_sec1(k)?),
-            Some(PublicKey::Other(_)) => return Err(Error::UnsupportedKeyType),
+            Some(PublicKey::Multisig(m)) => {
+                return self.verify_multisig(index, m, chain_id, account_number);
+            }
+            Some(_) => return Err(Error::UnsupportedKeyType),
             None => return Err(Error::MissingKey),
         };
         let sig = self.signatures.get(index).ok_or(Error::MissingSignatures)?;

@@ -21,7 +21,9 @@
 //!   `MsgSend`, `MsgDelegate`/`MsgUndelegate`,
 //!   `MsgWithdrawDelegatorReward` and IBC's `MsgTransfer` typed (any other
 //!   message is kept as its `Any`), encoded and parsed byte for byte, signed
-//!   and verified in either sign mode.
+//!   and verified in either sign mode; threshold multisig signers
+//!   (`LegacyAminoPubKey`, `ModeInfo.Multi`, `MultiSignature`) built and
+//!   verified too.
 //!
 //! Accounts are derived on the path `m/44'/118'/0'/0/i` ([`COIN_TYPE`]) for
 //! Cosmos keys, and `m/44'/60'/0'/0/i` for Ethermint ones.
@@ -62,12 +64,18 @@ use crate::hash::{hash160, keccak256_once, sha256_once};
 
 #[cfg(feature = "alloc")]
 mod amino;
+#[cfg(feature = "alloc")]
+mod multisig;
+#[cfg(all(test, feature = "alloc"))]
+mod multisig_tests;
 mod proto;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "alloc")]
 mod tx;
 
+#[cfg(feature = "alloc")]
+pub use multisig::{LegacyAminoPubKey, MULTISIG_TYPE_URL, MultiModeInfo, MultiSignature};
 #[cfg(feature = "alloc")]
 pub use tx::{
     Any, AuthInfo, Coin, Fee, Height, ModeInfo, Msg, MsgDelegate, MsgSend, MsgTransfer,
