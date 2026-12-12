@@ -41,7 +41,8 @@
 //!   Namecoin, Monacoin, Dash, Bitcoin Cash, Electraproto) — scripts,
 //!   addresses, `btcraw`, `psbt`, `taproot` (script trees and control
 //!   blocks), `btcmessage` (`signmessage`/`verifymessage` signed messages
-//!   with BIP-137 headers; not BIP-322), `btcguess`, `BtcAmount`, (with
+//!   with BIP-137 headers, and BIP-322 generic signed messages, which sign
+//!   and verify with `alloc`), `btcguess`, `BtcAmount`, (with
 //!   `alloc`) `BtcTx` and `btcscript` (script verification: a port of
 //!   Bitcoin Core's interpreter, P2SH, segwit and taproot included) and
 //!   block rewards (`block_reward`, `cumulative_reward`). Implies
@@ -142,7 +143,8 @@
 //!   sighashes, signing), `trontx` (protobuf encoding and parsing, ids,
 //!   signing, signer recovery);
 //! - `btcmessage` signed messages: digests, signing, key recovery and
-//!   verification against P2PKH, P2WPKH and P2SH-P2WPKH addresses;
+//!   verification against P2PKH, P2WPKH and P2SH-P2WPKH addresses, and the
+//!   BIP-322 message hash and transaction ids;
 //! - `cryptonote` (hashing to scalars and points, key derivation, key images,
 //!   signatures, varint, base58 and address framing);
 //! - `solana` keys, program-derived addresses and compact-u16; `evmabi`

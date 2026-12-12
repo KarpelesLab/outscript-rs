@@ -258,8 +258,14 @@ message digest (with the Bitcoin magic or another network's, such as
 Litecoin's or Dogecoin's), 65-byte compact signatures with BIP-137 headers,
 key recovery, and verification against P2PKH, P2WPKH and P2SH-P2WPKH
 addresses. Electrum-style signatures (a plain compressed header on a segwit
-address) verify too. It allocates nothing; P2TR, P2WSH and multisig addresses
-need BIP-322, which is not supported.
+address) verify too. It allocates nothing.
+
+`btcmessage::bip322` adds BIP-322 generic signed messages (with `alloc`):
+simple (`smp`) and full (`ful`) signatures, signed for P2PKH, P2WPKH,
+P2SH-P2WPKH, P2TR key paths and single-key P2WSH/P2SH scripts, and verified
+for any address through the script interpreter, multisig and time locks
+included, with the BIP's valid, inconclusive and invalid states. Its `verify`
+also accepts legacy signatures. Proofs of funds (`pof`) are not supported.
 
 ```rust
 use outscript::btcmessage::{KeyKind, sign_message, verify_message};
@@ -267,6 +273,9 @@ use outscript::btcmessage::{KeyKind, sign_message, verify_message};
 let sig = sign_message(&key, b"Trust no one", KeyKind::P2wpkh);
 let text = sig.to_base64(); // or to_base64_slice without alloc
 assert!(verify_message("bc1q...", &text, b"Trust no one")?);
+
+let smp = outscript::btcmessage::bip322::sign_simple(&key, "bc1p...", b"Trust no one")?;
+assert!(outscript::btcmessage::bip322::verify("bc1p...", &smp, b"Trust no one")?.is_valid());
 ```
 
 ### BIP-32 HD keys
@@ -784,7 +793,9 @@ Without `alloc` you still get:
   `evmraw::EvmAuthorization` (EIP-7702 authorizations, signed and their
   authority recovered).
 - **Signed messages** — `btcmessage`: digests, signing, key recovery and
-  verification of Bitcoin-family signed messages (BIP-137 headers).
+  verification of Bitcoin-family signed messages (BIP-137 headers), and the
+  BIP-322 message hash and transaction ids (BIP-322 signing and verification
+  need `alloc`).
 - **Utilities** — Solana keys/PDAs/compact-u16, EVM ABI selectors and ERC-20
   calldata, `BtcAmount` parsing/formatting, script guessing, and base58,
   bech32/CashAddr, EIP-55, pushdata and varint codecs.
