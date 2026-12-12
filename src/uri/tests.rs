@@ -550,6 +550,35 @@ mod zcash {
     // printed over several lines in the ZIP
     const VALID_3: &str = "zcash:?address=utest1qpsw0d7s6e5t7dv8x8yyw5e4v4jh8p5kux6g5v4kthh0nngwh2c5ue2x8p3wxy7qsqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq7egr7p&req-asset=AEcnAAAAAAAAAADerb7v3q2-796tvu_erb7v3q2-796tvu_erb7v3q2-7xEiM0RVZneImQCqu8zd7v8AESIzRFVmd4iZqrvM3e7_&address.1=utest1qplk9cnv5u2r0z8a3g7yyjv4x3v5h4d0nx3uq36zj2u4p6h9ty4g8r9xk2q0d2n7qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4u3aq&req-asset.1=AJAIAwAAAAAAADerb7v3q2-796tvu_erb7v3q2-796tvu_erb7v3q2-7xEiM0RVZneImQCqu8zd7v8AESIzRFVmd4iZqrvM3e7_";
 
+    /// The caller picks the network: ZIP-321's testnet examples pass for
+    /// `zcash-testnet` and `auto` only. The mainnet address is the P2PKH
+    /// address of the all-zero hash, checked in `zcash.rs`.
+    #[test]
+    fn caller_network() {
+        for uri in [VALID_1, VALID_2] {
+            for net in ["zcash-testnet", "auto"] {
+                let parsed = ZcashUri::parse_for_network(uri, net).unwrap();
+                assert_eq!(parsed.network, Some("zcash-testnet"));
+            }
+            assert_eq!(
+                ZcashUri::parse_for_network(uri, "zcash"),
+                Err(Error::NetworkMismatch)
+            );
+            assert_eq!(
+                ZcashUri::parse_for_network(uri, "bitcoin"),
+                Err(Error::UnsupportedNetwork)
+            );
+        }
+        let main = "zcash:t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs?amount=1";
+        let parsed = ZcashUri::parse_for_network(main, "zcash").unwrap();
+        assert_eq!(parsed.network, Some("zcash"));
+        assert_eq!(parsed.check_network("auto"), Ok("zcash"));
+        assert_eq!(
+            parsed.check_network("zcash-testnet"),
+            Err(Error::NetworkMismatch)
+        );
+    }
+
     #[test]
     fn spec_single_sapling_payment() {
         let uri = ZcashUri::parse(VALID_1).unwrap();

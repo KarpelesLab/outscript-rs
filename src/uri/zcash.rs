@@ -224,6 +224,34 @@ impl ZcashUri {
         Ok(parsed)
     }
 
+    /// Parses a URI and checks that its addresses are all of `network`:
+    /// `zcash` (mainnet) or `zcash-testnet` (testnet and regtest); `auto`
+    /// accepts either, as [`parse`](Self::parse) does.
+    ///
+    /// Fails with [`Error::UnsupportedNetwork`] for another `network`, and
+    /// [`Error::NetworkMismatch`] for an address of the other network, on
+    /// top of the errors of [`parse`](Self::parse).
+    ///
+    /// ```
+    /// use outscript::Error;
+    /// use outscript::uri::ZcashUri;
+    ///
+    /// let uri = "zcash:tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU?amount=1";
+    /// assert!(ZcashUri::parse_for_network(uri, "zcash-testnet").is_ok());
+    /// assert_eq!(
+    ///     ZcashUri::parse_for_network(uri, "zcash"),
+    ///     Err(Error::NetworkMismatch),
+    /// );
+    /// ```
+    pub fn parse_for_network(uri: &str, network: &str) -> Result<Self, Error> {
+        if !matches!(network, "auto" | "zcash" | "zcash-testnet") {
+            return Err(Error::UnsupportedNetwork);
+        }
+        let mut parsed = Self::parse_unchecked(uri)?;
+        parsed.network = Some(parsed.check_network(network)?);
+        Ok(parsed)
+    }
+
     /// Parses a URI by the ZIP-321 grammar and rules, without decoding the
     /// addresses (their kind is still read from their prefix, to refuse a
     /// memo for a transparent one and an asset for one that is not
@@ -374,6 +402,22 @@ impl ZcashUri {
             network = Some(net);
         }
         network.ok_or(Error::NoOutputs)
+    }
+
+    /// [`check`](Self::check), then checks that the network is `network`
+    /// (`zcash` or `zcash-testnet`; `auto` accepts either).
+    ///
+    /// Fails with [`Error::UnsupportedNetwork`] for another `network`, and
+    /// [`Error::NetworkMismatch`] for addresses of the other network.
+    pub fn check_network(&self, network: &str) -> Result<&'static str, Error> {
+        if !matches!(network, "auto" | "zcash" | "zcash-testnet") {
+            return Err(Error::UnsupportedNetwork);
+        }
+        let found = self.check()?;
+        if network != "auto" && network != found {
+            return Err(Error::NetworkMismatch);
+        }
+        Ok(found)
     }
 }
 
