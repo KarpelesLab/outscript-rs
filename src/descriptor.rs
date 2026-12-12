@@ -1,4 +1,5 @@
-//! Bitcoin output script descriptors: BIP-380 to BIP-387 and BIP-389.
+//! Bitcoin output script descriptors: BIP-379 (miniscript), BIP-380 to
+//! BIP-387, BIP-389 and BIP-390.
 //!
 //! A descriptor such as
 //! `wpkh([d34db33f/84h/0h/0h]xpub.../<0;1>/*)#checksum` names a set of
@@ -33,21 +34,29 @@
 //!   their own); breaking those rules fails with [`DescriptorError::Musig`],
 //!   and `musig()` elsewhere with [`DescriptorError::Context`].
 //!
-//! **Miniscript is not supported.** Its fragments (`and_v`, `or_d`,
-//! `thresh`, `older`, wrappers such as `v:`...) are rejected with
-//! [`DescriptorError::Miniscript`], and anything else unknown (`sp`...) with
-//! [`DescriptorError::UnknownFragment`]. `pk()`,
-//! `pkh()` and `multi()` inside `wsh()` produce the scripts Bitcoin Core
-//! produces for them.
+//! - BIP-379 miniscript below `wsh()` and in `tr()` leaves (see
+//!   [`miniscript`]): every fragment and wrapper, type-checked, compiled to
+//!   script and written back in canonical form. As in Bitcoin Core, a
+//!   miniscript in a descriptor must be sane (non-malleable, needing a
+//!   signature, without timelock mixes or duplicate keys, within the
+//!   context's resource limits), or it fails with
+//!   [`DescriptorError::InsaneMiniscript`]; one that does not type-check
+//!   fails with [`DescriptorError::Miniscript`], and miniscript outside
+//!   `wsh()` and `tr()` with [`DescriptorError::Context`]. `pk()`, `pkh()`
+//!   and `multi()` directly inside `wsh()` (and `pk()`, `pkh()`,
+//!   `multi_a()` as `tr()` leaves) are the descriptor fragments, which
+//!   produce the same scripts.
+//!
+//! Unknown fragments fail with [`DescriptorError::UnknownFragment`].
 //!
 //! # Canonical form
 //!
 //! Writing a descriptor uses `h` for hardened steps, lower-case hex, and
 //! appends `#` and the checksum. Keys are written as they were given (a
-//! private key stays private; [`Descriptor::to_public`] converts), except
-//! that keys inside `tr()` are written x-only (64 hex digits) as Bitcoin
-//! Core does (but `musig()` participants compressed, as aggregation needs
-//! them), and `addr()` segwit addresses in lower case.
+//! private key stays private; [`Descriptor::to_public`] converts; a hex key
+//! inside `tr()` stays x-only or compressed), except that the public form
+//! of a WIF key inside `tr()` is x-only (64 hex digits) as Bitcoin Core
+//! writes it, and `addr()` segwit addresses in lower case.
 //!
 //! # Example
 //!
@@ -90,8 +99,11 @@ use crate::prelude::*;
 use crate::pushbytes::push_bytes;
 use crate::taproot::{MAX_TAPROOT_DEPTH, TapLeaf, p2tr_script_pubkey, tap_tree_root};
 
+pub mod miniscript;
 #[cfg(test)]
 mod tests;
+
+use miniscript::{MiniscriptContext, Ms};
 
 /// Why a descriptor was rejected, inside [`Error::Descriptor`].
 ///
@@ -114,7 +126,10 @@ pub enum DescriptorError {
     ExpectedKey,
     /// The function name is not a descriptor fragment this module knows.
     UnknownFragment,
-    /// A miniscript fragment or wrapper: miniscript is not supported.
+    /// An invalid miniscript expression (BIP-379): a fragment whose
+    /// arguments lack the type properties it requires, a script larger than
+    /// its context allows, a malformed timelock or hash, or a miniscript that
+    /// is not of type `B` where a script is expected.
     Miniscript,
     /// A known fragment used where it is not allowed (`sh()` inside `sh()`,
     /// `wpkh()` inside `wsh()`, `combo()` below the top level, `multi_a()`
@@ -143,6 +158,12 @@ pub enum DescriptorError {
     /// `musig()` with a participant that is not an extended key, or that
     /// has its own wildcard or multipath step, or with a hardened step.
     Musig,
+    /// A valid miniscript that is not sane, which descriptors reject as
+    /// Bitcoin Core does: it has malleable witnesses or witnesses without a
+    /// signature, mixes height and time timelocks on one spending path, uses
+    /// a key twice, may exceed the context's resource limits (ops, stack
+    /// size), or cannot be satisfied.
+    InsaneMiniscript,
 }
 
 impl fmt::Display for DescriptorError {
@@ -154,7 +175,7 @@ impl fmt::Display for DescriptorError {
             DescriptorError::ExpectedScript => "expected a script expression",
             DescriptorError::ExpectedKey => "expected a key expression",
             DescriptorError::UnknownFragment => "unknown script expression",
-            DescriptorError::Miniscript => "miniscript is not supported",
+            DescriptorError::Miniscript => "invalid miniscript expression",
             DescriptorError::Context => "script expression not allowed here",
             DescriptorError::UncompressedKey => "uncompressed keys are not allowed here",
             DescriptorError::KeyOrigin => "malformed key origin",
@@ -166,6 +187,7 @@ impl fmt::Display for DescriptorError {
             DescriptorError::TreeDepth => "script tree deeper than 128 levels",
             DescriptorError::MultipleScripts => "combo() produces several scripts",
             DescriptorError::Musig => "invalid musig() key expression",
+            DescriptorError::InsaneMiniscript => "miniscript is not sane",
         })
     }
 }
@@ -354,6 +376,8 @@ enum KeyKind {
     Pub {
         key: SecpPublicKey,
         compressed: bool,
+        /// Given as 32 bytes (in `tr()`), and written so.
+        xonly: bool,
     },
     /// A WIF private key.
     Wif {
@@ -596,6 +620,7 @@ fn parse_key(s: &str, ctx: KeyCtx) -> Result<Key, Error> {
             return err(DescriptorError::KeyDerivation);
         }
         let bytes = hexstr::decode(head).ok_or(Error::InvalidKey)?;
+        let xonly = bytes.len() == 32;
         let (key, compressed) = match (bytes.len(), bytes.first()) {
             (32, _) if ctx == KeyCtx::Tap => {
                 let mut sec = [0x02u8; 33];
@@ -610,7 +635,11 @@ fn parse_key(s: &str, ctx: KeyCtx) -> Result<Key, Error> {
         if !compressed && ctx != KeyCtx::Legacy {
             return err(DescriptorError::UncompressedKey);
         }
-        KeyKind::Pub { key, compressed }
+        KeyKind::Pub {
+            key,
+            compressed,
+            xonly,
+        }
     } else if let Some((key, compressed, testnet)) = decode_wif(head) {
         if !steps.is_empty() {
             return err(DescriptorError::KeyDerivation);
@@ -717,9 +746,10 @@ impl Key {
         })
     }
 
-    fn write_pub(&self, out: &mut String, key: &SecpPublicKey, compressed: bool) {
-        let s = match (self.ctx, compressed) {
-            (KeyCtx::Tap, _) => hexstr::encode(key.x_only()),
+    /// Writes a public key: x-only if `xonly`, else compressed or not.
+    fn write_pub(out: &mut String, key: &SecpPublicKey, compressed: bool, xonly: bool) {
+        let s = match (xonly, compressed) {
+            (true, _) => hexstr::encode(key.x_only()),
             (_, true) => hexstr::encode(key.serialize_compressed()),
             (_, false) => hexstr::encode(key.serialize_uncompressed()),
         };
@@ -739,14 +769,21 @@ impl Key {
             out.push(']');
         }
         match &self.kind {
-            KeyKind::Pub { key, compressed } => self.write_pub(out, key, *compressed),
+            KeyKind::Pub {
+                key,
+                compressed,
+                xonly,
+            } => Key::write_pub(out, key, *compressed, *xonly),
             KeyKind::Wif {
                 key,
                 compressed,
                 testnet,
             } => {
                 if public {
-                    self.write_pub(out, &key.public_key(), *compressed);
+                    // as Bitcoin Core, the public key of a WIF key is x-only
+                    // in tr()
+                    let xonly = self.ctx == KeyCtx::Tap;
+                    Key::write_pub(out, &key.public_key(), *compressed, xonly);
                 } else {
                     out.push_str(&encode_wif(key, *compressed, *testnet));
                 }
@@ -802,6 +839,7 @@ impl Key {
             } => KeyKind::Pub {
                 key: key.public_key(),
                 compressed: *compressed,
+                xonly: self.ctx == KeyCtx::Tap,
             },
             KeyKind::Xprv {
                 key,
@@ -921,6 +959,8 @@ enum Node {
     RawTr(Key),
     Addr(String, Vec<u8>),
     Raw(Vec<u8>),
+    /// A sane miniscript, below `wsh()` or in a `tr()` leaf.
+    Miniscript(Box<Ms>),
 }
 
 #[derive(Clone)]
@@ -975,29 +1015,6 @@ fn split_call(s: &str) -> Result<(&str, Vec<&str>), Error> {
     Ok((name, args))
 }
 
-/// Miniscript fragment names (and the `0`/`1` constants).
-const MINISCRIPT: &[&str] = &[
-    "0",
-    "1",
-    "pk_k",
-    "pk_h",
-    "older",
-    "after",
-    "sha256",
-    "hash256",
-    "ripemd160",
-    "hash160",
-    "andor",
-    "and_v",
-    "and_b",
-    "and_n",
-    "or_b",
-    "or_c",
-    "or_d",
-    "or_i",
-    "thresh",
-];
-
 fn one_arg<'a>(args: &[&'a str]) -> Result<&'a str, Error> {
     match args {
         [a] => Ok(a),
@@ -1041,7 +1058,29 @@ fn push_int(out: &mut Vec<u8>, n: u32) {
     }
 }
 
+/// Parses a miniscript below `wsh()` or in a `tr()` leaf, which must be
+/// sane (as Bitcoin Core requires).
+fn parse_miniscript(s: &str, ctx: Ctx) -> Result<Node, Error> {
+    let mctx = match ctx {
+        Ctx::Wsh => MiniscriptContext::P2wsh,
+        Ctx::Tap => MiniscriptContext::Tapscript,
+        // miniscript is only valid in wsh() and tr()
+        Ctx::Top | Ctx::Sh => return err(DescriptorError::Context),
+    };
+    let node = miniscript::parse(s, mctx)?;
+    if !node.is_valid_top_level() {
+        return err(DescriptorError::Miniscript);
+    }
+    if !node.is_sane() {
+        return err(DescriptorError::InsaneMiniscript);
+    }
+    Ok(Node::Miniscript(Box::new(node)))
+}
+
 fn parse_script(s: &str, ctx: Ctx) -> Result<Node, Error> {
+    if miniscript::is_miniscript(s) {
+        return parse_miniscript(s, ctx);
+    }
     let (name, args) = split_call(s)?;
     let kctx = ctx.key_ctx();
     let node = match name {
@@ -1128,9 +1167,6 @@ fn parse_script(s: &str, ctx: Ctx) -> Result<Node, Error> {
         }
         "wpkh" | "combo" | "sh" | "wsh" | "tr" | "rawtr" | "addr" | "raw" => {
             return err(DescriptorError::Context);
-        }
-        _ if name.contains(':') || MINISCRIPT.contains(&name) => {
-            return err(DescriptorError::Miniscript);
         }
         _ => return err(DescriptorError::UnknownFragment),
     };
@@ -1225,6 +1261,7 @@ impl Node {
                     t.for_each_key(f);
                 }
             }
+            Node::Miniscript(m) => m.for_each_key(f),
             Node::Addr(..) | Node::Raw(_) => {}
         }
     }
@@ -1257,6 +1294,7 @@ impl Node {
             Node::RawTr(k) => Node::RawTr(f(k)?),
             Node::Addr(a, s) => Node::Addr(a.clone(), s.clone()),
             Node::Raw(s) => Node::Raw(s.clone()),
+            Node::Miniscript(m) => Node::Miniscript(Box::new(m.map_keys(f)?)),
         })
     }
 
@@ -1321,6 +1359,7 @@ impl Node {
                 out.push_str(&hexstr::encode(s));
                 out.push(')');
             }
+            Node::Miniscript(m) => m.write(out, public),
         }
     }
 
@@ -1377,6 +1416,7 @@ impl Node {
                 s
             }
             Node::Addr(_, s) | Node::Raw(s) => s.clone(),
+            Node::Miniscript(m) => m.script(branch, index)?,
             Node::Combo(_) => return err(DescriptorError::MultipleScripts),
         })
     }

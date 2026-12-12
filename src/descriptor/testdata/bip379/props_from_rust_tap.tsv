@@ -1,0 +1,328 @@
+expr	script_size	op_count	sat_witness_elements	exec_stack	mixed_timelocks	non_malleable	requires_sig	sat_size
+and_b(after(1),a:and_b(multi_a(2,A,B,C),an:after(500000001)))	119	9	4	3	true	true	true	133
+and_b(after(1),a:andor(multi_a(2,A,B,C),multi_a(2,D,E,F),multi_a(2,G,I,J)))	320	7	7	3	false	true	true	266
+and_b(after(1),ac:and_v(v:after(500000001),pk_k(A)))	46	7	2	2	true	true	true	66
+and_b(after(1),a:or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),after(1)))	49	12	2	3	false	false	false	33
+and_b(after(500000001),a:and_b(after(1),a:or_d(multi_a(2,A,B,C),multi_a(2,D,E,F))))	225	11	7	4	true	true	true	136
+and_b(after(500000001),a:and_b(multi_a(2,A,B,C),s:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)))	154	10	5	4	false	true	true	166
+and_b(after(500000001),a:and_v(v:after(1),and_b(multi_a(2,A,B,C),s:sha256(b0bad1d9227d3bbf001b0071bc49fd68252175e09bce6e2a07f826cf0be7c548))))	157	12	5	4	true	true	true	166
+and_b(after(500000001),ac:and_v(v:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),pk_k(A)))	82	9	3	3	false	true	true	99
+and_b(after(500000001),a:or_d(multi_a(2,A,B,C),c:pk_h(D)))	141	11	6	3	false	true	true	133
+and_b(and_b(after(1),a:after(1)),a:and_b(multi_a(2,A,B,C),a:after(500000001)))	123	12	4	3	true	true	true	133
+and_b(and_b(after(1),an:after(500000001)),a:multi_a(2,A,B,C))	119	9	4	3	true	true	true	133
+and_b(and_b(after(500000001),aj:multi_a(2,A,B,C)),a:after(1))	PARSE_ERR
+and_b(and_b(andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1),after(1)),a:multi_a(2,A,B,C)),a:after(1))	158	16	5	3	false	false	false	166
+and_b(and_b(multi_a(2,A,B,C),a:after(1)),an:after(500000001))	119	9	4	2	true	true	true	133
+and_b(and_b(multi_a(2,A,B,C),s:or_i(after(1),0)),a:after(500000001))	121	10	5	2	true	true	true	135
+and_b(and_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),a:multi_a(2,A,B,C)),a:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	188	14	6	3	false	true	true	199
+and_b(andor(j:multi_a(2,A,B,C),after(500000001),multi_a(2,D,E,F)),a:after(500000001))	PARSE_ERR
+and_b(andor(multi_a(2,A,B,C),after(500000001),0),a:after(500000001))	123	8	4	2	false	true	true	133
+and_b(andor(multi_a(2,A,B,C),n:after(1),after(1)),a:multi_a(2,D,E,F))	219	9	7	3	false	true	true	266
+and_b(andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1),after(1)),ajc:pk_k(A))	87	17	3	2	false	false	false	99
+and_b(andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C),c:pk_h(D)),a:after(1))	176	15	5	2	false	false	false	166
+and_b(and_v(v:after(1),j:multi_a(2,A,B,C)),a:after(500000001))	PARSE_ERR
+and_b(and_v(v:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1),after(1)),after(1)),sc:pk_k(A))	85	14	3	2	false	false	false	99
+and_b(and_v(v:multi_a(2,A,B,C),andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001))),s:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b))	232	18	7	3	false	false	false	232
+and_b(c:and_v(v:after(1),pk_h(A)),s:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1),after(1)))	76	17	4	3	false	false	false	132
+and_b(c:pk_h(A),a:and_b(and_b(after(1),a:after(1)),a:after(500000001)))	44	16	3	3	true	true	true	99
+and_b(c:pk_h(A),ajc:pk_h(B))	57	15	5	3	false	true	true	198
+and_b(c:pk_h(A),s:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1),after(1)))	73	15	4	3	false	false	false	132
+and_b(c:pk_k(A),a:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),c:pk_k(B),multi_a(2,C,D,E)))	217	12	6	3	false	false	false	232
+and_b(c:pk_k(A),a:or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,B,C,D)))	183	11	6	3	false	false	false	232
+and_b(jc:pk_h(A),a:or_i(0,multi_a(2,B,C,D)))	140	14	7	3	false	true	true	233
+and_b(j:multi_a(2,A,B,C),a:multi_a(2,D,E,F))	PARSE_ERR
+and_b(multi_a(2,A,B,C),a:and_b(after(1),a:after(500000001)))	118	8	4	3	true	true	true	133
+and_b(multi_a(2,A,B,C),a:and_b(multi_a(2,D,E,F),a:multi_a(2,G,I,J)))	318	6	10	4	false	true	true	399
+and_b(multi_a(2,A,B,C),a:andor(multi_a(2,D,E,F),after(1),after(500000001)))	222	8	7	3	false	true	true	266
+and_b(multi_a(2,A,B,C),a:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1),0))	152	11	5	3	false	false	false	166
+and_b(multi_a(2,A,B,C),a:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),or_d(multi_a(2,D,E,F),after(1)),after(1)))	260	15	8	3	false	false	false	299
+and_b(multi_a(2,A,B,C),a:and_v(v:multi_a(2,D,E,F),multi_a(2,G,I,J)))	315	3	10	3	false	true	true	399
+and_b(multi_a(2,A,B,C),an:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001)))	195	16	6	3	false	false	false	199
+and_b(multi_a(2,A,B,C),a:or_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),a:multi_a(2,D,E,F)))	253	10	8	4	false	false	false	299
+and_b(multi_a(2,A,B,C),a:or_d(multi_a(2,D,E,F),multi_a(2,G,I,J)))	318	6	10	3	false	true	true	269
+and_b(multi_a(2,A,B,C),a:or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),c:pk_h(D)))	174	14	7	3	false	false	false	265
+and_b(multi_a(2,A,B,C),a:thresh(2,multi_a(2,D,E,F),a:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),a:multi_a(2,G,I,J)))	362	14	11	4	false	false	false	432
+and_b(multi_a(2,A,B,C),sndv:after(1))	113	8	5	2	false	true	true	135
+and_b(n:after(1),a:multi_a(2,A,B,C))	110	5	4	3	false	true	true	133
+and_b(n:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),a:multi_a(2,A,B,C))	195	16	6	3	false	false	false	199
+and_b(or_b(c:pk_k(A),a:multi_a(2,B,C,D)),a:after(1))	146	8	5	3	false	true	true	134
+and_b(or_b(multi_a(2,A,B,C),a:multi_a(2,D,E,F)),s:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	252	9	8	3	false	true	true	169
+and_b(or_d(c:pk_h(A),after(1)),a:multi_a(2,B,C,D))	137	11	6	3	false	true	true	232
+and_b(or_d(j:multi_a(2,A,B,C),n:after(500000001)),a:multi_a(2,D,E,F))	PARSE_ERR
+and_b(or_d(multi_a(2,A,B,C),multi_a(2,D,E,F)),a:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001),multi_a(2,G,I,J)))	366	14	11	3	false	false	false	302
+and_b(or_d(or_d(or_d(multi_a(2,A,B,C),multi_a(2,D,E,F)),multi_a(2,G,I,J)),multi_a(2,K,L,M)),s:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	466	15	14	3	false	true	true	175
+and_b(or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1)),aj:multi_a(2,A,B,C))	PARSE_ERR
+and_b(or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),ac:pk_h(A))	109	18	5	3	false	false	false	165
+and_b(or_i(after(500000001),0),aj:multi_a(2,A,B,C))	PARSE_ERR
+and_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),a:and_b(c:pk_h(A),a:after(500000001)))	76	15	4	3	false	true	true	132
+and_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),a:and_v(v:multi_a(2,A,B,C),after(500000001)))	152	8	5	3	false	true	true	166
+and_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sc:pk_k(A))	75	7	3	2	false	true	true	99
+and_b(thresh(2,multi_a(2,A,B,C),aj:multi_a(2,D,E,F),s:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),a:after(500000001))	PARSE_ERR
+andor(and_b(multi_a(2,A,B,C),a:multi_a(2,D,E,F)),after(500000001),0)	221	7	7	3	false	true	true	266
+andor(and_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),s:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	161	21	4	3	false	false	false	99
+andor(andor(multi_a(2,A,B,C),multi_a(2,D,E,F),0),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,G,I,J))	358	10	8	2	false	true	true	299
+andor(andor(multi_a(2,A,B,C),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),0),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),0)	190	14	6	2	false	true	true	199
+andor(andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),after(500000001))	168	23	4	2	false	false	false	99
+andor(andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),multi_a(2,D,E,F),or_i(0,multi_a(2,G,I,J)))	400	17	8	2	false	false	false	299
+andor(c:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),pk_h(A),pk_h(B)),after(1),c:pk_h(C))	121	22	6	2	false	false	false	166
+andor(c:pk_h(A),after(500000001),j:multi_a(2,B,C,D))	PARSE_ERR
+andor(c:pk_h(A),and_v(v:after(500000001),after(1)),c:pk_h(B))	62	14	5	2	true	true	true	133
+andor(c:pk_h(A),multi_a(2,B,C,D),j:multi_a(2,E,F,G))	PARSE_ERR
+andor(c:pk_h(A),or_d(multi_a(2,B,C,D),or_d(c:pk_h(E),after(500000001))),c:pk_h(F))	194	22	8	2	false	true	true	232
+andor(c:pk_h(A),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),and_b(after(500000001),sc:pk_k(B)))	109	15	4	2	false	true	true	132
+andor(c:pk_k(A),after(500000001),and_b(c:pk_k(B),a:after(500000001)))	86	10	3	2	false	true	true	67
+andor(c:pk_k(A),c:pk_k(B),multi_a(2,C,D,E))	175	5	5	2	false	true	true	134
+andor(c:pk_k(A),or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1)),multi_a(2,B,C,D))	185	12	5	2	false	false	false	134
+andor(j:and_b(multi_a(2,A,B,C),a:after(1)),after(1),multi_a(2,D,E,F))	PARSE_ERR
+andor(jc:pk_h(A),c:pk_k(B),multi_a(2,C,D,E))	170	12	5	2	false	false	false	165
+andor(jc:pk_k(A),after(1),0)	44	9	2	1	false	false	false	66
+andor(jc:pk_k(A),or_d(c:pk_h(B),after(500000001)),c:pk_k(C))	109	17	4	2	false	false	false	165
+andor(j:multi_a(2,A,B,C),after(1),or_d(multi_a(2,D,E,F),multi_a(2,G,I,J)))	PARSE_ERR
+andor(j:multi_a(2,A,B,C),after(500000001),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	PARSE_ERR
+andor(j:multi_a(2,A,B,C),jc:pk_k(D),0)	PARSE_ERR
+andor(j:multi_a(2,A,B,C),multi_a(2,D,E,F),multi_a(2,G,I,J))	PARSE_ERR
+andor(j:multi_a(2,A,B,C),n:or_i(after(500000001),0),0)	PARSE_ERR
+andor(j:multi_a(2,A,B,C),or_i(0,multi_a(2,D,E,F)),multi_a(2,G,I,J))	PARSE_ERR
+andor(j:multi_a(2,A,B,C),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),c:pk_k(D))	PARSE_ERR
+andor(multi_a(2,A,B,C),after(1),andor(multi_a(2,D,E,F),after(500000001),c:pk_h(G)))	247	12	9	2	false	true	true	136
+andor(multi_a(2,A,B,C),after(1),c:pk_k(D))	143	5	5	2	false	true	true	133
+andor(multi_a(2,A,B,C),after(1),or_i(0,multi_a(2,D,E,F)))	217	7	8	2	false	true	true	137
+andor(multi_a(2,A,B,C),after(500000001),andor(multi_a(2,D,E,F),or_i(after(1),0),multi_a(2,G,I,J)))	330	11	10	2	false	true	true	139
+andor(multi_a(2,A,B,C),after(500000001),n:andor(multi_a(2,D,E,F),after(500000001),multi_a(2,G,I,J)))	331	9	10	2	false	true	true	139
+andor(multi_a(2,A,B,C),and_b(after(1),a:after(1)),0)	115	8	4	2	false	true	true	133
+andor(multi_a(2,A,B,C),and_b(after(500000001),s:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),0)	155	10	5	3	false	true	true	166
+andor(multi_a(2,A,B,C),andor(c:pk_k(D),after(500000001),after(1)),0)	153	9	5	2	false	true	true	199
+andor(multi_a(2,A,B,C),andor(multi_a(2,D,E,F),after(500000001),multi_a(2,G,I,J)),multi_a(2,K,L,M))	428	7	10	2	false	true	true	269
+andor(multi_a(2,A,B,C),andor(multi_a(2,D,E,F),n:after(500000001),after(1)),multi_a(2,G,I,J))	327	9	7	2	false	true	true	266
+andor(multi_a(2,A,B,C),andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1),n:after(1)),j:multi_a(2,D,E,F))	PARSE_ERR
+andor(multi_a(2,A,B,C),andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,D,E,F),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),0)	293	14	8	2	false	false	false	299
+andor(multi_a(2,A,B,C),and_v(v:after(1),multi_a(2,D,E,F)),0)	215	5	7	2	false	true	true	266
+andor(multi_a(2,A,B,C),and_v(v:or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1)),after(1)),multi_a(2,D,E,F))	258	13	7	2	false	false	false	166
+andor(multi_a(2,A,B,C),c:pk_k(D),multi_a(2,E,F,G))	245	4	7	2	false	true	true	199
+andor(multi_a(2,A,B,C),multi_a(2,D,E,F),0)	212	3	7	2	false	true	true	266
+andor(multi_a(2,A,B,C),multi_a(2,D,E,F),andor(or_d(multi_a(2,G,I,J),multi_a(2,K,L,M)),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,N,O,P)))	568	13	13	2	false	true	true	266
+andor(multi_a(2,A,B,C),multi_a(2,D,E,F),or_d(c:pk_h(G),multi_a(2,I,J,K)))	343	10	9	2	false	true	true	266
+andor(multi_a(2,A,B,C),multi_a(2,D,E,F),or_i(c:pk_k(G),0))	249	7	7	2	false	true	true	266
+andor(multi_a(2,A,B,C),n:andor(multi_a(2,D,E,F),after(500000001),n:after(1)),multi_a(2,G,I,J))	328	10	7	2	false	true	true	266
+andor(multi_a(2,A,B,C),n:or_d(j:multi_a(2,D,E,F),after(1)),multi_a(2,G,I,J))	PARSE_ERR
+andor(multi_a(2,A,B,C),or_b(multi_a(2,D,E,F),s:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),0)	253	9	8	3	false	false	false	299
+andor(multi_a(2,A,B,C),or_d(j:multi_a(2,D,E,F),after(1)),multi_a(2,G,I,J))	PARSE_ERR
+andor(multi_a(2,A,B,C),or_d(multi_a(2,D,E,F),multi_a(2,G,I,J)),multi_a(2,K,L,M))	422	6	10	2	false	true	true	269
+andor(multi_a(2,A,B,C),or_d(multi_a(2,D,E,F),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),multi_a(2,G,I,J))	357	10	8	2	false	true	true	266
+andor(multi_a(2,A,B,C),or_d(or_i(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),0),after(500000001)),multi_a(2,D,E,F))	263	14	7	2	false	false	false	168
+andor(multi_a(2,A,B,C),or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001)),andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,D,E,F),multi_a(2,G,I,J)))	405	18	8	2	false	false	false	169
+andor(multi_a(2,A,B,C),or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),n:andor(multi_a(2,D,E,F),after(500000001),after(500000001))),multi_a(2,G,I,J))	373	16	8	2	false	false	false	299
+andor(multi_a(2,A,B,C),or_i(0,c:pk_k(D)),multi_a(2,E,F,G))	249	7	7	2	false	true	true	200
+andor(multi_a(2,A,B,C),or_i(after(1),0),j:multi_a(2,D,E,F))	PARSE_ERR
+andor(multi_a(2,A,B,C),or_i(or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001)),0),multi_a(2,D,E,F))	263	14	7	2	false	false	false	168
+andor(multi_a(2,A,B,C),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),andor(multi_a(2,D,E,F),after(500000001),j:multi_a(2,G,I,J)))	PARSE_ERR
+andor(multi_a(2,A,B,C),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),jc:pk_h(D))	175	15	6	2	false	true	true	166
+andor(multi_a(2,A,B,C),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),or_i(j:multi_a(2,D,E,F),0))	PARSE_ERR
+andor(n:andor(multi_a(2,A,B,C),after(1),multi_a(2,D,E,F)),after(500000001),0)	224	9	7	2	true	true	true	136
+andor(ndv:after(500000001),multi_a(2,A,B,C),multi_a(2,D,E,F))	222	9	5	2	false	true	true	135
+andor(or_b(multi_a(2,A,B,C),a:multi_a(2,D,E,F)),after(500000001),j:multi_a(2,G,I,J))	PARSE_ERR
+andor(or_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),s:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	161	21	4	3	false	false	false	99
+andor(or_d(c:pk_h(A),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),c:pk_h(B),jc:pk_k(C))	133	23	6	2	false	false	false	198
+andor(or_d(multi_a(2,A,B,C),andor(multi_a(2,D,E,F),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,G,I,J))),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,K,L,M))	503	17	13	2	false	true	true	202
+andor(or_d(multi_a(2,A,B,C),multi_a(2,D,E,F)),after(500000001),j:multi_a(2,G,I,J))	PARSE_ERR
+andor(or_d(multi_a(2,A,B,C),multi_a(2,D,E,F)),or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1)),multi_a(2,G,I,J))	362	14	10	2	false	false	false	169
+andor(or_d(multi_a(2,A,B,C),or_d(multi_a(2,D,E,F),multi_a(2,G,I,J))),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),0)	361	13	11	2	false	true	true	172
+andor(or_d(multi_a(2,A,B,C),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),c:pk_h(D),0)	175	14	7	2	false	false	false	232
+andor(or_d(or_d(multi_a(2,A,B,C),multi_a(2,D,E,F)),multi_a(2,G,I,J)),multi_a(2,K,L,M),0)	426	9	13	2	false	true	true	272
+andor(or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,A,B,C)),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,D,E,F))	292	14	8	2	false	false	false	199
+andor(or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),j:multi_a(2,A,B,C)),multi_a(2,D,E,F),c:pk_k(G))	PARSE_ERR
+andor(or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),multi_a(2,A,B,C),0)	189	14	6	2	false	false	false	199
+andor(or_i(0,c:pk_k(A)),multi_a(2,B,C,D),multi_a(2,E,F,G))	249	7	6	2	false	false	false	200
+andor(or_i(0,multi_a(2,A,B,C)),c:pk_h(D),multi_a(2,E,F,G))	240	10	8	2	false	false	false	233
+andor(or_i(0,n:after(1)),multi_a(2,A,B,C),multi_a(2,D,E,F))	218	8	5	2	false	true	true	135
+andor(or_i(0,sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),multi_a(2,A,B,C),c:pk_k(D))	184	11	6	2	false	false	false	167
+andor(or_i(multi_a(2,A,B,C),0),after(1),multi_a(2,D,E,F))	217	7	8	2	false	false	false	138
+andor(or_i(multi_a(2,A,B,C),0),or_b(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),s:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),multi_a(2,D,E,F))	295	16	8	3	false	false	false	201
+andor(or_i(or_i(0,multi_a(2,A,B,C)),0),after(500000001),multi_a(2,D,E,F))	225	10	9	2	false	false	false	139
+andor(or_i(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),0),multi_a(2,A,B,C),or_d(multi_a(2,D,E,F),multi_a(2,G,I,J)))	361	13	9	2	false	false	false	171
+andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),after(1),or_d(multi_a(2,A,B,C),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)))	190	15	6	2	false	false	false	166
+andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),after(500000001),or_d(multi_a(2,A,B,C),after(500000001)))	161	12	5	2	false	false	false	166
+andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),multi_a(2,A,B,C))	266	22	5	2	false	false	false	166
+andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),jc:pk_h(A),after(500000001))	77	16	4	2	false	false	false	132
+andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,A,B,C),n:after(1))	149	9	5	2	false	false	false	166
+andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),n:after(500000001),after(1))	51	10	2	2	false	false	false	33
+andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),or_d(multi_a(2,A,B,C),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	227	18	6	2	false	false	false	166
+andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),or_i(0,multi_a(2,A,B,C)),after(1))	152	11	6	2	false	false	false	167
+andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),after(500000001)))	168	23	4	2	false	false	false	99
+andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),or_i(0,multi_a(2,A,B,C)))	189	14	6	2	false	false	false	167
+andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),andor(multi_a(2,A,B,C),after(1),0),multi_a(2,D,E,F))	256	11	5	2	false	false	false	166
+andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),and_v(v:multi_a(2,A,B,C),and_v(v:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b))),c:pk_h(D))	249	19	7	2	false	false	false	232
+andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),c:pk_h(A),j:multi_a(2,B,C,D))	PARSE_ERR
+andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),jc:pk_k(A),j:multi_a(2,B,C,D))	PARSE_ERR
+andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C),and_b(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sjc:pk_k(D)))	225	18	5	2	false	false	false	166
+andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C),and_v(v:multi_a(2,D,E,F),after(500000001)))	256	8	5	2	false	false	false	166
+andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C),or_b(multi_a(2,D,E,F),ac:pk_h(G)))	278	14	7	3	false	false	false	200
+andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C),or_i(0,j:multi_a(2,D,E,F)))	PARSE_ERR
+andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),or_d(multi_a(2,A,B,C),and_v(v:multi_a(2,D,E,F),multi_a(2,G,I,J))),multi_a(2,K,L,M))	461	10	11	2	false	false	false	302
+andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),or_i(j:multi_a(2,A,B,C),0),0)	PARSE_ERR
+and_v(andor(multi_a(2,A,B,C),v:after(1),v:multi_a(2,D,E,F)),after(500000001))	220	6	7	2	true	true	true	136
+and_v(and_v(v:after(1),vc:pk_k(A)),after(500000001))	43	4	2	1	true	true	true	66
+and_v(and_v(vc:pk_h(A),v:multi_a(2,B,C,D)),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	168	8	7	2	false	true	true	265
+and_v(and_v(v:multi_a(2,A,B,C),v:or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b))),multi_a(2,D,E,F))	290	12	9	2	false	false	false	332
+and_v(or_c(andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C)),v:after(500000001)),multi_a(2,D,E,F))	298	15	8	2	false	false	false	299
+and_v(or_c(j:multi_a(2,A,B,C),v:multi_a(2,D,E,F)),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b))	PARSE_ERR
+and_v(or_c(multi_a(2,A,B,C),v:after(1)),multi_a(2,D,E,F))	213	4	7	2	false	true	true	266
+and_v(or_c(multi_a(2,A,B,C),vj:multi_a(2,D,E,F)),1)	PARSE_ERR
+and_v(or_c(multi_a(2,A,B,C),v:or_d(multi_a(2,D,E,F),after(500000001))),multi_a(2,G,I,J))	324	7	10	2	false	true	true	269
+and_v(or_c(or_d(multi_a(2,A,B,C),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),v:after(500000001)),multi_a(2,D,E,F))	259	11	8	2	false	false	false	266
+and_v(or_c(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),v:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	119	14	4	2	false	false	false	99
+and_v(or_c(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),vj:multi_a(2,A,B,C)),multi_a(2,D,E,F))	PARSE_ERR
+and_v(v:after(1),and_b(after(500000001),sc:pk_k(A)))	45	6	2	2	true	true	true	66
+and_v(v:after(1),andor(multi_a(2,A,B,C),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,D,E,F)))	253	9	7	2	false	true	true	166
+and_v(v:after(1),multi_a(2,A,B,C))	107	2	4	2	false	true	true	133
+and_v(v:after(500000001),and_b(after(500000001),sc:pk_k(A)))	49	6	2	2	false	true	true	66
+and_v(v:after(500000001),andor(multi_a(2,A,B,C),n:after(1),multi_a(2,D,E,F)))	221	7	7	2	true	true	true	136
+and_v(v:after(500000001),c:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),pk_k(A),pk_k(B)))	116	10	3	2	false	false	false	99
+and_v(v:after(500000001),or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),after(500000001)))	55	10	2	2	false	false	false	33
+and_v(v:and_b(after(1),a:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),multi_a(2,A,B,C))	149	9	5	3	false	true	true	166
+and_v(v:and_b(andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1),after(1)),a:after(1)),multi_a(2,A,B,C))	156	14	5	2	false	false	false	166
+and_v(v:and_b(multi_a(2,A,B,C),an:after(1)),after(500000001))	117	7	4	2	true	true	true	133
+and_v(v:and_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),a:after(500000001)),or_b(c:pk_h(A),a:multi_a(2,B,C,D)))	181	16	7	3	false	true	true	200
+and_v(v:andor(multi_a(2,A,B,C),after(1),and_b(sha256(b0bad1d9227d3bbf001b0071bc49fd68252175e09bce6e2a07f826cf0be7c548),aj:multi_a(2,D,E,F))),after(500000001))	PARSE_ERR
+and_v(v:andor(multi_a(2,A,B,C),multi_a(2,D,E,F),multi_a(2,G,I,J)),1)	317	4	7	2	false	true	true	266
+and_v(v:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1),multi_a(2,A,B,C)),multi_a(2,D,E,F))	253	9	8	2	false	false	false	299
+and_v(v:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C),multi_a(2,D,E,F)),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b))	290	12	6	2	false	false	false	199
+and_v(v:and_v(v:after(1),c:pk_h(A)),after(500000001))	34	7	3	2	true	true	true	99
+and_v(v:and_v(vc:pk_k(A),after(1)),after(500000001))	43	4	2	1	true	true	true	66
+and_v(v:and_v(v:multi_a(2,A,B,C),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),c:pk_h(D))	168	8	7	2	false	true	true	265
+and_v(vc:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),pk_h(A),pk_k(B)),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b))	139	15	5	2	false	false	false	165
+and_v(vc:pk_h(A),andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001),c:pk_h(B)))	98	16	6	2	false	false	false	231
+and_v(vc:pk_h(A),or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,B,C,D)))	171	11	7	2	false	false	false	265
+and_v(vc:pk_k(A),or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001)))	82	9	3	2	false	false	false	99
+and_v(vjc:pk_k(A),1)	40	6	2	1	false	true	true	66
+and_v(vj:multi_a(2,A,B,C),or_b(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),a:multi_a(2,D,E,F)))	PARSE_ERR
+and_v(v:multi_a(2,A,B,C),and_b(after(500000001),an:after(1)))	116	6	4	2	true	true	true	133
+and_v(v:multi_a(2,A,B,C),andor(multi_a(2,D,E,F),after(500000001),or_d(multi_a(2,G,I,J),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))))	363	11	11	2	false	true	true	269
+and_v(v:multi_a(2,A,B,C),andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1)))	187	12	6	2	false	false	false	199
+and_v(v:multi_a(2,A,B,C),n:after(500000001))	111	2	4	2	false	true	true	133
+and_v(v:multi_a(2,A,B,C),or_d(andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,D,E,F)),after(1)))	294	15	8	2	false	false	false	299
+and_v(v:multi_a(2,A,B,C),or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),and_b(after(500000001),a:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b))))	194	15	6	3	false	false	false	199
+and_v(v:multi_a(2,A,B,C),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	143	4	5	2	false	true	true	166
+and_v(vn:andor(j:multi_a(2,A,B,C),multi_a(2,D,E,F),after(500000001)),multi_a(2,G,I,J))	PARSE_ERR
+and_v(v:or_b(multi_a(2,A,B,C),a:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b))),multi_a(2,D,E,F))	332	19	9	3	false	false	false	332
+and_v(v:or_d(andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C),0),multi_a(2,D,E,F)),1)	256	11	5	2	false	false	false	166
+and_v(v:or_d(multi_a(2,A,B,C),andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,D,E,F),multi_a(2,G,I,J))),after(500000001))	364	12	8	2	false	false	false	169
+and_v(v:or_d(multi_a(2,A,B,C),n:after(1)),multi_a(2,D,E,F))	215	6	7	2	false	true	true	266
+and_v(v:or_d(or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C)),n:after(1)),multi_a(2,D,E,F))	257	13	8	2	false	false	false	299
+and_v(v:or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1)),or_d(multi_a(2,A,B,C),multi_a(2,D,E,F)))	256	12	8	2	false	false	false	169
+and_v(v:or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),ndv:after(1)),multi_a(2,A,B,C))	154	14	6	2	false	false	false	168
+and_v(v:or_i(0,multi_a(2,A,B,C)),multi_a(2,D,E,F))	213	4	8	2	false	true	true	267
+and_v(v:or_i(or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),and_v(v:after(500000001),multi_a(2,A,B,C))),0),multi_a(2,D,E,F))	262	13	9	2	false	false	false	301
+and_v(v:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),and_v(vc:pk_k(A),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)))	112	9	4	2	false	true	true	132
+and_v(v:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),after(500000001)))	87	12	3	2	false	false	false	66
+and_v(v:thresh(2,sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),a:multi_a(2,A,B,C),a:multi_a(2,D,E,F)),after(500000001))	261	12	8	3	false	false	false	299
+c:andor(c:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),pk_h(A),pk_h(B)),pk_h(C),pk_h(D))	143	24	6	2	false	false	false	231
+c:andor(jc:pk_k(A),pk_h(B),pk_h(C))	90	15	4	2	false	false	false	165
+c:andor(multi_a(2,A,B,C),pk_k(D),pk_k(E))	174	4	5	2	false	true	true	199
+c:andor(or_d(andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),pk_h(A),pk_h(B))	214	32	6	2	false	false	false	198
+c:andor(or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C)),pk_h(D),pk_h(E))	198	17	7	2	false	false	false	265
+c:andor(or_i(n:after(1),0),pk_k(A),pk_h(B))	68	12	4	2	false	true	true	100
+c:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),pk_k(A),andor(j:multi_a(2,B,C,D),pk_k(E),pk_k(F)))	PARSE_ERR
+c:and_v(or_c(multi_a(2,A,B,C),v:after(500000001)),pk_k(D))	147	5	5	2	false	true	true	199
+c:and_v(or_c(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),v:or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1))),pk_h(A))	111	19	5	2	false	false	false	165
+c:and_v(v:and_b(after(1),a:after(500000001)),pk_h(A))	37	10	3	2	true	true	true	99
+c:and_v(v:andor(multi_a(2,A,B,C),after(500000001),after(500000001)),pk_h(D))	145	10	6	2	false	true	true	232
+c:and_v(vjc:pk_h(A),pk_h(B))	55	13	5	2	false	true	true	198
+c:and_v(v:or_d(j:multi_a(2,A,B,C),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),pk_k(D))	PARSE_ERR
+c:and_v(v:or_i(0,after(1)),pk_h(A))	32	9	4	2	false	true	true	100
+j:and_b(c:pk_h(A),a:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001)))	119	23	5	3	false	false	false	165
+j:and_b(multi_a(2,A,B,C),a:and_b(after(500000001),a:after(1)))	PARSE_ERR
+j:and_b(multi_a(2,A,B,C),a:or_d(multi_a(2,D,E,F),multi_a(2,G,I,J)))	PARSE_ERR
+j:and_v(v:after(1),multi_a(2,A,B,C))	PARSE_ERR
+j:and_v(vc:pk_h(A),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	68	12	4	2	false	true	true	132
+j:and_v(v:multi_a(2,A,B,C),andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(1)))	PARSE_ERR
+j:and_v(v:multi_a(2,A,B,C),or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),or_d(multi_a(2,D,E,F),after(500000001))))	PARSE_ERR
+jc:and_v(v:after(500000001),pk_k(A))	45	7	2	1	false	true	true	66
+jj:and_v(v:multi_a(2,A,B,C),multi_a(2,D,E,F))	PARSE_ERR
+n:andor(c:pk_h(A),after(1),c:pk_k(B))	65	10	4	2	false	true	true	100
+n:andor(j:multi_a(2,A,B,C),after(500000001),j:multi_a(2,D,E,F))	PARSE_ERR
+n:andor(multi_a(2,A,B,C),and_v(v:after(1),after(500000001)),multi_a(2,D,E,F))	221	7	7	2	true	true	true	136
+n:andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),after(1),after(500000001))	51	10	2	2	false	false	false	33
+n:and_v(and_v(v:after(1),v:multi_a(2,A,B,C)),after(500000001))	114	4	4	2	true	true	true	133
+n:and_v(vc:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),pk_h(A),pk_h(B)),after(500000001))	98	16	4	2	false	false	false	132
+n:and_v(v:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),and_v(v:multi_a(2,A,B,C),after(500000001)))	150	6	5	2	false	true	true	166
+n:or_d(or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,A,B,C)),after(500000001))	156	12	5	2	false	false	false	166
+or_b(and_b(or_i(0,after(500000001)),a:multi_a(2,A,B,C)),a:multi_a(2,D,E,F))	224	10	8	3	false	false	false	138
+or_b(c:andor(multi_a(2,A,B,C),pk_h(D),pk_k(E)),a:multi_a(2,F,G,I))	272	10	9	3	false	true	true	235
+or_b(c:pk_k(A),a:multi_a(2,B,C,D))	141	4	5	3	false	true	true	134
+or_b(j:multi_a(2,A,B,C),a:andor(multi_a(2,D,E,F),multi_a(2,G,I,J),multi_a(2,K,L,M)))	PARSE_ERR
+or_b(multi_a(2,A,B,C),a:and_b(or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,D,E,F)),a:multi_a(2,G,I,J)))	360	13	11	4	false	false	false	302
+or_b(multi_a(2,A,B,C),a:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),and_v(v:after(500000001),multi_a(2,D,E,F)),0))	261	12	8	3	false	false	false	169
+or_b(multi_a(2,A,B,C),a:or_d(multi_a(2,D,E,F),c:pk_h(G)))	239	10	9	3	false	true	true	170
+or_b(multi_a(2,A,B,C),a:thresh(2,multi_a(2,D,E,F),a:multi_a(2,G,I,J),a:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)))	362	14	11	4	false	false	false	302
+or_b(or_d(c:pk_h(A),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),s:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	108	17	5	3	false	false	false	132
+or_b(or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,A,B,C)),s:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	187	13	6	3	false	false	false	199
+or_b(or_i(after(500000001),0),a:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	52	11	3	3	false	false	false	35
+or_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),andv:after(500000001))	53	13	3	2	false	false	false	35
+or_b(thresh(2,multi_a(2,A,B,C),a:multi_a(2,D,E,F),a:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),a:multi_a(2,G,I,J))	362	14	11	3	false	false	false	302
+or_d(and_b(multi_a(2,A,B,C),a:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)),c:pk_k(D))	183	11	6	3	false	false	false	166
+or_d(and_b(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),ac:pk_h(A)),multi_a(2,B,C,D))	174	14	7	3	false	false	false	200
+or_d(andor(multi_a(2,A,B,C),multi_a(2,D,E,F),0),or_i(0,multi_a(2,G,I,J)))	323	9	8	2	false	true	true	266
+or_d(andor(multi_a(2,A,B,C),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,D,E,F)),or_b(multi_a(2,G,I,J),a:multi_a(2,K,L,M)))	464	13	13	3	false	true	true	166
+or_d(andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),0),after(500000001))	91	15	3	2	false	false	false	66
+or_d(andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),multi_a(2,A,B,C),multi_a(2,D,E,F)),j:multi_a(2,G,I,J))	PARSE_ERR
+or_d(c:pk_h(A),and_b(multi_a(2,B,C,D),a:multi_a(2,E,F,G)))	239	10	9	3	false	true	true	300
+or_d(c:pk_h(A),j:multi_a(2,B,C,D))	PARSE_ERR
+or_d(c:pk_k(A),and_b(multi_a(2,B,C,D),a:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)))	183	11	6	3	false	true	true	167
+or_d(c:pk_k(A),or_d(multi_a(2,B,C,D),multi_a(2,E,F,G)))	248	7	8	2	false	true	true	137
+or_d(jc:pk_h(A),j:multi_a(2,B,C,D))	PARSE_ERR
+or_d(j:multi_a(2,A,B,C),and_b(multi_a(2,D,E,F),s:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b)))	PARSE_ERR
+or_d(j:multi_a(2,A,B,C),n:after(1))	PARSE_ERR
+or_d(j:multi_a(2,A,B,C),or_i(c:pk_h(D),0))	PARSE_ERR
+or_d(multi_a(2,A,B,C),and_b(j:multi_a(2,D,E,F),s:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)))	PARSE_ERR
+or_d(multi_a(2,A,B,C),and_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),a:multi_a(2,D,E,F)))	253	10	8	3	false	true	true	169
+or_d(multi_a(2,A,B,C),andor(multi_a(2,D,E,F),after(1),multi_a(2,G,I,J)))	320	7	10	2	false	true	true	139
+or_d(multi_a(2,A,B,C),andor(multi_a(2,D,E,F),or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001)),0))	263	14	8	2	false	false	false	169
+or_d(multi_a(2,A,B,C),andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),after(1),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)))	190	15	6	2	false	false	false	133
+or_d(multi_a(2,A,B,C),and_v(or_c(multi_a(2,D,E,F),v:multi_a(2,G,I,J)),multi_a(2,K,L,M)))	421	5	13	2	false	true	true	272
+or_d(multi_a(2,A,B,C),and_v(v:multi_a(2,D,E,F),after(500000001)))	217	4	7	2	false	true	true	136
+or_d(multi_a(2,A,B,C),c:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),pk_k(D),pk_k(E)))	216	11	6	2	false	false	false	133
+or_d(multi_a(2,A,B,C),or_b(c:pk_h(D),a:multi_a(2,E,F,G)))	239	10	9	3	false	true	true	170
+or_d(multi_a(2,A,B,C),or_d(c:pk_h(D),or_d(or_d(multi_a(2,E,F,G),multi_a(2,I,J,K)),multi_a(2,L,M,N))))	453	16	15	2	false	true	true	176
+or_d(multi_a(2,A,B,C),or_d(multi_a(2,D,E,F),c:pk_h(G)))	239	10	9	2	false	true	true	136
+or_d(multi_a(2,A,B,C),or_d(or_d(multi_a(2,D,E,F),multi_a(2,G,I,J)),multi_a(2,K,L,M)))	425	9	13	2	false	true	true	142
+or_d(multi_a(2,A,B,C),or_i(0,multi_a(2,D,E,F)))	215	6	8	2	false	true	true	137
+or_d(ndv:after(1),after(1))	12	10	2	1	false	false	false	2
+or_d(or_b(multi_a(2,A,B,C),a:multi_a(2,D,E,F)),multi_a(2,G,I,J))	318	6	10	3	false	true	true	139
+or_d(or_b(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),a:multi_a(2,A,B,C)),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	188	14	6	3	false	false	false	166
+or_d(or_d(c:pk_h(A),multi_a(2,B,C,D)),c:pk_k(E))	169	11	7	2	false	true	true	167
+or_d(or_d(j:multi_a(2,A,B,C),c:pk_k(D)),multi_a(2,E,F,G))	PARSE_ERR
+or_d(or_d(multi_a(2,A,B,C),c:pk_h(D)),multi_a(2,E,F,G))	239	10	9	2	false	true	true	170
+or_d(or_d(multi_a(2,A,B,C),multi_a(2,D,E,F)),and_v(v:multi_a(2,G,I,J),j:multi_a(2,K,L,M)))	PARSE_ERR
+or_d(or_d(multi_a(2,A,B,C),or_d(or_d(c:pk_h(D),multi_a(2,E,F,G)),multi_a(2,I,J,K))),multi_a(2,L,M,N))	453	16	15	2	false	true	true	176
+or_d(or_d(or_d(multi_a(2,A,B,C),multi_a(2,D,E,F)),multi_a(2,G,I,J)),c:pk_h(K))	346	13	12	2	false	true	true	139
+or_d(or_d(or_i(multi_a(2,A,B,C),0),multi_a(2,D,E,F)),multi_a(2,G,I,J))	322	9	11	2	false	false	false	141
+or_d(or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)),after(500000001))	90	15	3	2	false	false	false	66
+or_d(or_i(0,c:pk_k(A)),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc))	80	11	4	2	false	false	false	67
+or_d(or_i(0,or_i(multi_a(2,A,B,C),0)),multi_a(2,D,E,F))	219	9	9	2	false	false	false	139
+or_d(or_i(jc:pk_k(A),0),multi_a(2,B,C,D))	149	11	6	2	false	false	false	136
+or_d(or_i(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),0),multi_a(2,A,B,C))	150	10	6	2	false	false	false	168
+or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),andor(multi_a(2,A,B,C),after(1),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc)))	190	15	6	2	false	false	false	166
+or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),andor(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),multi_a(2,A,B,C)))	227	18	6	2	false	false	false	199
+or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),j:multi_a(2,A,B,C))	PARSE_ERR
+or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),or_d(c:pk_k(A),after(500000001)))	85	12	3	2	false	false	false	99
+or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),c:pk_h(A)))	109	18	5	2	false	false	false	165
+or_d(sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),or_i(multi_a(2,A,B,C),0))	150	10	6	2	false	false	false	168
+or_i(0,and_b(multi_a(2,A,B,C),ac:pk_h(D)))	136	10	7	3	false	true	true	233
+or_i(0,andor(multi_a(2,A,B,C),or_i(0,multi_a(2,D,E,F)),0))	220	9	9	2	false	true	true	268
+or_i(0,and_v(v:multi_a(2,A,B,C),after(500000001)))	114	4	5	2	false	true	true	134
+or_i(0,j:multi_a(2,A,B,C))	PARSE_ERR
+or_i(0,or_d(multi_a(2,A,B,C),c:pk_k(D)))	145	7	6	2	false	true	true	134
+or_i(0,or_i(0,multi_a(2,A,B,C)))	112	6	6	2	false	true	true	135
+or_i(and_b(multi_a(2,A,B,C),an:or_d(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),after(500000001))),0)	160	15	6	3	false	false	false	168
+or_i(andor(multi_a(2,A,B,C),or_d(multi_a(2,D,E,F),after(1)),multi_a(2,G,I,J)),0)	324	10	8	2	false	true	true	268
+or_i(and_v(v:after(500000001),multi_a(2,A,B,C)),0)	115	5	5	2	false	true	true	135
+or_i(c:andor(sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),pk_h(A),pk_h(B)),0)	95	17	5	2	false	false	false	134
+or_i(or_b(multi_a(2,A,B,C),sc:pk_k(D)),0)	144	6	6	2	false	true	true	136
+or_i(or_d(or_d(multi_a(2,A,B,C),multi_a(2,D,E,F)),multi_a(2,G,I,J)),0)	322	9	11	2	false	true	true	141
+or_i(or_i(multi_a(2,A,B,C),0),0)	112	6	6	2	false	true	true	137
+thresh(2,c:pk_h(A),s:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),sc:pk_k(B))	104	14	5	3	false	false	false	198
+thresh(2,multi_a(2,A,B,C),aj:multi_a(2,D,E,F),a:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b))	PARSE_ERR
+thresh(2,multi_a(2,A,B,C),a:or_d(multi_a(2,D,E,F),multi_a(2,G,I,J)),a:multi_a(2,K,L,M))	427	10	13	3	false	true	true	272
+thresh(2,multi_a(2,A,B,C),s:sha256(c7bcb868ab4db55ca45f8eefe5b1677d9fc2c4111e295baaee1b34ed352c719b),ac:pk_k(D))	184	11	6	3	false	false	false	232
+thresh(2,sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),s:sha256(926a54995ca48600920a19bf7bc502ca5f2f7d07e6f804c4f00ebf0325084dbc),a:multi_a(2,A,B,C))	189	14	6	3	false	false	false	199
