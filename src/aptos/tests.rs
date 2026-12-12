@@ -11,8 +11,9 @@
 //! - Aptos mainnet: transactions fetched as JSON from
 //!   `https://api.mainnet.aptoslabs.com/v1/transactions/by_hash/{hash}`,
 //!   rebuilt here from their fields; and, in `testdata/mainnet.txt`, the
-//!   BCS of fee-payer, orderless, keyless, multi-key, secp256k1 and
-//!   account-abstraction transactions, fetched on 2026-12-13 from
+//!   BCS of fee-payer, orderless, keyless, multi-key, secp256k1,
+//!   account-abstraction, multi-agent and script transactions, fetched on
+//!   2026-12-13 from
 //!   `.../v1/transactions/by_version/{version}` (`Accept:
 //!   application/x-bcs`).
 //! - aptos-core's SLH-DSA signed-transaction vectors (single sender, fee
@@ -620,11 +621,65 @@ mod authenticators {
                     );
                     verified.unwrap();
                 }
+                // multi-agent: an ed25519 sender and one ed25519
+                // secondary signer
+                "8480011563" => {
+                    let TransactionAuthenticator::MultiAgent {
+                        secondary_signer_addresses,
+                        secondary_signers,
+                        ..
+                    } = &tx.authenticator
+                    else {
+                        panic!("multi-agent")
+                    };
+                    assert_eq!(secondary_signers.len(), 1);
+                    assert_eq!(
+                        secondary_signers[0].authentication_key(),
+                        Some(secondary_signer_addresses[0])
+                    );
+                    assert_eq!(sender.authentication_key(), Some(tx.raw_txn.sender));
+                    assert!(matches!(
+                        tx.raw_txn.payload,
+                        TransactionPayload::EntryFunction(_)
+                    ));
+                    verified.unwrap();
+                }
+                // a script, by an ed25519 sender
+                "8460002128" => {
+                    assert!(matches!(
+                        tx.authenticator,
+                        TransactionAuthenticator::Ed25519 { .. }
+                    ));
+                    let TransactionPayload::Script(s) = &tx.raw_txn.payload else {
+                        panic!("script")
+                    };
+                    assert!(s.code.starts_with(&[0xa1, 0x1c, 0xeb, 0x0b]));
+                    verified.unwrap();
+                }
+                // a script, in a multi-agent authenticator with no
+                // secondary signer
+                "8440012520" => {
+                    let TransactionAuthenticator::MultiAgent {
+                        secondary_signers, ..
+                    } = &tx.authenticator
+                    else {
+                        panic!("multi-agent")
+                    };
+                    assert!(secondary_signers.is_empty());
+                    assert!(matches!(tx.raw_txn.payload, TransactionPayload::Script(_)));
+                    verified.unwrap();
+                }
                 _ => panic!("{version}"),
+            }
+            // the signatures that verify fail over another transaction
+            if tx.verify().is_ok() {
+                let mut other = tx.clone();
+                other.raw_txn.sequence_number ^= 1;
+                assert_eq!(other.verify(), Err(Error::InvalidSignature), "{version}");
             }
             seen += 1;
         }
-        assert_eq!(seen, 8);
+        assert_eq!(seen, 11);
     }
 
     #[test]
