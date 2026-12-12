@@ -793,6 +793,39 @@ shares), offers, sequence bumps and reserve sponsorship; preconditions may be
 time bounds or V2. Soroban transactions and other operation types fail to decode
 with `Error::UnsupportedField`, never silently.
 
+### Payment URIs
+
+The `uri` module (with `alloc`) reads and writes the payment links wallets
+open from web pages and scan from QR codes, each scheme with its chain
+feature: BIP-21/BIP-321 (`bitcoin:`, and the same form for `litecoin:`,
+`dogecoin:`, `dash:` and Bitcoin Cash's `bitcoincash:`), EIP-681
+(`ethereum:`), ZIP-321 (`zcash:`), the Monero wallet's `monero:` and Solana
+Pay transfer requests (`solana:`). Addresses are checked with the crate's
+decoders, amounts are exact integers of the smallest unit, and labels and
+messages are percent-decoded and encoded.
+
+```rust
+use outscript::BtcAmount;
+use outscript::uri::{BitcoinUri, EvmTarget, EvmUri, ZcashUri};
+
+let uri = BitcoinUri::parse("bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=20.3&label=Luke-Jr")?;
+assert_eq!(uri.amount, Some(BtcAmount(2_030_000_000)));
+// BIP-321: no on-chain address, a Lightning invoice instead
+let ln = BitcoinUri::parse_unchecked("bitcoin:?lightning=lnbc420bogusinvoice")?;
+
+// EIP-681: an ERC-20 transfer, numbers in scientific notation allowed
+let req = EvmUri::parse("ethereum:0x89205a3a3b2a69de6dbf7f01ed13b2108b2c43e7/transfer?address=alice.eth&uint256=2.5e6")?;
+let (to, amount) = req.transfer_args()?.unwrap(); // (Ens("alice.eth"), 2500000)
+
+// ZIP-321: several payments in one request, memos for shielded recipients
+let zec = ZcashUri::parse("zcash:?address=tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU&amount=123.456&address.1=ztestsapling10yy2ex5dcqkclhc7z7yrnjq2z6feyjad56ptwlfgmy77dmaqqrl9gyhprdx59qgmsnyfska2kez&amount.1=0.789&memo.1=VGhpcyBpcyBhIHNpbXBsZSBtZW1vLg")?;
+assert_eq!(zec.payments.len(), 2);
+```
+
+Unknown `req-` parameters make a URI invalid, as the specifications ask;
+other unknown parameters are kept. Tron has no URI standard and is not
+covered.
+
 ### Moving PSBTs around: UR and BBQr
 
 Air-gapped signers take PSBTs in and out as QR codes, in one of two text
