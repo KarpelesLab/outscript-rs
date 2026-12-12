@@ -10,7 +10,15 @@
 //!   the raw and signed transaction corpus and the signed transaction hash.
 //! - Aptos mainnet: transactions fetched as JSON from
 //!   `https://api.mainnet.aptoslabs.com/v1/transactions/by_hash/{hash}`,
-//!   rebuilt here from their fields.
+//!   rebuilt here from their fields; and, in `testdata/mainnet.txt`, the
+//!   BCS of fee-payer, orderless, keyless, multi-key, secp256k1 and
+//!   account-abstraction transactions, fetched on 2026-12-13 from
+//!   `.../v1/transactions/by_version/{version}` (`Accept:
+//!   application/x-bcs`).
+//! - aptos-core's SLH-DSA signed-transaction vectors (single sender, fee
+//!   payer, multi-key), in `testdata/slh-dsa.txt`, as the TypeScript SDK
+//!   carries them (`tests/unit/fixtures/`), and its `helper.ts` secp256k1,
+//!   multi-key, multi-ed25519 and keyless objects.
 
 use super::*;
 
@@ -234,7 +242,7 @@ mod transactions {
         let signed = raw.sign(&sender);
         let signed_input = "7deeccb1080854f499ec8b4c1b213b82c5e34b925cf6875fec02d4b77adbd2d60b0000000000000002000000000000000000000000000000000000000000000000000000000000000104636f696e087472616e73666572010700000000000000000000000000000000000000000000000000000000000000010a6170746f735f636f696e094170746f73436f696e0002202d133ddd281bb6205558357cc6ac75661817e9aaeac3afebc32842759cbf7fa9088813000000000000d0070000000000000100000000000000d202964900000000040020b9c6ee1630ef3e711144a648db06bbb2284f7274cfbee53ffcee503cc1a4920040f25b74ec60a38a1ed780fd2bef6ddb6eb4356e3ab39276c9176cdf0fcae2ab37d79b626abb43d926e91595b66503a4a3c90acbae36a28d405e308f3537af720b";
         assert_eq!(hex::encode(signed.to_bcs()), signed_input);
-        assert!(signed.verify());
+        signed.verify().unwrap();
         let back = SignedTransaction::from_bcs(&hex::decode(signed_input).unwrap()).unwrap();
         assert_eq!(back, signed);
         assert_eq!(
@@ -251,7 +259,9 @@ mod transactions {
         let bytes = hex::decode(input).unwrap();
         let raw = RawTransaction::from_bcs(&bytes).unwrap();
         assert_eq!(raw.to_bcs(), bytes);
-        let TransactionPayload::EntryFunction(f) = &raw.payload;
+        let TransactionPayload::EntryFunction(f) = &raw.payload else {
+            panic!("an entry function")
+        };
         let to = AccountAddress(f.args[0].clone().try_into().unwrap());
         let rebuilt = RawTransaction::new(
             raw.sender,
@@ -305,7 +315,7 @@ mod transactions {
                 signature,
             },
         );
-        assert!(signed.verify());
+        signed.verify().unwrap();
         assert_eq!(signed.hash(), hex32(m.hash));
         let bytes = signed.to_bcs();
         assert_eq!(SignedTransaction::from_bcs(&bytes).unwrap(), signed);
@@ -398,29 +408,39 @@ mod transactions {
             TESTNET_CHAIN_ID,
         );
         let signature = key.sign_raw_transaction(&raw.to_bcs());
-        let auth = AccountAuthenticator::SingleKeyEd25519 {
-            public_key: pk,
-            signature,
+        let auth = AccountAuthenticator::SingleKey {
+            public_key: AnyPublicKey::Ed25519(pk),
+            signature: AnySignature::Ed25519(signature),
         };
-        assert_eq!(auth.address(), sender);
+        assert_eq!(auth.authentication_key(), Some(sender));
         let signed = SignedTransaction::new(raw, TransactionAuthenticator::SingleSender(auth));
-        assert!(signed.verify());
+        signed.verify().unwrap();
         let bytes = signed.to_bcs();
         assert_eq!(SignedTransaction::from_bcs(&bytes).unwrap(), signed);
-        // a script payload, a fee-payer authenticator
-        let mut script = bytes.clone();
-        script[40] = 0;
+        // a module bundle payload, an unknown authenticator
+        let mut bundle = bytes.clone();
+        bundle[40] = 1;
         assert_eq!(
-            SignedTransaction::from_bcs(&script),
+            SignedTransaction::from_bcs(&bundle),
             Err(Error::UnsupportedTxType)
         );
         let auth_at = signed.raw_txn.to_bcs().len();
-        let mut fee_payer = bytes.clone();
-        fee_payer[auth_at] = 3;
+        let mut unknown = bytes.clone();
+        unknown[auth_at] = 5;
         assert_eq!(
-            SignedTransaction::from_bcs(&fee_payer),
+            SignedTransaction::from_bcs(&unknown),
             Err(Error::UnsupportedField)
         );
+        // a bad signature
+        let mut bad = signed.clone();
+        if let TransactionAuthenticator::SingleSender(AccountAuthenticator::SingleKey {
+            signature: AnySignature::Ed25519(s),
+            ..
+        }) = &mut bad.authenticator
+        {
+            s[0] ^= 1;
+        }
+        assert_eq!(bad.verify(), Err(Error::InvalidSignature));
         assert!(EntryFunction::new(AccountAddress::ONE, "m", "f-g", vec![], vec![]).is_err());
         // the heap-free signing message
         let raw_bcs = signed.raw_txn.to_bcs();
@@ -431,5 +451,537 @@ mod transactions {
             signing_message_to_slice(&raw_bcs, &mut buf[..40]),
             Err(Error::BufferTooSmall)
         );
+    }
+}
+
+#[cfg(feature = "secp256k1")]
+#[test]
+fn secp256k1_keys() {
+    // helper.ts `secp256k1TestObject`
+    let key: Secp256k1PrivateKey =
+        "secp256k1-priv-0xd107155adf816a0a94c6db3c9489c13ad8a1eda7ada2e558ba3bfa47c020347e"
+            .parse()
+            .unwrap();
+    assert_eq!(
+        hex::encode(key.public_key()),
+        "04acdd16651b839c24665b7e2033b55225f384554949fef46c397b5275f37f6ee95554d70fb5d9f93c5831ebf695c7206e7477ce708f03ae9bb2862dc6c9e033ea"
+    );
+    assert_eq!(
+        key.address().to_string(),
+        "0x5792c985bc96f436270bd2a3c692210b09c7febb8889345ceefdbae4bacfe498"
+    );
+    let sig = key.sign(b"hello world");
+    assert_eq!(
+        hex::encode(sig),
+        "d0d634e843b61339473b028105930ace022980708b2855954b977da09df84a770c0b68c29c8ca1b5409a5085b0ec263be80e433c83fcf6debb82f3447e71edca"
+    );
+    assert_eq!(
+        key.to_string(),
+        "secp256k1-priv-0xd107155adf816a0a94c6db3c9489c13ad8a1eda7ada2e558ba3bfa47c020347e"
+    );
+    #[cfg(feature = "alloc")]
+    {
+        let auth = key.authenticator(b"hello world");
+        assert_eq!(auth.authentication_key(), Some(key.address()));
+        auth.verify(b"hello world").unwrap();
+        assert_eq!(auth.verify(b"hello"), Err(Error::InvalidSignature));
+    }
+    assert!(
+        "ed25519-priv-0xd107155adf816a0a94c6db3c9489c13ad8a1eda7ada2e558ba3bfa47c020347e"
+            .parse::<Secp256k1PrivateKey>()
+            .is_err()
+    );
+}
+
+#[cfg(all(feature = "bip39", feature = "bip32"))]
+#[test]
+fn secp256k1_mnemonic_derivation() {
+    // helper.ts `secp256k1WalletTestObject`, m/44'/637'/0'/0/0
+    let mnemonic =
+        "shoot island position soft burden budget tooth cruel issue economy destroy above";
+    let seed = crate::bip39::mnemonic_to_seed(mnemonic, "");
+    let key = derive_secp256k1_key(&*seed, 0).unwrap();
+    assert_eq!(
+        key.to_string(),
+        "secp256k1-priv-0x1eec55afc2f72c4ab7b46c84d761739035ac420a2b6b22cef3411adaf91ce1f7"
+    );
+    assert_eq!(
+        hex::encode(key.public_key()),
+        "04913871f1d6cb7b867e8671cf63cf7b4c43819539fa0074ff933434bf20bab825b335535251f720fff72fd8b567e414af84aacf2f26ec804562081f2e0b0c9478"
+    );
+    assert_eq!(
+        key.address().to_string(),
+        "0x4b4aa8759fcef40ba49e999409eb73a98252f44f6612a4de2b23bad5c37b15a6"
+    );
+}
+
+#[cfg(feature = "alloc")]
+mod authenticators {
+    use super::super::tx::*;
+    use super::*;
+    use crate::bcs::{Bcs, Reader};
+
+    fn vectors(text: &'static str) -> impl Iterator<Item = (&'static str, &'static str)> {
+        text.lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| l.split_once(' ').unwrap())
+    }
+
+    #[test]
+    fn mainnet_transactions() {
+        let mut seen = 0;
+        for line in include_str!("testdata/mainnet.txt").lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let mut it = line.split(' ');
+            let (version, hash, signed) =
+                (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+            let bytes = hex::decode(signed).unwrap();
+            let tx = SignedTransaction::from_bcs(&bytes).unwrap();
+            assert_eq!(tx.to_bcs(), bytes, "{version}");
+            assert_eq!(tx.hash(), hex32(hash), "{version}");
+            let verified = tx.verify();
+            let sender = tx.authenticator.sender();
+            match version {
+                // orderless: a nonce, the SDKs' 0xdeadbeef sequence number;
+                // fee payer, ed25519
+                "8479100452" => {
+                    assert_eq!(tx.raw_txn.sequence_number, 0xdeadbeef);
+                    assert!(tx.raw_txn.payload.replay_protection_nonce().is_some());
+                    assert!(tx.authenticator.fee_payer_address().is_some());
+                    verified.unwrap();
+                }
+                // fee payer, an account-abstraction sender
+                "8478138430" => {
+                    assert!(matches!(sender, AccountAuthenticator::Abstract(_)));
+                    assert_eq!(sender.authentication_key(), None);
+                    assert_eq!(verified, Err(Error::UnsupportedScheme));
+                }
+                // a 1-of-n multi-key account with keyless keys
+                "8478828391" => {
+                    let AccountAuthenticator::MultiKey(m) = &sender else {
+                        panic!("multi-key")
+                    };
+                    assert!(matches!(m.signatures()[0], AnySignature::Keyless(_)));
+                    // a rotated key: the account's `authentication_key`
+                    // (GET /v1/accounts/<sender>, 2026-12-13)
+                    assert_eq!(
+                        sender.authentication_key(),
+                        Some(
+                            "0x4e637161208b1dfd59af7a127b0eb8c49e6466e89834a52a31246eacaeb72852"
+                                .parse()
+                                .unwrap()
+                        )
+                    );
+                    assert_eq!(verified, Err(Error::UnsupportedScheme));
+                }
+                // a SingleKey secp256k1 account
+                "8478381620" => {
+                    assert!(matches!(
+                        sender,
+                        AccountAuthenticator::SingleKey {
+                            public_key: AnyPublicKey::Secp256k1Ecdsa(_),
+                            ..
+                        }
+                    ));
+                    assert_eq!(sender.authentication_key(), Some(tx.raw_txn.sender));
+                    #[cfg(feature = "secp256k1")]
+                    verified.unwrap();
+                    #[cfg(not(feature = "secp256k1"))]
+                    assert_eq!(verified, Err(Error::UnsupportedScheme));
+                }
+                // a keyless account
+                "8479008442" => {
+                    let AccountAuthenticator::SingleKey {
+                        public_key: AnyPublicKey::Keyless(pk),
+                        signature: AnySignature::Keyless(_),
+                    } = &sender
+                    else {
+                        panic!("keyless")
+                    };
+                    // the issuer, as a BCS string
+                    let iss = Reader::new(pk).str().unwrap();
+                    assert!(iss.starts_with("https://"), "{iss}");
+                    assert_eq!(sender.authentication_key(), Some(tx.raw_txn.sender));
+                    assert_eq!(verified, Err(Error::UnsupportedScheme));
+                }
+                // fee payers, with ed25519 and SingleKey ed25519 signers
+                "8478791891" | "8478306713" | "8479006120" => {
+                    let TransactionAuthenticator::FeePayer {
+                        fee_payer_signer, ..
+                    } = &tx.authenticator
+                    else {
+                        panic!("fee payer")
+                    };
+                    assert_eq!(
+                        fee_payer_signer.authentication_key(),
+                        tx.authenticator.fee_payer_address()
+                    );
+                    verified.unwrap();
+                }
+                _ => panic!("{version}"),
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 8);
+    }
+
+    #[test]
+    fn slh_dsa_vectors() {
+        let v: std::collections::HashMap<_, _> =
+            vectors(include_str!("testdata/slh-dsa.txt")).collect();
+        let h = |k: &str| hex::decode(v[k].trim_start_matches("0x")).unwrap();
+        // the SingleKey address of an SLH-DSA key
+        let slh = AnyPublicKey::SlhDsaSha2_128s(h("slh_dsa_public_key_hex"));
+        assert_eq!(slh.single_key_address().to_string(), v["slh_dsa_address"]);
+        let ed = PrivateKey::new(hex32(v["ed25519_private_key_hex"]));
+        assert_eq!(ed.public_key()[..], h("ed25519_public_key_hex"));
+        let ed_any = AnyPublicKey::Ed25519(ed.public_key());
+        assert_eq!(ed.address().to_string(), v["ed25519_address"]);
+        // signing messages
+        let raw = RawTransaction::from_bcs(&h("single_sender.raw_txn_bcs_hex")).unwrap();
+        assert_eq!(
+            raw.signing_message(),
+            h("single_sender.signing_message_hex")
+        );
+
+        // fee payer: SLH-DSA sender, ed25519 fee payer
+        let signed = h("fee_payer.signed_txn_bcs_hex");
+        let tx = SignedTransaction::from_bcs(&signed).unwrap();
+        assert_eq!(tx.to_bcs(), signed);
+        assert_eq!(tx.hash(), hex32(v["fee_payer.committed_hash_hex"]));
+        let fee_payer: AccountAddress = v["fee_payer.fee_payer_address"].parse().unwrap();
+        let message = tx
+            .raw_txn
+            .clone()
+            .fee_payer(vec![], fee_payer)
+            .signing_message();
+        assert_eq!(message, h("fee_payer.signing_message_hex"));
+        assert_eq!(
+            message[..32],
+            crate::aptos::raw_transaction_with_data_prefix()
+        );
+        let TransactionAuthenticator::FeePayer {
+            sender,
+            fee_payer_signer,
+            fee_payer_address,
+            ..
+        } = &tx.authenticator
+        else {
+            panic!("fee payer")
+        };
+        assert_eq!(*fee_payer_address, fee_payer);
+        assert_eq!(
+            fee_payer_signer.to_bcs(),
+            h("fee_payer.fee_payer_authenticator_bcs_hex")
+        );
+        assert_eq!(*fee_payer_signer, ed.authenticator(&message));
+        fee_payer_signer.verify(&message).unwrap();
+        assert!(matches!(
+            sender,
+            AccountAuthenticator::SingleKey {
+                public_key: AnyPublicKey::SlhDsaSha2_128s(_),
+                signature: AnySignature::SlhDsaSha2_128s(_),
+            }
+        ));
+        // SLH-DSA does not verify here
+        assert_eq!(tx.verify(), Err(Error::UnsupportedScheme));
+
+        // a 2-of-2 multi-key of ed25519 and SLH-DSA
+        let mk = MultiKey::from_bcs(&h("multi_key.multi_key_bcs_hex")).unwrap();
+        assert_eq!(mk.public_keys(), &[ed_any, slh]);
+        assert_eq!(mk.address().to_string(), v["multi_key_address"]);
+        assert_eq!(mk.address().0[..], h("multi_key.auth_key_hex"));
+        let signed = h("multi_key.signed_txn_bcs_hex");
+        let tx = SignedTransaction::from_bcs(&signed).unwrap();
+        assert_eq!(tx.to_bcs(), signed);
+        assert_eq!(tx.hash(), hex32(v["multi_key.committed_hash_hex"]));
+        assert_eq!(
+            tx.raw_txn.signing_message(),
+            h("multi_key.signing_message_hex")
+        );
+        let TransactionAuthenticator::SingleSender(AccountAuthenticator::MultiKey(m)) =
+            &tx.authenticator
+        else {
+            panic!("multi-key")
+        };
+        assert_eq!(m.signer_indices().collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(
+            m.signatures()[0],
+            AnySignature::Ed25519(ed.sign(&tx.raw_txn.signing_message()))
+        );
+        assert_eq!(tx.verify(), Err(Error::UnsupportedScheme));
+    }
+
+    #[test]
+    fn ts_sdk_multi_keys() {
+        // helper.ts `multiKeyTestObject`: secp256k1, ed25519, ed25519; 2 of 3
+        let bytes = hex::decode("030141049a6f7caddff8064a7dd5800e4fb512bf1ff91daee965409385dfa040e3e63008ab7ef566f4377c2de5aeb2948208a01bcee2050c1c8578ce5fa6e0c3c507cca200207a73df1afd028e75e7f9e23b2187a37d092a6ccebcb3edff6e02f93185cbde86002017fe89a825969c1c0e5f5e80b95f563a6cb6240f88c4246c19cb39c9535a148602").unwrap();
+        let mk = MultiKey::from_bcs(&bytes).unwrap();
+        assert_eq!(mk.signatures_required(), 2);
+        assert!(matches!(
+            mk.public_keys()[0],
+            AnyPublicKey::Secp256k1Ecdsa(_)
+        ));
+        assert_eq!(mk.to_bcs(), bytes);
+        // the bitmap of signers 0 and 2 is [160]
+        let auth = MultiKeyAuthenticator::new(
+            mk.clone(),
+            vec![
+                (2, AnySignature::Ed25519([2; 64])),
+                (0, AnySignature::Secp256k1Ecdsa([1; 64])),
+            ],
+        )
+        .unwrap();
+        assert_eq!(auth.bitmap(), [160]);
+        assert_eq!(
+            MultiKeyAuthenticator::from_bcs(&auth.to_bcs()).unwrap(),
+            auth
+        );
+        assert!(
+            MultiKeyAuthenticator::new(mk.clone(), vec![(3, AnySignature::Ed25519([0; 64]))])
+                .is_err()
+        );
+        assert!(MultiKey::new(mk.public_keys().to_vec(), 4).is_err());
+
+        // helper.ts `multiEd25519PkTestObject` and `multiEd25519SigTestObject`
+        let pk_bytes = hex::decode("b9c6ee1630ef3e711144a648db06bbb2284f7274cfbee53ffcee503cc1a49200aef3f4a4b8eca1dfc343361bf8e436bd42de9259c04b8314eb8e2054dd6e82ab8a5762e21ac1cdb3870442c77b4c3af58c7cedb8779d0270e6d4f1e2f7367d7402").unwrap();
+        let pk = MultiEd25519PublicKey::from_bytes(&pk_bytes).unwrap();
+        assert_eq!(pk.threshold(), 2);
+        assert_eq!(pk.public_keys().len(), 3);
+        assert_eq!(pk.to_bytes(), pk_bytes);
+        let sig_bytes = hex::decode("e6f3ba05469b2388492397840183945d4291f0dd3989150de3248e06b4cefe0ddf6180a80a0f04c045ee8f362870cb46918478cd9b56c66076f94f3efd5a88052ae0818b7e51b853f1e43dc4c89a1f5fabc9cb256030a908f9872f3eaeb048fb1e2b4ffd5a9d5d1caedd0c8b7d6155ed8071e913536fa5c5a64327b6f2d9a102c0000000").unwrap();
+        let sig = MultiEd25519Signature::from_bytes(&sig_bytes).unwrap();
+        assert_eq!(sig.bitmap(), [0xc0, 0, 0, 0]);
+        assert_eq!(sig.to_bytes(), sig_bytes);
+        let sig2 =
+            MultiEd25519Signature::new(vec![(1, sig.signatures()[1]), (0, sig.signatures()[0])])
+                .unwrap();
+        assert_eq!(sig2, sig);
+        // bits 0, 2 and 31 (multiEd25519.test.ts `createBitmap`)
+        let s =
+            MultiEd25519Signature::new(vec![(0, [0; 64]), (2, [0; 64]), (31, [0; 64])]).unwrap();
+        assert_eq!(s.bitmap(), [0b1010_0000, 0, 0, 1]);
+        assert!(MultiEd25519Signature::new(vec![(32, [0; 64])]).is_err());
+        // a bitmap without a bit per signature
+        let mut bad = sig_bytes.clone();
+        *bad.last_mut().unwrap() = 1;
+        assert_eq!(
+            MultiEd25519Signature::from_bytes(&bad),
+            Err(Error::InvalidData)
+        );
+    }
+
+    #[test]
+    fn multi_ed25519_and_multi_agent() {
+        let keys: Vec<PrivateKey> = (1..=3).map(|i| PrivateKey::new([i; 32])).collect();
+        let pk =
+            MultiEd25519PublicKey::new(keys.iter().map(|k| k.public_key()).collect(), 2).unwrap();
+        let raw = RawTransaction::new(
+            pk.address(),
+            0,
+            EntryFunction::apt_transfer(AccountAddress::ONE, 1).into(),
+            100,
+            100,
+            1,
+            TESTNET_CHAIN_ID,
+        );
+        let m = raw.signing_message();
+        let signature =
+            MultiEd25519Signature::new(vec![(2, keys[2].sign(&m)), (0, keys[0].sign(&m))]).unwrap();
+        let tx = SignedTransaction::new(
+            raw.clone(),
+            TransactionAuthenticator::MultiEd25519 {
+                public_key: pk.clone(),
+                signature,
+            },
+        );
+        tx.verify().unwrap();
+        assert_eq!(SignedTransaction::from_bcs(&tx.to_bcs()).unwrap(), tx);
+        assert_eq!(
+            tx.authenticator.sender().authentication_key(),
+            Some(pk.address())
+        );
+        // under the threshold
+        let one = MultiEd25519Signature::new(vec![(0, keys[0].sign(&m))]).unwrap();
+        let tx = SignedTransaction::new(
+            raw.clone(),
+            TransactionAuthenticator::MultiEd25519 {
+                public_key: pk,
+                signature: one,
+            },
+        );
+        assert_eq!(tx.verify(), Err(Error::InvalidSignature));
+
+        // multi-agent: both sign the RawTransactionWithData
+        let second = PrivateKey::new([8; 32]);
+        let with_data = raw.clone().multi_agent(vec![second.address()]);
+        let m = with_data.signing_message();
+        let tx = SignedTransaction::new(
+            raw.clone(),
+            TransactionAuthenticator::MultiAgent {
+                sender: keys[0].authenticator(&m),
+                secondary_signer_addresses: vec![second.address()],
+                secondary_signers: vec![second.single_key_authenticator(&m)],
+            },
+        );
+        tx.verify().unwrap();
+        assert_eq!(SignedTransaction::from_bcs(&tx.to_bcs()).unwrap(), tx);
+        assert_eq!(
+            RawTransactionWithData::from_bcs(&with_data.to_bcs()).unwrap(),
+            with_data
+        );
+        // signed as a single-signer transaction instead
+        let tx = SignedTransaction::new(
+            raw.clone(),
+            TransactionAuthenticator::MultiAgent {
+                sender: keys[0].authenticator(&raw.signing_message()),
+                secondary_signer_addresses: vec![second.address()],
+                secondary_signers: vec![second.single_key_authenticator(&m)],
+            },
+        );
+        assert_eq!(tx.verify(), Err(Error::InvalidSignature));
+
+        // fee payer, the sender signing over the fee payer's own address
+        let fp = PrivateKey::new([9; 32]);
+        let m = raw
+            .clone()
+            .fee_payer(vec![], fp.address())
+            .signing_message();
+        let tx = SignedTransaction::new(
+            raw.clone(),
+            TransactionAuthenticator::FeePayer {
+                sender: keys[1].authenticator(&m),
+                secondary_signer_addresses: vec![],
+                secondary_signers: vec![],
+                fee_payer_address: fp.address(),
+                fee_payer_signer: fp.authenticator(&m),
+            },
+        );
+        tx.verify().unwrap();
+        // the fee payer may not sign over the zero address
+        let m0 = raw
+            .clone()
+            .fee_payer(vec![], AccountAddress::ZERO)
+            .signing_message();
+        let tx = SignedTransaction::new(
+            raw,
+            TransactionAuthenticator::FeePayer {
+                sender: keys[1].authenticator(&m0),
+                secondary_signer_addresses: vec![],
+                secondary_signers: vec![],
+                fee_payer_address: fp.address(),
+                fee_payer_signer: fp.authenticator(&m0),
+            },
+        );
+        assert_eq!(tx.verify(), Err(Error::InvalidSignature));
+    }
+
+    #[test]
+    fn payloads() {
+        // a script with every argument kind, a multisig execution and
+        // orderless payloads round-trip
+        let script = Script::new(
+            vec![0xa1, 0x1c, 0xeb, 0x0b],
+            vec!["0x1::aptos_coin::AptosCoin".parse().unwrap()],
+            vec![
+                TransactionArgument::U8(1),
+                TransactionArgument::U64(2),
+                TransactionArgument::U128(3),
+                TransactionArgument::Address(AccountAddress::ONE),
+                TransactionArgument::U8Vector(vec![4, 5]),
+                TransactionArgument::Bool(true),
+                TransactionArgument::U16(6),
+                TransactionArgument::U32(7),
+                TransactionArgument::U256([8; 32]),
+                TransactionArgument::Serialized(vec![9]),
+                TransactionArgument::I8(-1),
+                TransactionArgument::I16(-2),
+                TransactionArgument::I32(-3),
+                TransactionArgument::I64(-4),
+                TransactionArgument::I128(-5),
+                TransactionArgument::I256([0xff; 32]),
+            ],
+        );
+        let entry = EntryFunction::apt_transfer(AccountAddress::ONE, 5);
+        let payloads: Vec<TransactionPayload> = vec![
+            script.clone().into(),
+            Multisig::new(
+                AccountAddress::from_u8(7),
+                Some(MultisigTransactionPayload::EntryFunction(entry.clone())),
+            )
+            .into(),
+            Multisig::new(AccountAddress::from_u8(7), None).into(),
+            TransactionPayload::orderless(TransactionExecutable::EntryFunction(entry.clone()), 42),
+            TransactionPayload::orderless(TransactionExecutable::Script(script), 43),
+            TransactionPayload::Payload(TransactionPayloadInner::V1 {
+                executable: TransactionExecutable::Empty,
+                extra_config: TransactionExtraConfig::V2 {
+                    multisig_address: Some(AccountAddress::from_u8(7)),
+                    replay_protection_nonce: None,
+                    txn_limits_request: Some(UserTxnLimitsRequest::DelegatedVoter {
+                        pool_address: AccountAddress::from_u8(9),
+                        multipliers: RequestedMultipliers::V1 {
+                            execution_multiplier_percent: 200,
+                            io_multiplier_percent: 150,
+                        },
+                    }),
+                },
+            }),
+        ];
+        for p in payloads {
+            let bytes = p.to_bcs();
+            assert_eq!(TransactionPayload::from_bcs(&bytes).unwrap(), p);
+        }
+        // I8(-1) is one byte 0xff, after its variant 10
+        assert_eq!(TransactionArgument::I8(-1).to_bcs(), [10, 0xff]);
+        // an orderless payload: variant 4, V1, EntryFunction (1)
+        let p = TransactionPayload::orderless(TransactionExecutable::EntryFunction(entry), 42);
+        assert_eq!(p.to_bcs()[..3], [4, 0, 1]);
+        assert_eq!(p.replay_protection_nonce(), Some(42));
+        // the extra config: V1, no multisig, Some(42)
+        assert_eq!(
+            p.to_bcs()[p.to_bcs().len() - 11..],
+            [0, 0, 1, 42, 0, 0, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn keyless_and_webauthn() {
+        // helper.ts `keylessTestObject`: a KeylessPublicKey and a
+        // KeylessSignature (a Groth16 certificate)
+        let pk = hex::decode("12746573742e6f6964632e70726f766964657220bdc98aab184dc40bbb5c483410ccac4c0b2ef20eeac8d568cf25125e9cdafc0f").unwrap();
+        let mut any = vec![3];
+        any.extend_from_slice(&pk);
+        let key = AnyPublicKey::from_bcs(&any).unwrap();
+        assert_eq!(key, AnyPublicKey::Keyless(pk));
+        assert_eq!(
+            key.single_key_address().to_string(),
+            "0x3d255a4ea36dfedc32205a522f440064fab38fb2d8cf727642d113cb8d43045f"
+        );
+        let sig = hex::decode("000028edb9b770bd33823ed3aa95d6a464ee61a6370f3662f9edb205e1fad45e3c943296fed377bcece279bd6f68649fdab2f81ca3e83b34fce490492574e2943f04e4f9bfda70c4325e4567bcb58c1a7ccbd67ff9ba618e03be794be0483141bc15a436433070367193c102fbad99c1fed866e34b1f624d64ecfd818a09aa62a41b80969800000000000000010040119893806295fa773fa806a1f5e0754055f773e8a2ca72a0442c23945c004f011c3a03ed218f246e0d758032f16de78b9c93b6868b0b81bea083c114e6d855052c7b22616c67223a225253323536222c22747970223a224a5754222c226b6964223a22746573742d727361227dea16b04c020000000020d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c97787370040be6bc1c26488a31fdb030ccd1546e0dcb6dd4ffbada797040deba21231ce894470f1aef38272fe4c77725e77945c6c3b67c6c16d29e2d3ccf4f30bf4374b0f08").unwrap();
+        let mut any = vec![3];
+        any.extend_from_slice(&sig);
+        assert_eq!(
+            AnySignature::from_bcs(&any).unwrap(),
+            AnySignature::Keyless(sig.clone())
+        );
+        // one byte short, one byte long
+        assert!(AnySignature::from_bcs(&any[..any.len() - 1]).is_err());
+        any.push(0);
+        assert_eq!(AnySignature::from_bcs(&any), Err(Error::TrailingData));
+
+        // a WebAuthn assertion, built here: the challenge must be the
+        // base64url of SHA3-256 of the signing message
+        let w = WebAuthnSignature::new(
+            [1; 64],
+            vec![0; 37],
+            br#"{"type":"webauthn.get","challenge":"abc","origin":"x"}"#.to_vec(),
+        );
+        assert_eq!(w.challenge(), Some("abc"));
+        assert_eq!(w.verify(&[4; 65], b"m"), Err(Error::InvalidSignature));
+        let any = AnySignature::WebAuthn(w);
+        assert_eq!(AnySignature::from_bcs(&any.to_bcs()).unwrap(), any);
     }
 }

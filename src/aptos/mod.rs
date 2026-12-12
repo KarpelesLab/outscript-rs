@@ -9,17 +9,27 @@
 //!   ([`AccountAddress::from_single_key_ed25519`]). No heap.
 //! - [`PrivateKey`]: an ed25519 key, in the AIP-80 text form
 //!   `ed25519-priv-0x...`, and [`derive_ed25519_key`], the SLIP-10 wallet
-//!   key at `m/44'/637'/account'/0'/0'`. No heap.
+//!   key at `m/44'/637'/account'/0'/0'`. No heap. With the `secp256k1`
+//!   feature, `Secp256k1PrivateKey` (`secp256k1-priv-0x...`, a `SingleKey`
+//!   account's key; ECDSA over the SHA3-256 of the message), and with
+//!   `bip32`, `derive_secp256k1_key` at `m/44'/637'/account'/0/0`.
 //! - Signing: a raw transaction is signed over its signing message,
 //!   `SHA3-256("APTOS::RawTransaction") || bcs(raw transaction)`
 //!   ([`signing_message_to_slice`], no heap); a signed transaction's hash
 //!   is `SHA3-256(SHA3-256("APTOS::Transaction") || 0x00 || bcs(signed))`
-//!   ([`transaction_hash`], no heap).
-//! - With `alloc`, `tx`: `RawTransaction` with an entry-function payload
-//!   (and helpers for `0x1::aptos_account::transfer`,
+//!   ([`transaction_hash`], no heap). Multi-agent and fee-payer signers
+//!   sign `SHA3-256("APTOS::RawTransactionWithData") || bcs(...)`
+//!   ([`raw_transaction_with_data_prefix`]).
+//! - With `alloc`, `tx`: `RawTransaction` with entry-function, script,
+//!   multisig and versioned (orderless, with a replay-protection nonce)
+//!   payloads (and helpers for `0x1::aptos_account::transfer`,
 //!   `0x1::primary_fungible_store::transfer` and `0x1::coin::transfer`),
-//!   and `SignedTransaction` with an ed25519 or single-key ed25519
-//!   authenticator, encoded and decoded byte for byte.
+//!   its multi-agent and fee-payer `RawTransactionWithData`, and
+//!   `SignedTransaction`, encoded and decoded byte for byte; and `auth`:
+//!   every transaction and account authenticator (ed25519, multi-ed25519,
+//!   single-key, multi-key, multi-agent, fee payer, account abstraction),
+//!   verified as the chain does for ed25519, secp256k1 and WebAuthn keys;
+//!   keyless and SLH-DSA ones are decoded but not verified.
 //!
 #![cfg_attr(feature = "alloc", doc = "```")]
 #![cfg_attr(not(feature = "alloc"), doc = "```ignore")]
@@ -49,6 +59,8 @@ use crate::crypto::ed25519;
 use crate::slip10::Ed25519ExtendedKey;
 
 #[cfg(feature = "alloc")]
+pub mod auth;
+#[cfg(feature = "alloc")]
 pub mod tx;
 
 #[cfg(test)]
@@ -64,11 +76,15 @@ pub const TESTNET_CHAIN_ID: u8 = 2;
 
 /// The salt of a raw transaction's signing message.
 pub const RAW_TRANSACTION_SALT: &[u8] = b"APTOS::RawTransaction";
+/// The salt of a multi-agent or fee-payer transaction's signing message.
+pub const RAW_TRANSACTION_WITH_DATA_SALT: &[u8] = b"APTOS::RawTransactionWithData";
 /// The salt of a transaction's hash.
 pub const TRANSACTION_SALT: &[u8] = b"APTOS::Transaction";
 
 /// The AIP-80 prefix of ed25519 private keys.
 pub const ED25519_PRIVATE_KEY_PREFIX: &str = "ed25519-priv-";
+/// The AIP-80 prefix of secp256k1 private keys.
+pub const SECP256K1_PRIVATE_KEY_PREFIX: &str = "secp256k1-priv-";
 
 /// The authentication key scheme of a single ed25519 key.
 pub const ED25519_SCHEME: u8 = 0;
@@ -284,6 +300,151 @@ impl FromStr for PrivateKey {
     }
 }
 
+/// A secp256k1 private key of a `SingleKey` account, with the AIP-80 text
+/// form `secp256k1-priv-0x` and 64 hex digits. Its signatures are ECDSA
+/// over the SHA3-256 of the message, with a low `s`; its public key is
+/// uncompressed (65 bytes).
+///
+/// The key is wiped when dropped. [`Debug`](fmt::Debug) hides it, but
+/// [`Display`](fmt::Display) writes it out.
+#[cfg(feature = "secp256k1")]
+#[derive(Clone)]
+pub struct Secp256k1PrivateKey {
+    key: crate::crypto::secp256k1::SecpPrivateKey,
+    secret: purecrypto::zeroize::Zeroizing<[u8; 32]>,
+}
+
+#[cfg(feature = "secp256k1")]
+impl fmt::Debug for Secp256k1PrivateKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secp256k1PrivateKey(..)")
+    }
+}
+
+#[cfg(feature = "secp256k1")]
+impl PartialEq for Secp256k1PrivateKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.secret() == other.secret()
+    }
+}
+
+#[cfg(feature = "secp256k1")]
+impl Eq for Secp256k1PrivateKey {}
+
+#[cfg(feature = "secp256k1")]
+impl Secp256k1PrivateKey {
+    /// A private key; fails with [`Error::InvalidKey`] for zero or a
+    /// scalar past the group order.
+    pub fn new(secret: &[u8; 32]) -> Result<Self, Error> {
+        let key = crate::crypto::secp256k1::SecpPrivateKey::from_bytes(secret)
+            .map_err(|_| Error::InvalidKey)?;
+        Ok(Secp256k1PrivateKey {
+            key,
+            secret: purecrypto::zeroize::Zeroizing::new(*secret),
+        })
+    }
+
+    /// The secret bytes.
+    pub fn secret(&self) -> &[u8; 32] {
+        &self.secret
+    }
+
+    /// The uncompressed public key.
+    pub fn public_key(&self) -> [u8; 65] {
+        self.key.public_key().serialize_uncompressed()
+    }
+
+    /// The address of the key as a `SingleKey` account: SHA3-256 of
+    /// `0x01 0x41 || public key || 0x02`.
+    pub fn address(&self) -> AccountAddress {
+        let mut h = Sha3_256::new();
+        h.update(&[1, 65]);
+        h.update(&self.public_key());
+        h.update(&[SINGLE_KEY_SCHEME]);
+        AccountAddress(h.finalize())
+    }
+
+    /// Signs a message (for a transaction, its signing message): `r || s`
+    /// of the ECDSA signature of its SHA3-256, with a low `s`.
+    pub fn sign(&self, message: &[u8]) -> [u8; 64] {
+        let digest: [u8; 32] = Sha3_256::digest(message);
+        let (r, s, _) = self.key.sign_recoverable(&digest);
+        let mut sig = [0u8; 64];
+        sig[..32].copy_from_slice(&r);
+        sig[32..].copy_from_slice(&s);
+        sig
+    }
+
+    /// A `SingleKey` account authenticator: the signature of `message`
+    /// with the public key.
+    #[cfg(feature = "alloc")]
+    pub fn authenticator(&self, message: &[u8]) -> tx::AccountAuthenticator {
+        tx::AccountAuthenticator::SingleKey {
+            public_key: tx::AnyPublicKey::Secp256k1Ecdsa(self.public_key()),
+            signature: tx::AnySignature::Secp256k1Ecdsa(self.sign(message)),
+        }
+    }
+}
+
+#[cfg(feature = "secp256k1")]
+impl fmt::Display for Secp256k1PrivateKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(SECP256K1_PRIVATE_KEY_PREFIX)?;
+        f.write_str("0x")?;
+        for b in self.secret() {
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "secp256k1")]
+impl FromStr for Secp256k1PrivateKey {
+    type Err = Error;
+
+    /// The AIP-80 form `secp256k1-priv-0x...` with 64 hex digits; fails
+    /// with [`Error::InvalidKey`] otherwise.
+    fn from_str(s: &str) -> Result<Self, Error> {
+        let digits = s
+            .strip_prefix(SECP256K1_PRIVATE_KEY_PREFIX)
+            .and_then(|s| s.strip_prefix("0x"))
+            .ok_or(Error::InvalidKey)?;
+        if digits.len() != 64 {
+            return Err(Error::InvalidKey);
+        }
+        let secret = purecrypto::zeroize::Zeroizing::new(
+            crate::bcs::parse_hex_address_digits(digits).map_err(|_| Error::InvalidKey)?,
+        );
+        Self::new(&secret)
+    }
+}
+
+/// The wallet derivation path `m/44'/637'/account'/0/0` of secp256k1
+/// keys (BIP-32, the last two levels not hardened). Fails with
+/// [`Error::Overflow`] if `account` is 2^31 or more.
+pub fn secp256k1_derivation_path(account: u32) -> Result<[u32; 5], Error> {
+    if account >= HARDENED {
+        return Err(Error::Overflow);
+    }
+    Ok([
+        44 | HARDENED,
+        COIN_TYPE | HARDENED,
+        account | HARDENED,
+        0,
+        0,
+    ])
+}
+
+/// The secp256k1 wallet key of `account`: BIP-32 derivation of
+/// `m/44'/637'/account'/0/0` from a BIP-39 seed, as the Aptos SDKs derive
+/// it. Fails with [`Error::Overflow`] if `account` is 2^31 or more.
+#[cfg(feature = "bip32")]
+pub fn derive_secp256k1_key(bip39_seed: &[u8], account: u32) -> Result<Secp256k1PrivateKey, Error> {
+    let path = secp256k1_derivation_path(account)?;
+    let xprv = crate::bip32::ExtendedPrivKey::from_seed(bip39_seed)?.derive_path(path)?;
+    Secp256k1PrivateKey::new(&xprv.private_key().secret_bytes())
+}
+
 /// The wallet derivation path `m/44'/637'/account'/0'/0'` of ed25519 keys,
 /// every level hardened. Fails with [`Error::Overflow`] if `account` is
 /// 2^31 or more.
@@ -324,6 +485,12 @@ fn salt_hash(salt: &[u8]) -> [u8; 32] {
 /// SHA3-256 of [`RAW_TRANSACTION_SALT`].
 pub fn raw_transaction_prefix() -> [u8; 32] {
     salt_hash(RAW_TRANSACTION_SALT)
+}
+
+/// The prefix of a multi-agent or fee-payer transaction's signing
+/// message: SHA3-256 of [`RAW_TRANSACTION_WITH_DATA_SALT`].
+pub fn raw_transaction_with_data_prefix() -> [u8; 32] {
+    salt_hash(RAW_TRANSACTION_WITH_DATA_SALT)
 }
 
 /// Writes the signing message of a raw transaction, `SHA3-256(
