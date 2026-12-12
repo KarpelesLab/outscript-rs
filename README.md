@@ -33,6 +33,7 @@ All cryptography is provided by the pure-Rust
 | Zcash (transparent) | t1 / t3 base58check (tm / t2 on testnet) | `zcashtx::ZcashTx` (v5 and v6, ZIP-244 / ZIP-229), `zcash_builder::Builder` |
 | Zcash (shielded) | Sapling `zs`, unified `u1` (Orchard, Sapling and transparent receivers) | `sapling` / `orchard` (Orchard and Ironwood pools): keys, notes, scanning, signatures, proofs, bundle builders |
 | Tron | T... base58check | `trontx::TronTx` (TRX, TRC-10, TRC-20 / smart-contract calls) |
+| Stellar | SEP-23 strkeys: `G...` accounts, `M...` muxed accounts, `S...` seeds and the other key types | `stellar::xdr::TransactionEnvelope` (payments, path payments, trust lines, offers, fee bumps) |
 | Monero | standard, integrated and subaddresses (mainnet, testnet, stagenet) | `monero::Transaction`, `monero::TransactionBuilder` (RingCT, CLSAG, Bulletproofs+) |
 | Zano | standard, integrated and auditable | `zano::Transaction`, offline signing of wallet-prepared transactions |
 | XRP Ledger | classic `r...` and X-addresses (`X...` / `T...`, with destination tags) | `xrp::XrpTx` (Payment, TrustSet, AccountSet; XRP, issued currencies and MPTs; single and multi-signing) |
@@ -750,6 +751,48 @@ multi-signed transactions (`SMT\0` and the signer's account), and `verify`
 checks either kind. With `serde`, `XrpTx` reads and writes the `tx_json` form
 (a node's `DeliverMax` is read as `Amount`).
 
+### Stellar transactions
+
+Stellar keys are ed25519: an `S...` seed is the private key and its public key
+is the `G...` account. `stellar::StrKey` encodes and decodes every SEP-23 type
+with SEP-23's strict checks, and `stellar::sep5_key` derives the SEP-5 wallet
+key `m/44'/148'/account'` from a BIP-39 seed; both run without `alloc`. A
+transaction is signed by its hash, the SHA-256 of `network id || envelope type
+|| transaction XDR` (`stellar::transaction_hash`, also heap-free); with `alloc`,
+`stellar::xdr` encodes and decodes the envelopes (the base64 Horizon shows as
+`envelope_xdr`) byte for byte.
+
+```rust
+use outscript::stellar::{self, StrKey, xdr::*};
+
+let StrKey::Seed(seed) = StrKey::decode("SBGWSG6BTNCKCOB3DIFBGCVMUPQFYPA2G4O34RMTB343OYPXU5DJDVMN")? else {
+    unreachable!()
+};
+let source = outscript::crypto::ed25519::public_from_seed(&seed);
+let mut tx = Transaction::new(MuxedAccount::Ed25519(source), 100, seq_num + 1);
+tx.memo = Memo::text("invoice 42")?;
+tx.operations.push(Operation::new(OperationBody::Payment {
+    destination: "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ".parse()?,
+    asset: Asset::credit("USDC", usdc_issuer)?,
+    amount: 25_000_000, // 2.5 USDC (7 decimals)
+}));
+
+let net = stellar::network_id(stellar::MAINNET_PASSPHRASE);
+let mut env = TransactionEnvelope::Tx(TransactionV1Envelope::new(tx));
+env.sign(&net, &seed)?;
+let hash = env.hash(&net)?;        // the transaction id
+let b64 = env.to_base64()?;        // for Horizon's POST /transactions
+
+// and back
+let env = TransactionEnvelope::from_base64(&b64)?;
+```
+
+The operations modelled are account creation and merge, payments and path
+payments (strict send and receive), trust lines (assets and liquidity-pool
+shares), offers, sequence bumps and reserve sponsorship; preconditions may be
+time bounds or V2. Soroban transactions and other operation types fail to decode
+with `Error::UnsupportedField`, never silently.
+
 ### Moving PSBTs around: UR and BBQr
 
 Air-gapped signers take PSBTs in and out as QR codes, in one of two text
@@ -860,6 +903,7 @@ from `purecrypto`. All chains are enabled by default.
 | `zcash-shielded` | both shielded pools | `zcash-sapling`, `zcash-orchard` |
 | `zcash-sapling-prover` | `sapling::groth16`, `sapling::circuit`, `sapling::prover`, `sapling::builder`: Sapling spend and output proofs and a shielded bundle builder. Needs the Sapling parameter files at run time; not in the default set | `zcash-sapling`, `alloc` |
 | `zcash-orchard-prover` | `orchard::halo2`, `orchard::circuit`, `orchard::builder`: Orchard Action proofs (create and verify, embedded verifying keys) and a shielded bundle builder. Needs no parameter files; not in the default set | `zcash-orchard`, `alloc` |
+| `stellar` | `stellar`: SEP-23 strkeys, SEP-5 keys, transaction hashes and signing, and with `alloc` XDR envelopes (`stellar::xdr`, fee bumps included) | `ed25519` |
 | `monero` | `monero`: addresses, keys, mnemonic seeds (12 languages), scanning over the whole chain history, CLSAG, fee estimates, and with `alloc` transactions, verification of every signature and range-proof type, Bulletproofs+, decoy selection and transaction building | `ed25519` |
 | `zano` | `zano`: addresses, wallet keys, scanning, and with `alloc` transactions of every mainnet era, full transaction verification (incl. assets and PoS proofs), proofs and offline signing | `ed25519` |
 | `xrp` | `xrp`: classic and X-addresses, family seeds and keys, signing, amounts (XRP, issued currencies, MPTs), and with `alloc` `XrpTx` (Payment, TrustSet, AccountSet: binary codec, signing, multi-signing, ids; with `serde` the `tx_json` form) | `secp256k1`, `ed25519` |
