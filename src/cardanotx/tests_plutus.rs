@@ -821,3 +821,70 @@ fn repository_mainnet_tx() {
     }
     let _ = split_array_items(&raw).unwrap();
 }
+
+/// The script data hash of that transaction (block
+/// 217218c63b30410ff2e0173fea534e24efb86e10321c8be44376f57ef92d97f9,
+/// epoch 639 as `tx_info` gives it) is that of its two redeemers and five
+/// datums with the Plutus V1 cost model of that epoch, and not with the
+/// cost models of the other languages: the protocol parameters of the epoch
+/// are `testdata/cardano/koios_epoch_params_639.json`, fetched 2026-12-13
+/// from https://api.koios.rest/api/v1/epoch_params?_epoch_no=639 as written.
+#[test]
+fn repository_mainnet_tx_script_data_hash() {
+    let raw = hex::decode(include_str!("../../testdata/cardano_mainnet_tx.hex").trim()).unwrap();
+    let tx = CardanoTx::from_bytes(&raw).unwrap();
+    let params: serde_json::Value = serde_json::from_str(include_str!(
+        "../../testdata/cardano/koios_epoch_params_639.json"
+    ))
+    .unwrap();
+    assert_eq!(params[0]["epoch_no"], 639);
+    let cost_model = |name: &str| -> Vec<i64> {
+        params[0]["cost_models"][name]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect()
+    };
+    let (v1, v2, v3) = (
+        cost_model("PlutusV1"),
+        cost_model("PlutusV2"),
+        cost_model("PlutusV3"),
+    );
+    use CardanoPlutusVersion::{V1, V2, V3};
+    assert_eq!(tx.redeemers.len(), 2);
+    let want = tx.script_data_hash.unwrap();
+    assert_eq!(
+        hex::encode(want),
+        "8fbc51dfe858ea411e0e72daa04c18696cc880d7a18a303cbaea6e90505b8460"
+    );
+    assert_eq!(
+        tx.compute_script_data_hash(&[(V1, &v1)]).unwrap(),
+        Some(want)
+    );
+    for other in [
+        &[(V2, &v2[..])][..],
+        &[(V3, &v3[..])],
+        &[(V1, &v1[..]), (V2, &v2[..])],
+        &[],
+    ] {
+        assert_ne!(tx.compute_script_data_hash(other).unwrap(), Some(want));
+    }
+    // nor with another epoch's V1 cost model
+    assert_ne!(
+        tx.compute_script_data_hash(&[(V1, &PALLAS_V1)]).unwrap(),
+        Some(want)
+    );
+    // the hash covers the datums as written, an indefinite-length array
+    // here: rebuilt from the fields, they are written with a definite
+    // length, and the hash differs
+    let datums = tx.parsed.as_ref().unwrap().datums().unwrap();
+    assert_eq!(datums[0], 0x9f);
+    let mut rebuilt = CardanoTx {
+        parsed: None,
+        script_data_hash: None,
+        ..tx.clone()
+    };
+    rebuilt.set_script_data_hash(&[(V1, &v1)]).unwrap();
+    assert_ne!(rebuilt.script_data_hash, Some(want));
+}
