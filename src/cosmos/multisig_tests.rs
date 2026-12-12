@@ -264,3 +264,147 @@ fn build_sign_verify() {
         Err(Error::KeyNotInvolved)
     );
 }
+
+/// Real mainnet multisig transactions (`testdata/cosmos_mainnet.json`, see
+/// its `_source`): the bytes round-trip and hash to the transaction id,
+/// the decoded fields are the node's JSON, the multisig key makes the
+/// account's address and is the account's key, and the signatures verify
+/// for the account number of `/cosmos/auth/v1beta1/accounts`.
+#[test]
+fn mainnet_multisig() {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("../../testdata/cosmos_mainnet.json")).unwrap();
+    let st = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
+    let num = |v: &serde_json::Value| st(v).parse::<u64>().unwrap();
+    let txs = v["multisig"].as_array().unwrap();
+    assert_eq!(txs.len(), 1);
+    for t in txs {
+        let raw = crate::base64::decode(&st(&t["raw"])).unwrap();
+        assert_eq!(
+            core::str::from_utf8(&tx_hash_hex(&raw)).unwrap(),
+            st(&t["hash"])
+        );
+        let tx = Tx::decode(&raw).unwrap();
+        assert_eq!(tx.encode(), raw);
+        let j = &t["tx"];
+
+        // the body
+        let body = &j["body"];
+        assert_eq!(tx.body.memo, st(&body["memo"]));
+        assert_eq!(tx.body.timeout_height, num(&body["timeout_height"]));
+        assert_eq!(tx.body.unordered, body["unordered"].as_bool().unwrap());
+        assert!(tx.body.extension_options.is_empty());
+        let msgs = body["messages"].as_array().unwrap();
+        assert_eq!(tx.body.messages.len(), msgs.len());
+        for (m, jm) in tx.body.messages.iter().zip(msgs) {
+            assert_eq!(m.type_url(), st(&jm["@type"]));
+            let Msg::Undelegate(d) = m else {
+                panic!("{}", jm["@type"])
+            };
+            assert_eq!(d.delegator_address, st(&jm["delegator_address"]));
+            assert_eq!(d.validator_address, st(&jm["validator_address"]));
+            assert_eq!(d.amount.denom, st(&jm["amount"]["denom"]));
+            assert_eq!(d.amount.amount, st(&jm["amount"]["amount"]));
+        }
+
+        // the fee
+        let fee = &j["auth_info"]["fee"];
+        let f = &tx.auth_info.fee;
+        assert_eq!(f.gas_limit, num(&fee["gas_limit"]));
+        assert_eq!((f.payer.as_str(), f.granter.as_str()), ("", ""));
+        let coins: std::vec::Vec<_> = fee["amount"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| Coin::new(st(&c["amount"]).parse().unwrap(), &st(&c["denom"])))
+            .collect();
+        assert_eq!(f.amount, coins);
+
+        // the signer: the multisig key, its bits and modes
+        let [signer] = &tx.auth_info.signer_infos[..] else {
+            panic!("one signer")
+        };
+        let js = &j["auth_info"]["signer_infos"][0];
+        assert_eq!(signer.sequence, num(&js["sequence"]));
+        let Some(PublicKey::Multisig(key)) = &signer.public_key else {
+            panic!("not a multisig")
+        };
+        let jk = &js["public_key"];
+        assert_eq!(jk["@type"], MULTISIG_TYPE_URL);
+        assert_eq!(key.threshold as u64, jk["threshold"].as_u64().unwrap());
+        let keys: std::vec::Vec<_> = jk["public_keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| {
+                assert_eq!(k["@type"], "/cosmos.crypto.secp256k1.PubKey");
+                let bytes = crate::base64::decode(&st(&k["key"])).unwrap();
+                PublicKey::Secp256k1(KeyType::Secp256k1, bytes.try_into().unwrap())
+            })
+            .collect();
+        assert_eq!(key.public_keys, keys);
+        let mode = signer.mode_info.to_multi().unwrap().unwrap();
+        let bits = &js["mode_info"]["multi"]["bitarray"];
+        let (extra, elems) = bit_array(&mode.signers);
+        assert_eq!(extra as u64, bits["extra_bits_stored"].as_u64().unwrap());
+        assert_eq!(elems, crate::base64::decode(&st(&bits["elems"])).unwrap());
+        let modes = js["mode_info"]["multi"]["mode_infos"].as_array().unwrap();
+        assert_eq!(mode.mode_infos.len(), modes.len());
+        for (m, jm) in mode.mode_infos.iter().zip(modes) {
+            assert_eq!(jm["single"]["mode"], "SIGN_MODE_LEGACY_AMINO_JSON");
+            assert_eq!(*m, ModeInfo::Single(SIGN_MODE_LEGACY_AMINO_JSON));
+        }
+        let [sig] = &tx.signatures[..] else {
+            panic!("one signature")
+        };
+        assert_eq!(
+            *sig,
+            crate::base64::decode(&st(&j["signatures"][0])).unwrap()
+        );
+        let sigs = MultiSignature::decode(sig).unwrap().signatures;
+        assert_eq!(sigs.len(), modes.len());
+        assert!(sigs.len() >= key.threshold as usize);
+
+        // the account: the key's address, holding this key
+        let account = &t["account"];
+        let hrp = st(&account["address"]);
+        let hrp = &hrp[..hrp.find('1').unwrap()];
+        assert_eq!(
+            key.address(hrp).unwrap().to_string(),
+            st(&account["address"])
+        );
+        assert_eq!(account["pub_key"], *jk);
+        let msg_signer = match &tx.body.messages[0] {
+            Msg::Undelegate(d) => d.delegator_address.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(msg_signer, st(&account["address"]));
+
+        // the signatures, for the account number
+        let chain = st(&t["chain_id"]);
+        let account_number = num(&account["account_number"]);
+        tx.verify(0, &chain, account_number).unwrap();
+        assert_eq!(
+            tx.verify(0, &chain, account_number + 1),
+            Err(Error::SignatureVerification(0))
+        );
+        assert_eq!(
+            tx.verify(0, "cosmoshub-4", account_number),
+            Err(Error::SignatureVerification(0))
+        );
+        // a signature short of the threshold, or in the wrong place
+        let mut short = tx.clone();
+        let mut ms = MultiSignature::decode(sig).unwrap();
+        ms.signatures.pop();
+        short.signatures[0] = ms.encode();
+        assert!(short.verify(0, &chain, account_number).is_err());
+        let mut swapped = tx.clone();
+        let mut ms = MultiSignature::decode(sig).unwrap();
+        ms.signatures.swap(0, 1);
+        swapped.signatures[0] = ms.encode();
+        assert_eq!(
+            swapped.verify(0, &chain, account_number),
+            Err(Error::SignatureVerification(0))
+        );
+    }
+}

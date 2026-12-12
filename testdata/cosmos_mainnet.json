@@ -1,0 +1,140 @@
+{
+ "_source": {
+  "multisig": "Akash mainnet (akashnet-2), fetched 2026-12-13 from https://akash-rest.publicnode.com: the account found among the LegacyAminoPubKey accounts of GET https://akash-api.polkachu.com/cosmos/auth/v1beta1/accounts, its last transaction by GET /cosmos/tx/v1beta1/txs?query=tx.acc_seq='{address}/{sequence-1}', the raw bytes from GET /cosmos/base/tendermint/v1beta1/blocks/{height} (the one whose sha256 is the hash), tx (the decoded JSON) from GET /cosmos/tx/v1beta1/txs/{hash}, account from GET /cosmos/auth/v1beta1/accounts/{address}"
+ },
+ "multisig": [
+  {
+   "chain_id": "akashnet-2",
+   "hash": "175A7D7151A718FD860638A23FE722E165ECBE6E8ABA900A4FB4B82B0B616CC5",
+   "height": 28154627,
+   "code": 0,
+   "raw": "CqIBCp8BCiUvY29zbW9zLnN0YWtpbmcudjFiZXRhMS5Nc2dVbmRlbGVnYXRlEnYKLGFrYXNoMW56Y3Q2bGY4ejVja3Y3NHdlZjNycmNoMGw1bGh6YWF0eDM0d2thEjNha2FzaHZhbG9wZXIxOGp1a3EwbHBuaHg1eHRyd3RtbTltajN4bGZjZmg1ZWczazBrZm4aEQoEdWFrdBIJMzE1MDc3ODAwEtMDCrsDCpgDCikvY29zbW9zLmNyeXB0by5tdWx0aXNpZy5MZWdhY3lBbWlub1B1YktleRLqAggDEkYKHy9jb3Ntb3MuY3J5cHRvLnNlY3AyNTZrMS5QdWJLZXkSIwohA4V4WeBwPQLQopy3L+YQMA4yH/F2hiWSh4nukxkXZ46SEkYKHy9jb3Ntb3MuY3J5cHRvLnNlY3AyNTZrMS5QdWJLZXkSIwohAvtp4+LAYDJqxa8pqYRpsq13ozCyYULc7E9uzZZ/8ksiEkYKHy9jb3Ntb3MuY3J5cHRvLnNlY3AyNTZrMS5QdWJLZXkSIwohA3znp3L2uScEwele101Gc0p09IDKsM3R5soUdDh3/hAcEkYKHy9jb3Ntb3MuY3J5cHRvLnNlY3AyNTZrMS5QdWJLZXkSIwohA/2ZM0ozfl9xt5zWQvFxi/+ujZPkdrYteznAZ6/3kIm3EkYKHy9jb3Ntb3MuY3J5cHRvLnNlY3AyNTZrMS5QdWJLZXkSIwohAmAiVTJNSvWfESQLO2XHcgUktivpaC0mmD1aTS5aW05IEhsSGQoFCAUSAbASBAoCCH8SBAoCCH8SBAoCCH8YvgMSEwoNCgR1YWt0EgUyNTAwMBDAhD0axgEKQH3kdt0P3YAT+5CTjDaObyz/I9ZWrhdltZ0kMmqAaW6ZMr9Sgt1FPUKgjEXTIT+oE+fGfKIgMBYZdhVK3G2MV/oKQI9R2skCvmD0fLNkTT+uxxHcjaE9TN0ZBg75qJUnmtC3Xa7ni57LnIe5gspL/2URJ5JU3NxsfmXBwadfNw5HTs8KQA25/nthwKveWf5DasPPxsML2Qj1+yTAozLjyvPQl8u1CdD/S3a7xd+IvWrSkbbp3/8m+cU1jjGGzQCmjGIRJXE=",
+   "tx": {
+    "body": {
+     "messages": [
+      {
+       "@type": "/cosmos.staking.v1beta1.MsgUndelegate",
+       "delegator_address": "akash1nzct6lf8z5ckv74wef3rrch0l5lhzaatx34wka",
+       "validator_address": "akashvaloper18jukq0lpnhx5xtrwtmm9mj3xlfcfh5eg3k0kfn",
+       "amount": {
+        "denom": "uakt",
+        "amount": "315077800"
+       }
+      }
+     ],
+     "memo": "",
+     "timeout_height": "0",
+     "unordered": false,
+     "timeout_timestamp": null,
+     "extension_options": [],
+     "non_critical_extension_options": []
+    },
+    "auth_info": {
+     "signer_infos": [
+      {
+       "public_key": {
+        "@type": "/cosmos.crypto.multisig.LegacyAminoPubKey",
+        "threshold": 3,
+        "public_keys": [
+         {
+          "@type": "/cosmos.crypto.secp256k1.PubKey",
+          "key": "A4V4WeBwPQLQopy3L+YQMA4yH/F2hiWSh4nukxkXZ46S"
+         },
+         {
+          "@type": "/cosmos.crypto.secp256k1.PubKey",
+          "key": "Avtp4+LAYDJqxa8pqYRpsq13ozCyYULc7E9uzZZ/8ksi"
+         },
+         {
+          "@type": "/cosmos.crypto.secp256k1.PubKey",
+          "key": "A3znp3L2uScEwele101Gc0p09IDKsM3R5soUdDh3/hAc"
+         },
+         {
+          "@type": "/cosmos.crypto.secp256k1.PubKey",
+          "key": "A/2ZM0ozfl9xt5zWQvFxi/+ujZPkdrYteznAZ6/3kIm3"
+         },
+         {
+          "@type": "/cosmos.crypto.secp256k1.PubKey",
+          "key": "AmAiVTJNSvWfESQLO2XHcgUktivpaC0mmD1aTS5aW05I"
+         }
+        ]
+       },
+       "mode_info": {
+        "multi": {
+         "bitarray": {
+          "extra_bits_stored": 5,
+          "elems": "sA=="
+         },
+         "mode_infos": [
+          {
+           "single": {
+            "mode": "SIGN_MODE_LEGACY_AMINO_JSON"
+           }
+          },
+          {
+           "single": {
+            "mode": "SIGN_MODE_LEGACY_AMINO_JSON"
+           }
+          },
+          {
+           "single": {
+            "mode": "SIGN_MODE_LEGACY_AMINO_JSON"
+           }
+          }
+         ]
+        }
+       },
+       "sequence": "446"
+      }
+     ],
+     "fee": {
+      "amount": [
+       {
+        "denom": "uakt",
+        "amount": "25000"
+       }
+      ],
+      "gas_limit": "1000000",
+      "payer": "",
+      "granter": ""
+     },
+     "tip": null
+    },
+    "signatures": [
+     "CkB95HbdD92AE/uQk4w2jm8s/yPWVq4XZbWdJDJqgGlumTK/UoLdRT1CoIxF0yE/qBPnxnyiIDAWGXYVStxtjFf6CkCPUdrJAr5g9HyzZE0/rscR3I2hPUzdGQYO+aiVJ5rQt12u54uey5yHuYLKS/9lESeSVNzcbH5lwcGnXzcOR07PCkANuf57YcCr3ln+Q2rDz8bDC9kI9fskwKMy48rz0JfLtQnQ/0t2u8XfiL1q0pG26d//JvnFNY4xhs0ApoxiESVx"
+    ]
+   },
+   "account": {
+    "@type": "/cosmos.auth.v1beta1.BaseAccount",
+    "address": "akash1nzct6lf8z5ckv74wef3rrch0l5lhzaatx34wka",
+    "pub_key": {
+     "@type": "/cosmos.crypto.multisig.LegacyAminoPubKey",
+     "threshold": 3,
+     "public_keys": [
+      {
+       "@type": "/cosmos.crypto.secp256k1.PubKey",
+       "key": "A4V4WeBwPQLQopy3L+YQMA4yH/F2hiWSh4nukxkXZ46S"
+      },
+      {
+       "@type": "/cosmos.crypto.secp256k1.PubKey",
+       "key": "Avtp4+LAYDJqxa8pqYRpsq13ozCyYULc7E9uzZZ/8ksi"
+      },
+      {
+       "@type": "/cosmos.crypto.secp256k1.PubKey",
+       "key": "A3znp3L2uScEwele101Gc0p09IDKsM3R5soUdDh3/hAc"
+      },
+      {
+       "@type": "/cosmos.crypto.secp256k1.PubKey",
+       "key": "A/2ZM0ozfl9xt5zWQvFxi/+ujZPkdrYteznAZ6/3kIm3"
+      },
+      {
+       "@type": "/cosmos.crypto.secp256k1.PubKey",
+       "key": "AmAiVTJNSvWfESQLO2XHcgUktivpaC0mmD1aTS5aW05I"
+      }
+     ]
+    },
+    "account_number": "122462",
+    "sequence": "447"
+   }
+  }
+ ]
+}
