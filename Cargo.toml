@@ -106,6 +106,16 @@ kaspa = ["secp256k1"]
 # the bank, staking, distribution and IBC transfer messages, and the
 # `SIGN_MODE_LEGACY_AMINO_JSON` sign doc).
 cosmos = ["secp256k1"]
+# Sui: the `sui` module (addresses, SIP-15 `suiprivkey` keys and their
+# SLIP-10 derivation, intent signing of transactions and personal messages,
+# and with `alloc` BCS `TransactionData` with programmable transactions).
+# Ed25519 keys sign; secp256k1 keys sign too when `secp256k1` is on.
+sui = ["ed25519"]
+# Aptos: the `aptos` module (AIP-40 addresses, ed25519 keys, their SLIP-10
+# derivation and AIP-80 strings, transaction signing messages and hashes,
+# and with `alloc` BCS `RawTransaction`/`SignedTransaction` with entry
+# function payloads).
+aptos = ["ed25519"]
 
 # --- shared chain foundations (enabled by the chains above) ---
 # The `cryptonote` module, common to the CryptoNote family (Monero, Zano):
