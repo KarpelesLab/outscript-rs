@@ -38,6 +38,7 @@ All cryptography is provided by the pure-Rust
 | Zano | standard, integrated and auditable | `zano::Transaction`, offline signing of wallet-prepared transactions |
 | XRP Ledger | classic `r...` and X-addresses (`X...` / `T...`, with destination tags) | `xrp::XrpTx` (Payment, TrustSet, AccountSet; XRP, issued currencies and MPTs; single and multi-signing) |
 | Kaspa | `kaspa:` (and `kaspatest:`, `kaspasim:`, `kaspadev:`): P2PK (Schnorr), P2PK-ECDSA, P2SH | `kaspa::TxRef` (heap-free) and `kaspa::KaspaTx`: versions 0 and 1, ids, hashes, every sighash type, P2PK signing |
+| Cosmos SDK (Cosmos Hub, Osmosis, Noble, Celestia, dYdX, Injective, Ethermint chains, ...) | bech32 accounts under any prefix (`cosmos1...`, `osmo1...`, `noble1...`, `inj1...`) and validators (`cosmosvaloper1...`); secp256k1 and Ethermint (EVM address) keys | `cosmos::Tx` (protobuf `TxRaw`; MsgSend, MsgDelegate, MsgUndelegate, MsgWithdrawDelegatorReward, IBC MsgTransfer, any other message as `Any`; `SIGN_MODE_DIRECT` and `SIGN_MODE_LEGACY_AMINO_JSON`) |
 
 Segwit addresses use the prefix (human-readable part) of their network:
 
@@ -942,6 +943,60 @@ per input instead of a signature operation count, and their outputs may
 carry a covenant binding; both versions are covered. `KaspaTx::from_json`
 also reads the protowire form REST indexers relay. Only P2PK and P2PK-ECDSA
 inputs are signed; P2SH spends need their redeem script built by hand.
+### Cosmos SDK transactions
+
+The `cosmos` module covers the Cosmos SDK chains. An account is the bech32 of
+20 account bytes under the chain's prefix: for a Cosmos key
+(`/cosmos.crypto.secp256k1.PubKey`) the RIPEMD-160 of the SHA-256 of the
+compressed key, for an Ethermint key (`/ethermint.crypto.v1.ethsecp256k1.PubKey`,
+Injective's `/injective.crypto.v1beta1.ethsecp256k1.PubKey`) its EVM address.
+`cosmos::Address` decodes and encodes any prefix, converts between chains
+and to and from validator (`valoper`) addresses, and needs no heap; so do the
+`SignDoc` digest (`cosmos::sign_doc_digest`), signing (64 bytes `r || s`,
+low-S; SHA-256 for Cosmos keys, Keccak-256 for Ethermint ones) and the
+transaction hash (the upper-case hex SHA-256 of the `TxRaw`).
+
+```rust
+use outscript::cosmos::{
+    Address, AuthInfo, Coin, Fee, KeyType, Msg, MsgTransfer, SignerInfo, Tx, TxBody,
+};
+use outscript::crypto::secp256k1::SecpPrivateKey;
+
+let key = SecpPrivateKey::from_bytes(&[7u8; 32])?;
+let me = Address::from_public_key("noble", KeyType::Secp256k1, &key.public_key())?;
+
+// 5 USDC from Noble to Osmosis over IBC, timing out at a given time (ns)
+let transfer = MsgTransfer::new(
+    "channel-1",
+    Coin::new(5_000_000, "uusdc"),
+    &me.to_string(),
+    "osmo1...",
+)
+.with_timeout_timestamp(1_800_000_000_000_000_000);
+let mut tx = Tx::new(
+    TxBody::new(vec![Msg::Transfer(transfer)]).with_memo("invoice 42"),
+    AuthInfo::new(
+        vec![SignerInfo::new(KeyType::Secp256k1, &key.public_key(), 3)], // sequence
+        Fee::new(vec![Coin::new(20_000, "uusdc")], 200_000),
+    ),
+);
+tx.sign(&key, "noble-1", 434_877)?; // chain id, account number
+let tx_bytes = tx.encode();        // TxRaw, for /cosmos/tx/v1beta1/txs
+let hash = tx.hash_hex();          // as explorers show it
+
+// and back: a node's base64 `tx`, decoded, parses into the same messages
+let parsed = Tx::decode(&tx_bytes)?;
+parsed.verify(0, "noble-1", 434_877)?;
+```
+
+`Tx::decode` reads `MsgSend`, `MsgDelegate`, `MsgUndelegate`,
+`MsgWithdrawDelegatorReward` and IBC `MsgTransfer` into their types and keeps
+any other message as its `Any`, and refuses what it would not encode back
+byte for byte, so a parsed transaction hashes, signs and verifies as the
+original. A signer info in `SIGN_MODE_LEGACY_AMINO_JSON` (Ledger) signs the
+sorted amino JSON `StdSignDoc` instead of the protobuf `SignDoc`. The tests
+check real Cosmos Hub, Noble, Osmosis, Injective and Dymension transactions
+(round trip, hash and signature, in both sign modes) and the cosmjs fixtures.
 
 ### Payment URIs
 
@@ -1091,6 +1146,7 @@ from `purecrypto`. All chains are enabled by default.
 | `zano` | `zano`: addresses, wallet keys, scanning, and with `alloc` transactions of every mainnet era, full transaction verification (incl. assets and PoS proofs), proofs and offline signing | `ed25519` |
 | `xrp` | `xrp`: classic and X-addresses, family seeds and keys, signing, amounts (XRP, issued currencies, MPTs), and with `alloc` `XrpTx` (Payment, TrustSet, AccountSet: binary codec, signing, multi-signing, ids; with `serde` the `tx_json` form) | `secp256k1`, `ed25519` |
 | `kaspa` | `kaspa`: addresses and their scripts, Schnorr and ECDSA keys, transaction ids, hashes and sighashes (versions 0 and 1), P2PK and P2PK-ECDSA signing and verification, without a heap; with `alloc` `KaspaTx` (hashing serialization; with `serde` the RPC JSON form) | `secp256k1` |
+| `cosmos` | `cosmos`: bech32 account and validator addresses of secp256k1 and Ethermint keys, `SignDoc` digests, signing and transaction hashes, and with `alloc` `cosmos::Tx` (protobuf `TxBody`/`AuthInfo`/`TxRaw`, bank, staking, distribution and IBC transfer messages, parsing, `SIGN_MODE_DIRECT` and `SIGN_MODE_LEGACY_AMINO_JSON`) | `secp256k1` |
 
 The transports are features too, independent of any chain and enabled by
 default:
@@ -1181,13 +1237,15 @@ Without `alloc` you still get:
   extended keys and derivation paths, Cardano BIP32-Ed25519 derivation.
 - **Scripts and addresses** — `generate_script` for every built-in format,
   `encode_address_to_slice` to render them, and `decode_*_address` to parse
-  Bitcoin-family, EVM, Tron, Massa, Solana and Cardano addresses.
+  Bitcoin-family, EVM, Tron, Massa, Solana and Cardano addresses;
+  `cosmos::Address` for the Cosmos SDK chains.
 - **Transaction signing** — `psbt::Psbt` (the full BIP-174 workflow, and
   BIP-373 MuSig2 signing), `musig2` (BIP-327 MuSig2),
   `btcraw::RawTx` (legacy, BIP-143, taproot and unified sighashes,
   serialization, txid), `zcashtx::ZcashTx` (v5 and v6 serialization, ZIP-244 ids
   and sighashes, signing), `trontx::TronTx` (protobuf encoding and parsing,
-  ids, signing, signer recovery) and `evmraw::RawEvmTx`
+  ids, signing, signer recovery), `cosmos` (`SignDoc` digests, signing,
+  transaction hashes) and `evmraw::RawEvmTx`
   (legacy/EIP-2930/EIP-1559 signing, encoding, hash, sender recovery), with
   `evmraw::EvmAuthorization` (EIP-7702 authorizations, signed and their
   authority recovered).

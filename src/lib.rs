@@ -4,7 +4,7 @@
 //! (P2PKH, P2SH, P2WPKH, P2WSH, P2PK, P2TR, etc.), EVM-based networks (Ethereum
 //! and compatible chains), and other blockchains such as Litecoin, Dogecoin,
 //! Namecoin, Monacoin, Electraproto, Dash, Bitcoin Cash, Zcash, Tron, Massa,
-//! Solana, Cardano, Stellar, the XRP Ledger and Kaspa.
+//! Solana, Cardano, Stellar, the XRP Ledger, Kaspa and the Cosmos SDK chains.
 //!
 //! This is a Rust port of the Go library `github.com/KarpelesLab/outscript`. All
 //! cryptography is provided by the `purecrypto` crate.
@@ -98,6 +98,13 @@
 //!   signature hashes (every hash type), P2PK signing and verification,
 //!   and (with `alloc`) `KaspaTx`, its hashing serialization and (with
 //!   `serde`) its RPC JSON form. Implies `secp256k1`.
+//! - `cosmos`: the `cosmos` module — bech32 account and validator
+//!   addresses under any prefix (Cosmos Hub, Osmosis, Noble, Injective,
+//!   Ethermint chains, ...) for secp256k1 and Ethermint keys, `SignDoc`
+//!   digests, signing and transaction hashes, and (with `alloc`)
+//!   protobuf transactions (`MsgSend`, staking, rewards, IBC `MsgTransfer`,
+//!   any other message as `Any`) in `SIGN_MODE_DIRECT` and
+//!   `SIGN_MODE_LEGACY_AMINO_JSON`. Implies `secp256k1`.
 //! - `cryptonote`: what the CryptoNote family shares (the `cryptonote`
 //!   module) — Keccak hashing to scalars and points, one-time key derivation,
 //!   key images, the varint, the block-wise base58 and the address framing.
@@ -175,7 +182,8 @@
 //!   (legacy/EIP-2930/EIP-1559 signing, encoding, hashing and sender
 //!   recovery; EIP-7702 authorizations), `zcashtx` (v5/v6 transaction serialization, ZIP-244 ids and
 //!   sighashes, signing), `trontx` (protobuf encoding and parsing, ids,
-//!   signing, signer recovery);
+//!   signing, signer recovery), `cosmos` (addresses, `SignDoc` digests,
+//!   signing, transaction hashes);
 //! - `btcmessage` signed messages: digests, signing, key recovery and
 //!   verification against P2PKH, P2WPKH and P2SH-P2WPKH addresses, and the
 //!   BIP-322 message hash and transaction ids;
