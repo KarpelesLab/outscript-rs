@@ -876,3 +876,181 @@ fn mainnet_asset_hub_metadata_hash() {
         checkpoint
     )));
 }
+
+// Extrinsic format 5 and `MultiAddress::Raw`. The expected encodings were
+// produced offline by sp-runtime 50.0.0 (crates.io; its
+// `generic/unchecked_extrinsic.rs` matches polkadot-sdk commit
+// c1fffe5c5d4e81bd0611a2ef428f6a09f18b24e2) for
+// `UncheckedExtrinsic<MultiAddress<AccountId32, u32>, _, MultiSignature, _>`
+// with an extension encoding mortality, compact nonce, compact tip and the
+// metadata-hash mode: `new_bare`, `new_bare_legacy` and `new_transaction`,
+// as that file's tests (`unsigned_codec_should_work`,
+// `transaction_codec_should_work`, `legacy_unsigned_encode_decode`) build
+// them.
+
+/// `Balances.transfer_keep_alive` of 12345 planck to //Bob.
+const V5_CALL: &str = "0503008eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48e5c0";
+
+#[test]
+fn bare_extrinsics_v4_and_v5() {
+    let call = hex::decode(V5_CALL).unwrap();
+    for (version, enc) in [
+        (
+            BARE_V5,
+            "98050503008eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48e5c0",
+        ),
+        (
+            BARE_V4,
+            "98040503008eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48e5c0",
+        ),
+    ] {
+        let enc = hex::decode(enc).unwrap();
+        let bare = if version == BARE_V5 {
+            BareExtrinsic::new(&call)
+        } else {
+            BareExtrinsic::new_v4(&call)
+        };
+        let mut buf = [0u8; 64];
+        let n = bare.encode_to_slice(&mut buf).unwrap();
+        assert_eq!(&buf[..n], &enc[..]);
+        assert_eq!(bare.encoded_len(), n);
+        assert_eq!(bare.hash(), extrinsic_hash(&enc));
+        assert_eq!(BareExtrinsic::decode(&enc).unwrap(), bare);
+        assert_eq!(
+            Extrinsic::decode(&enc, PaymentKind::Native).unwrap(),
+            Extrinsic::Bare(bare)
+        );
+        assert_eq!(
+            SignedExtrinsic::decode(&enc, PaymentKind::Native).unwrap_err(),
+            crate::Error::UnsupportedTxType
+        );
+        #[cfg(feature = "alloc")]
+        assert_eq!(Extrinsic::from(bare).encode(), enc);
+    }
+}
+
+#[test]
+fn general_extrinsics_v5() {
+    let call = hex::decode(V5_CALL).unwrap();
+    for (extra, enc) in [
+        (
+            Extra::new(Era::mortal(64, 24_000_000), 7, Payment::Native),
+            "b0450005001c00000503008eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48e5c0",
+        ),
+        (
+            Extra::new(Era::Immortal, 300, Payment::Native)
+                .with_tip(1_000_000)
+                .with_metadata_hash(),
+            "bc450000b10402093d00010503008eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48e5c0",
+        ),
+    ] {
+        let enc = hex::decode(enc).unwrap();
+        let tx = GeneralExtrinsic::new(extra, &call);
+        let mut buf = [0u8; 64];
+        let n = tx.encode_to_slice(&mut buf).unwrap();
+        assert_eq!(&buf[..n], &enc[..]);
+        assert_eq!(tx.encoded_len(), n);
+        assert_eq!(tx.hash(), extrinsic_hash(&enc));
+        assert_eq!(
+            GeneralExtrinsic::decode(&enc, PaymentKind::Native).unwrap(),
+            tx
+        );
+        let any = Extrinsic::decode(&enc, PaymentKind::Native).unwrap();
+        assert_eq!(any, Extrinsic::General(tx));
+        assert_eq!(any.call(), &call[..]);
+        assert_eq!(any.hash(), tx.hash());
+        #[cfg(feature = "alloc")]
+        assert_eq!(tx.encode(), enc);
+    }
+}
+
+/// What sp-runtime 50.0.0 refuses to decode: a general transaction of
+/// extension version 1 (the default pipeline knows only version 0), a
+/// signed extrinsic of format 5, a general one of format 4, and bare
+/// extrinsics of formats 6 and 3. And its `invalid_length_prefix_is_detected`.
+#[test]
+fn extrinsic_preamble_errors() {
+    use crate::Error;
+    let general = hex::decode(
+        "b0450005001c00000503008eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48e5c0",
+    )
+    .unwrap();
+    let bare = hex::decode(
+        "98050503008eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48e5c0",
+    )
+    .unwrap();
+    for (base, at, byte) in [
+        (&general, 2, 1u8),
+        (&general, 1, 0x85),
+        (&general, 1, 0x44),
+        (&bare, 1, 0x06),
+        (&bare, 1, 0x03),
+    ] {
+        let mut bad = base.clone();
+        bad[at] = byte;
+        assert_eq!(
+            Extrinsic::decode(&bad, PaymentKind::Native).unwrap_err(),
+            Error::UnsupportedTxType
+        );
+    }
+    let mut long = bare.clone();
+    long[0] += 10 << 2;
+    assert_eq!(
+        Extrinsic::decode(&long, PaymentKind::Native).unwrap_err(),
+        Error::UnexpectedEof
+    );
+    // a general transaction with an asset-payment layout decodes there
+    let mut buf = [0u8; 64];
+    let call = hex::decode(V5_CALL).unwrap();
+    let tx = GeneralExtrinsic::new(Extra::new(Era::Immortal, 1, Payment::Asset(None)), &call);
+    let n = tx.encode_to_slice(&mut buf).unwrap();
+    assert_eq!(
+        GeneralExtrinsic::decode(&buf[..n], PaymentKind::Asset).unwrap(),
+        tx
+    );
+    assert_eq!(
+        tx.encode_to_slice(&mut buf[..n - 1]).unwrap_err(),
+        Error::BufferTooSmall
+    );
+}
+
+#[test]
+fn multi_address_raw() {
+    let raw64: std::vec::Vec<u8> = (0u8..64).collect();
+    for (bytes, enc) in [(&[1u8, 2, 3][..], "020c010203"), (&[][..], "0200")] {
+        let a = MultiAddress::raw(bytes).unwrap();
+        let enc = hex::decode(enc).unwrap();
+        let mut r = Reader::new(&enc);
+        assert_eq!(MultiAddress::decode(&mut r).unwrap(), a);
+        assert!(r.remaining().is_empty());
+        // encoded inside a call, between the call index and compact(0)
+        let call = balances_transfer(POLKADOT_TRANSFER_KEEP_ALIVE, &a, 0);
+        assert_eq!(&call[2..call.len() - 1], &enc[..]);
+    }
+    // a 64-byte raw address is valid SCALE, longer than this keeps
+    let enc = hex::decode(
+        "020101000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    )
+    .unwrap();
+    assert_eq!(
+        MultiAddress::decode(&mut Reader::new(&enc)).unwrap_err(),
+        crate::Error::TooLarge
+    );
+    assert!(MultiAddress::raw(&raw64).is_none());
+    // `Balances.transfer_keep_alive` of 1 planck to a 33-byte raw address
+    let call = balances_transfer(
+        POLKADOT_TRANSFER_KEEP_ALIVE,
+        &MultiAddress::raw(&[0xaa; 33]).unwrap(),
+        1,
+    );
+    assert_eq!(
+        hex::encode(call.as_bytes()),
+        "05030284aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa04"
+    );
+    // the longest raw address still fits both transfer calls
+    let longest = MultiAddress::raw(&[0xbb; MAX_RAW_ADDRESS_LEN]).unwrap();
+    let call = assets_transfer(ASSET_HUB_ASSETS_TRANSFER, u32::MAX, &longest, u128::MAX);
+    assert_eq!(call.len(), 64);
+    let call = balances_transfer(POLKADOT_TRANSFER_KEEP_ALIVE, &longest, u128::MAX);
+    assert_eq!(call.len(), 59);
+}

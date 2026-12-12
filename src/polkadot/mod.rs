@@ -11,7 +11,8 @@
 //!   ECDSA keys, which accounts may also hold.
 //! - [`ss58`]: SS58 addresses (prefix 0 Polkadot, 2 Kusama, 42 generic;
 //!   one- and two-byte prefixes) of 32-byte [`AccountId32`]s. No heap.
-//! - [`extrinsic`]: signed extrinsics of format 4 in SCALE: the
+//! - [`extrinsic`]: signed extrinsics of format 4 (and general and bare
+//!   extrinsics of format 5) in SCALE: the
 //!   `Balances` transfers and Asset Hub's `Assets.transfer` (USDT is asset
 //!   1984, USDC 1337), the signed extensions (mortality, nonce, tip or
 //!   asset tip, metadata hash, and the signed-only versions and hashes),

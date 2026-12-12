@@ -4,7 +4,13 @@
 //!
 //! An extrinsic is `compact(length) || 0x84 || address || signature ||
 //! extra || call`, where `extra` holds the explicit data of the signed
-//! extensions. The current Polkadot, Kusama and Asset Hub runtimes (spec
+//! extensions. Format 5 adds general transactions ([`GeneralExtrinsic`],
+//! `0x45 || extension version || extra || call`), which carry no signature
+//! of their own (a transaction extension authorizes them), and bare
+//! extrinsics of either format ([`BareExtrinsic`], `0x04` or `0x05 ||
+//! call`); [`Extrinsic`] reads any of them. This is `sp_runtime`'s
+//! `generic::UncheckedExtrinsic` (polkadot-sdk commit
+//! `c1fffe5c5d4e81bd0611a2ef428f6a09f18b24e2`). The current Polkadot, Kusama and Asset Hub runtimes (spec
 //! version 2007001) carry, in order: `AuthorizeCall`, `CheckNonZeroSender`,
 //! `CheckSpecVersion`, `CheckTxVersion`, `CheckGenesis`, `CheckMortality`,
 //! `CheckNonce`, `CheckWeight`, `ChargeTransactionPayment` (relay chains)
@@ -32,6 +38,20 @@ use crate::prelude::*;
 
 /// The version byte of a signed extrinsic of format 4.
 pub const SIGNED_V4: u8 = 0x84;
+/// The version byte of a bare extrinsic (an inherent or unsigned
+/// transaction) of format 4.
+pub const BARE_V4: u8 = 0x04;
+/// The version byte of a bare extrinsic of format 5.
+pub const BARE_V5: u8 = 0x05;
+/// The version byte of a general transaction of format 5.
+pub const GENERAL_V5: u8 = 0x45;
+/// The transaction extension version whose explicit data is [`Extra`]:
+/// version 0, the only one current runtimes accept.
+pub const EXTENSION_V0: u8 = 0;
+
+/// The longest [`MultiAddress::Raw`] address: what still fits the 64-byte
+/// transfer calls ([`balances_transfer`], [`assets_transfer`]).
+pub const MAX_RAW_ADDRESS_LEN: usize = 38;
 
 /// A pallet and call index pair, the first two bytes of a call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -113,6 +133,9 @@ pub enum MultiAddress {
     Id(AccountId32),
     /// An account index (variant 1).
     Index(u32),
+    /// Raw address bytes of any length (variant 2), up to
+    /// [`MAX_RAW_ADDRESS_LEN`] here.
+    Raw(InlineBytes<MAX_RAW_ADDRESS_LEN>),
     /// A 32-byte raw address (variant 3).
     Address32([u8; 32]),
     /// A 20-byte raw address (variant 4).
@@ -136,6 +159,11 @@ impl MultiAddress {
                 out.put(&[1]);
                 out.put(compact(u128::from(*i)).as_bytes());
             }
+            MultiAddress::Raw(a) => {
+                out.put(&[2]);
+                out.put(compact(a.len() as u128).as_bytes());
+                out.put(a);
+            }
             MultiAddress::Address32(a) => {
                 out.put(&[3]);
                 out.put(a);
@@ -147,13 +175,24 @@ impl MultiAddress {
         }
     }
 
-    /// Reads a `MultiAddress`; the `Raw` variant (2) is refused with
-    /// [`Error::UnsupportedField`].
+    /// A raw address, or `None` if longer than [`MAX_RAW_ADDRESS_LEN`].
+    pub fn raw(bytes: &[u8]) -> Option<Self> {
+        InlineBytes::from_slice(bytes).map(MultiAddress::Raw)
+    }
+
+    /// Reads a `MultiAddress`; a `Raw` address longer than
+    /// [`MAX_RAW_ADDRESS_LEN`] fails with [`Error::TooLarge`].
     pub fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(match r.u8()? {
             0 => MultiAddress::Id(AccountId32(r.array()?)),
             1 => MultiAddress::Index(u32::try_from(r.compact()?).map_err(|_| Error::Overflow)?),
-            2 => return Err(Error::UnsupportedField),
+            2 => {
+                let len = usize::try_from(r.compact()?).map_err(|_| Error::TooLarge)?;
+                if len > MAX_RAW_ADDRESS_LEN {
+                    return Err(Error::TooLarge);
+                }
+                MultiAddress::Raw(InlineBytes::from_slice(r.take(len)?).expect("checked length"))
+            }
             3 => MultiAddress::Address32(r.array()?),
             4 => MultiAddress::Address20(r.array()?),
             _ => return Err(Error::InvalidData),
@@ -683,7 +722,7 @@ pub fn balances_transfer(index: CallIndex, dest: &MultiAddress, value: u128) -> 
     s.put(&[index.pallet, index.call]);
     dest.encode(&mut s);
     s.put(compact(value).as_bytes());
-    InlineBytes::from_slice(&s.out[..s.pos]).expect("at most 54 bytes")
+    InlineBytes::from_slice(&s.out[..s.pos]).expect("at most 59 bytes")
 }
 
 /// An `Assets.transfer` or `Assets.transfer_keep_alive` call (compact
@@ -704,7 +743,7 @@ pub fn assets_transfer(
     s.put(compact(u128::from(asset_id)).as_bytes());
     target.encode(&mut s);
     s.put(compact(amount).as_bytes());
-    InlineBytes::from_slice(&s.out[..s.pos]).expect("at most 59 bytes")
+    InlineBytes::from_slice(&s.out[..s.pos]).expect("at most 64 bytes")
 }
 
 /// The bytes a transaction's signer signs: `call || extra || additional`,
@@ -872,49 +911,25 @@ impl<'a> SignedExtrinsic<'a> {
 
     /// The encoded length, the compact length prefix included.
     pub fn encoded_len(&self) -> usize {
-        let mut c = Count(0);
-        self.encode_body(&mut c);
-        compact(c.0 as u128).as_bytes().len() + c.0
+        framed_len(|o| self.encode_body(o))
     }
 
     /// Writes the extrinsic (length-prefixed, as `author_submitExtrinsic`
     /// takes it and blocks hold it) into `out`, returning the length.
     pub fn encode_to_slice(&self, out: &mut [u8]) -> Result<usize, Error> {
-        let mut c = Count(0);
-        self.encode_body(&mut c);
-        let mut s = Slice {
-            out,
-            pos: 0,
-            overflow: false,
-        };
-        s.put(compact(c.0 as u128).as_bytes());
-        self.encode_body(&mut s);
-        if s.overflow {
-            return Err(Error::BufferTooSmall);
-        }
-        Ok(s.pos)
+        framed_to_slice(|o| self.encode_body(o), out)
     }
 
     /// The encoded extrinsic.
     #[cfg(feature = "alloc")]
     pub fn encode(&self) -> Vec<u8> {
-        let mut v = vec![0u8; self.encoded_len()];
-        let n = self.encode_to_slice(&mut v).expect("sized");
-        v.truncate(n);
-        v
+        framed_vec(|o| self.encode_body(o))
     }
 
     /// The extrinsic hash (as block explorers show it): BLAKE2b-256 of
     /// the encoding, length prefix included.
     pub fn hash(&self) -> [u8; 32] {
-        let mut c = Count(0);
-        self.encode_body(&mut c);
-        let mut h = Hash(Blake2bMac::new_unkeyed(32));
-        h.put(compact(c.0 as u128).as_bytes());
-        self.encode_body(&mut h);
-        let mut d = [0u8; 32];
-        h.0.finalize_into(&mut d);
-        d
+        framed_hash(|o| self.encode_body(o))
     }
 
     /// Decodes a length-prefixed signed extrinsic of a runtime with the
@@ -922,31 +937,335 @@ impl<'a> SignedExtrinsic<'a> {
     /// call. Fails with [`Error::UnsupportedTxType`] for an unsigned or
     /// other-version extrinsic.
     pub fn decode(bytes: &'a [u8], kind: PaymentKind) -> Result<Self, Error> {
-        let mut r = Reader::new(bytes);
-        let len = usize::try_from(r.compact()?).map_err(|_| Error::Overflow)?;
-        if r.remaining().len() != len {
-            return Err(if r.remaining().len() < len {
-                Error::UnexpectedEof
-            } else {
-                Error::TrailingData
-            });
-        }
+        let mut r = read_frame(bytes)?;
         if r.u8()? != SIGNED_V4 {
             return Err(Error::UnsupportedTxType);
         }
-        let address = MultiAddress::decode(&mut r)?;
-        let signature = MultiSignature::decode(&mut r)?;
-        let extra = Extra::decode(&mut r, kind)?;
-        let call = r.remaining();
-        if call.len() < 2 {
-            return Err(Error::UnexpectedEof);
-        }
+        Self::decode_after_version(&mut r, kind)
+    }
+
+    fn decode_after_version(r: &mut Reader<'a>, kind: PaymentKind) -> Result<Self, Error> {
+        let address = MultiAddress::decode(r)?;
+        let signature = MultiSignature::decode(r)?;
+        let extra = Extra::decode(r, kind)?;
         Ok(SignedExtrinsic {
             address,
             signature,
             extra,
-            call,
+            call: read_call(r)?,
         })
+    }
+}
+
+/// The length of `body` with its compact length prefix.
+fn framed_len(body: impl Fn(&mut dyn Out)) -> usize {
+    let mut c = Count(0);
+    body(&mut c);
+    compact(c.0 as u128).as_bytes().len() + c.0
+}
+
+/// Writes `body` with its compact length prefix into `out`.
+fn framed_to_slice(body: impl Fn(&mut dyn Out), out: &mut [u8]) -> Result<usize, Error> {
+    let mut c = Count(0);
+    body(&mut c);
+    let mut s = Slice {
+        out,
+        pos: 0,
+        overflow: false,
+    };
+    s.put(compact(c.0 as u128).as_bytes());
+    body(&mut s);
+    if s.overflow {
+        return Err(Error::BufferTooSmall);
+    }
+    Ok(s.pos)
+}
+
+/// `body` with its compact length prefix.
+#[cfg(feature = "alloc")]
+fn framed_vec(body: impl Fn(&mut dyn Out)) -> Vec<u8> {
+    let mut v = vec![0u8; framed_len(&body)];
+    let n = framed_to_slice(body, &mut v).expect("sized");
+    v.truncate(n);
+    v
+}
+
+/// The BLAKE2b-256 of `body` with its compact length prefix.
+fn framed_hash(body: impl Fn(&mut dyn Out)) -> [u8; 32] {
+    let mut c = Count(0);
+    body(&mut c);
+    let mut h = Hash(Blake2bMac::new_unkeyed(32));
+    h.put(compact(c.0 as u128).as_bytes());
+    body(&mut h);
+    let mut d = [0u8; 32];
+    h.0.finalize_into(&mut d);
+    d
+}
+
+/// Checks the compact length prefix, returning a reader of what follows.
+fn read_frame(bytes: &[u8]) -> Result<Reader<'_>, Error> {
+    let mut r = Reader::new(bytes);
+    let len = usize::try_from(r.compact()?).map_err(|_| Error::Overflow)?;
+    if r.remaining().len() != len {
+        return Err(if r.remaining().len() < len {
+            Error::UnexpectedEof
+        } else {
+            Error::TrailingData
+        });
+    }
+    Ok(r)
+}
+
+/// The call: the rest, at least its pallet and call indices.
+fn read_call<'a>(r: &mut Reader<'a>) -> Result<&'a [u8], Error> {
+    let call = r.remaining();
+    if call.len() < 2 {
+        return Err(Error::UnexpectedEof);
+    }
+    Ok(call)
+}
+
+/// A general transaction (format 5), borrowing its call: no address or
+/// signature, only the transaction extensions' explicit data under an
+/// extension version. The extensions authorize it (on runtimes with an
+/// extension that checks a signature, that signature is part of their
+/// data, which [`Extra`] does not model).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct GeneralExtrinsic<'a> {
+    /// The transaction extension version ([`EXTENSION_V0`]).
+    pub extension_version: u8,
+    /// The transaction extensions' explicit data.
+    pub extra: Extra,
+    /// The encoded call.
+    pub call: &'a [u8],
+}
+
+impl<'a> GeneralExtrinsic<'a> {
+    /// A general transaction of extension version 0.
+    pub fn new(extra: Extra, call: &'a [u8]) -> Self {
+        GeneralExtrinsic {
+            extension_version: EXTENSION_V0,
+            extra,
+            call,
+        }
+    }
+
+    fn encode_body(&self, out: &mut dyn Out) {
+        out.put(&[GENERAL_V5, self.extension_version]);
+        self.extra.encode(out);
+        out.put(self.call);
+    }
+
+    /// The encoded length, the compact length prefix included.
+    pub fn encoded_len(&self) -> usize {
+        framed_len(|o| self.encode_body(o))
+    }
+
+    /// Writes the length-prefixed extrinsic into `out`, returning the
+    /// length.
+    pub fn encode_to_slice(&self, out: &mut [u8]) -> Result<usize, Error> {
+        framed_to_slice(|o| self.encode_body(o), out)
+    }
+
+    /// The encoded extrinsic.
+    #[cfg(feature = "alloc")]
+    pub fn encode(&self) -> Vec<u8> {
+        framed_vec(|o| self.encode_body(o))
+    }
+
+    /// The extrinsic hash: BLAKE2b-256 of the encoding, length prefix
+    /// included.
+    pub fn hash(&self) -> [u8; 32] {
+        framed_hash(|o| self.encode_body(o))
+    }
+
+    /// Decodes a length-prefixed general transaction of a runtime with the
+    /// `kind` payment extension. Fails with [`Error::UnsupportedTxType`]
+    /// for another kind of extrinsic or an extension version other than
+    /// [`EXTENSION_V0`], whose data this does not know.
+    pub fn decode(bytes: &'a [u8], kind: PaymentKind) -> Result<Self, Error> {
+        let mut r = read_frame(bytes)?;
+        if r.u8()? != GENERAL_V5 {
+            return Err(Error::UnsupportedTxType);
+        }
+        Self::decode_after_version(&mut r, kind)
+    }
+
+    fn decode_after_version(r: &mut Reader<'a>, kind: PaymentKind) -> Result<Self, Error> {
+        let extension_version = r.u8()?;
+        if extension_version != EXTENSION_V0 {
+            return Err(Error::UnsupportedTxType);
+        }
+        let extra = Extra::decode(r, kind)?;
+        Ok(GeneralExtrinsic {
+            extension_version,
+            extra,
+            call: read_call(r)?,
+        })
+    }
+}
+
+/// A bare extrinsic, borrowing its call: an inherent or an unsigned
+/// transaction, of format 4 or 5, with neither signature nor extensions.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct BareExtrinsic<'a> {
+    /// The version byte: [`BARE_V4`] or [`BARE_V5`].
+    pub version: u8,
+    /// The encoded call.
+    pub call: &'a [u8],
+}
+
+impl<'a> BareExtrinsic<'a> {
+    /// A bare extrinsic of format 5.
+    pub fn new(call: &'a [u8]) -> Self {
+        BareExtrinsic {
+            version: BARE_V5,
+            call,
+        }
+    }
+
+    /// A bare extrinsic of format 4.
+    pub fn new_v4(call: &'a [u8]) -> Self {
+        BareExtrinsic {
+            version: BARE_V4,
+            call,
+        }
+    }
+
+    fn encode_body(&self, out: &mut dyn Out) {
+        out.put(&[self.version]);
+        out.put(self.call);
+    }
+
+    /// The encoded length, the compact length prefix included.
+    pub fn encoded_len(&self) -> usize {
+        framed_len(|o| self.encode_body(o))
+    }
+
+    /// Writes the length-prefixed extrinsic into `out`, returning the
+    /// length.
+    pub fn encode_to_slice(&self, out: &mut [u8]) -> Result<usize, Error> {
+        framed_to_slice(|o| self.encode_body(o), out)
+    }
+
+    /// The encoded extrinsic.
+    #[cfg(feature = "alloc")]
+    pub fn encode(&self) -> Vec<u8> {
+        framed_vec(|o| self.encode_body(o))
+    }
+
+    /// The extrinsic hash: BLAKE2b-256 of the encoding, length prefix
+    /// included.
+    pub fn hash(&self) -> [u8; 32] {
+        framed_hash(|o| self.encode_body(o))
+    }
+
+    /// Decodes a length-prefixed bare extrinsic of format 4 or 5. Fails
+    /// with [`Error::UnsupportedTxType`] for another kind of extrinsic.
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, Error> {
+        let mut r = read_frame(bytes)?;
+        let version = r.u8()?;
+        if version != BARE_V4 && version != BARE_V5 {
+            return Err(Error::UnsupportedTxType);
+        }
+        Ok(BareExtrinsic {
+            version,
+            call: read_call(&mut r)?,
+        })
+    }
+}
+
+/// An extrinsic of any kind, as a block holds them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum Extrinsic<'a> {
+    /// A signed transaction (format 4).
+    Signed(SignedExtrinsic<'a>),
+    /// A general transaction (format 5).
+    General(GeneralExtrinsic<'a>),
+    /// An inherent or unsigned transaction (format 4 or 5).
+    Bare(BareExtrinsic<'a>),
+}
+
+impl<'a> Extrinsic<'a> {
+    /// The encoded call.
+    pub fn call(&self) -> &'a [u8] {
+        match self {
+            Extrinsic::Signed(x) => x.call,
+            Extrinsic::General(x) => x.call,
+            Extrinsic::Bare(x) => x.call,
+        }
+    }
+
+    fn encode_body(&self, out: &mut dyn Out) {
+        match self {
+            Extrinsic::Signed(x) => x.encode_body(out),
+            Extrinsic::General(x) => x.encode_body(out),
+            Extrinsic::Bare(x) => x.encode_body(out),
+        }
+    }
+
+    /// The encoded length, the compact length prefix included.
+    pub fn encoded_len(&self) -> usize {
+        framed_len(|o| self.encode_body(o))
+    }
+
+    /// Writes the length-prefixed extrinsic into `out`, returning the
+    /// length.
+    pub fn encode_to_slice(&self, out: &mut [u8]) -> Result<usize, Error> {
+        framed_to_slice(|o| self.encode_body(o), out)
+    }
+
+    /// The encoded extrinsic.
+    #[cfg(feature = "alloc")]
+    pub fn encode(&self) -> Vec<u8> {
+        framed_vec(|o| self.encode_body(o))
+    }
+
+    /// The extrinsic hash: BLAKE2b-256 of the encoding, length prefix
+    /// included.
+    pub fn hash(&self) -> [u8; 32] {
+        framed_hash(|o| self.encode_body(o))
+    }
+
+    /// Decodes a length-prefixed extrinsic of a runtime with the `kind`
+    /// payment extension, by its version byte: `0x84` signed, `0x45`
+    /// general, `0x04` and `0x05` bare. Fails with
+    /// [`Error::UnsupportedTxType`] for any other version byte (a signed
+    /// extrinsic of format 5, a general one of format 4, another format)
+    /// and for a general transaction of an extension version other than
+    /// [`EXTENSION_V0`].
+    pub fn decode(bytes: &'a [u8], kind: PaymentKind) -> Result<Self, Error> {
+        let mut r = read_frame(bytes)?;
+        Ok(match r.u8()? {
+            SIGNED_V4 => Extrinsic::Signed(SignedExtrinsic::decode_after_version(&mut r, kind)?),
+            GENERAL_V5 => Extrinsic::General(GeneralExtrinsic::decode_after_version(&mut r, kind)?),
+            version @ (BARE_V4 | BARE_V5) => Extrinsic::Bare(BareExtrinsic {
+                version,
+                call: read_call(&mut r)?,
+            }),
+            _ => return Err(Error::UnsupportedTxType),
+        })
+    }
+}
+
+impl<'a> From<SignedExtrinsic<'a>> for Extrinsic<'a> {
+    fn from(x: SignedExtrinsic<'a>) -> Self {
+        Extrinsic::Signed(x)
+    }
+}
+
+impl<'a> From<GeneralExtrinsic<'a>> for Extrinsic<'a> {
+    fn from(x: GeneralExtrinsic<'a>) -> Self {
+        Extrinsic::General(x)
+    }
+}
+
+impl<'a> From<BareExtrinsic<'a>> for Extrinsic<'a> {
+    fn from(x: BareExtrinsic<'a>) -> Self {
+        Extrinsic::Bare(x)
     }
 }
 
