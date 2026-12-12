@@ -692,3 +692,187 @@ fn ss58_two_byte_prefixes() {
         assert_eq!(ss58::decode(addr).unwrap(), (prefix, acct));
     }
 }
+
+// Fetched 2026-12-13 from the archive node https://rpc.polkadot.io
+// (`chain_getBlock`, `chain_getBlockHash`, `state_getRuntimeVersion`): the
+// Polkadot relay chain before the Asset Hub migration, spec version
+// 1007001, transaction version 26. Extrinsic 2 of blocks 28299912,
+// 28299961, 28299972, 28299975 and 28299926; the checkpoints are the
+// hashes of their era birth blocks 28299908, 28299953, 28299969, 28299963
+// and 28299921, the extrinsic hashes are Python's `hashlib.blake2b`. The
+// first two enable `CheckMetadataHash`: the RFC-78 metadata hash of that
+// runtime (DOT, 10 decimals, prefix 0) is the digest
+// `@polkadot-api/merkleize-metadata` 1.3.3 computes from its V15 metadata
+// (`Metadata_metadata_at_version(15)` at block 28299912).
+const RELAY_METADATA_HASH: &str =
+    "454cd6e6f0c1188489bd634c92b1691287594d8aee088b899fd4c7690bb5025c";
+
+const RELAY: &[MainnetTx] = &[
+    // sr25519, Balances.transfer_allow_death, metadata hash enabled
+    MainnetTx {
+        hex: "490284004a3918e04dff371089865e660662b3df27922b660787dee1c9243d624dc72c3f014873cb6f6f47c80afc0521bba9c2596d83840236f51d799582288dba161f0523d4e692c2a87d777186afd4cf27701b8fd7a5bd4ebb82b8c26f1f2437917c0f8645003d0300010500005ca1cafa4e25d07ed22523c75548d45ee6bec48e46204613cad80f8568b9904d0700e40b5402",
+        hash: "6959f8f1bf281ca737fcd8fde71d0891d77af2512e7e36af0750a032c09ff2d3",
+        checkpoint: "946f39e63f2e38e8bbe627dbccd526edfd5faecd512f2baa3b1c508ff013b49d",
+        call: || {
+            balances_transfer(
+                POLKADOT_TRANSFER_ALLOW_DEATH,
+                &ss58_dest("136TU95QHGUrt2vHk3veRQafpGzFVNV4TEt6wxjvFFDcvN5M"),
+                10000000000,
+            )
+        },
+    },
+    // ed25519, Balances.transfer_keep_alive, metadata hash enabled
+    MainnetTx {
+        hex: "4902840090813837fba515d419f7faec0c7f11be0ee125d264dfc2db6326fd845ffbb73000ba1feefbfcadea4cae8355bf5ab64c643e8279e59f00e39f53694e9f231b31b64006dab07e3c7995f79f3662d3b6a531f175b66ffe6d227c8eb0ad71ada0e70c1503540001050300d301a82c443b1f270499eaebcba1f4d8d774f1c8b168d24a08b8cfcf0de8ea5a0b00c0bcf7e90a",
+        hash: "dcaa53aa1f834f6e515ec56206aa53833e1eb86e97262e55a60bdae915bff631",
+        checkpoint: "f253733ba5e805774a7981f289552655edd5fb3d8d31cd91afe7de1349e6ad84",
+        call: || {
+            balances_transfer(
+                POLKADOT_TRANSFER_KEEP_ALIVE,
+                &ss58_dest("15mfbZYo76vmNKUf2j9j3TgpBnhzwgX6KxxxTruKhJmHW8U1"),
+                12000000000000,
+            )
+        },
+    },
+    // sr25519, Balances.transfer_keep_alive
+    MainnetTx {
+        hex: "31028400604a37b297a4d87eea27d04959dc0748ed8cd0e952627bd14e28571688856b67012446c06776f0d9abeab92d38e3b0e1cb3a21b8e1318db7e0a7742403d885ab08f956338ac2ce745c186600f475339d594159a24db7d9c83f07f6661237d4a18a1500000000050300df327da5fb6e78133dcb99a95405be0fb8253d68aaf69a89509f3d2a6920923a04",
+        hash: "0f7d22cd0d42e47c8df70481c4627361cd47d2ad3fc671ba5bf4d85f09eabdc4",
+        checkpoint: "93925ae5366ef9ef4c1d54db7e79bbab356c5f2d30eb72d9e81aed3f6fc8aa4f",
+        call: || {
+            balances_transfer(
+                POLKADOT_TRANSFER_KEEP_ALIVE,
+                &ss58_dest("163egH5dubAAwbYQQ6wH3jhe8J5YV3wAiEExAvu67BAXmxyx"),
+                1,
+            )
+        },
+    },
+    // ECDSA, Balances.transfer_allow_death
+    MainnetTx {
+        hex: "590284008029cbd104203d8325d73fd8f00b067c512605419ca48e21047c5ea76e0a6f1902ecff2fcfbfcff9942db97a4539a8c17f94a90a5408f5df05a8a0d195c3ebde975b441a1c9f1eb39b07f6b5e857884aad0a2173c3d2bdf3d1847926d3dc5b681b01b80bea7501000000050000f2e6afc3613bd64653e53d12ebd904e69a7e44ef1a8befb5a02bd89e2932e9740b0006970e2b01",
+        hash: "9581c1955c8bc76cc2cadb1e1672c14ca2340a872757aeb8deff87ad310ef255",
+        checkpoint: "ef95b9d0d8f9d316b54e5fcd09d7c423924577837fbb4768b8ab271aa2341e90",
+        call: || {
+            balances_transfer(
+                POLKADOT_TRANSFER_ALLOW_DEATH,
+                &ss58_dest("16VV7kKTqJcw4y8rZBnz97tszDWxpNe4m7ZPD8DbGtmXAvgP"),
+                1284440000000,
+            )
+        },
+    },
+    // ed25519, Balances.transfer_allow_death with a tip of 50000000
+    MainnetTx {
+        hex: "59028400bd5189b0864edc6b09dadf96d19d7b0e1aa7991690943b610ed88075ec352ddb00536df8b066054cdfd8c0df7445650f40c1b6fe16ebe71d3c65716a860763e9fda6602d1030928c43d811c0224b47ec88db36d6619e894184889085041a2f19061929391e02c2eb0b000500003499d6fbebb2405b4b0c5651850dbfd7c005c8b4b5e37c0563caa2f8b4cca6bc0b0094a5099c02",
+        hash: "d610140523916dafe88ae487be86f429827ef80a1f95f4773cedbc9038103b81",
+        checkpoint: "159850c3a9b146405dc15bc259ebb5082ac2c6060c251929a67e609999aa69d1",
+        call: || {
+            balances_transfer(
+                POLKADOT_TRANSFER_ALLOW_DEATH,
+                &ss58_dest("12ByC23YDTxxepAgxA5K38N9wxGkQDeUZAj3fz7MSYqTS4Wx"),
+                2869200000000,
+            )
+        },
+    },
+];
+
+#[test]
+fn mainnet_polkadot_relay_extrinsics() {
+    for (i, tx) in RELAY.iter().enumerate() {
+        let bytes = hex::decode(tx.hex).unwrap();
+        let ext = SignedExtrinsic::decode(&bytes, PaymentKind::Native).unwrap();
+        assert_eq!(ext.call, (tx.call)().as_bytes(), "call {i}");
+        let mut buf = [0u8; 256];
+        let n = ext.encode_to_slice(&mut buf).unwrap();
+        assert_eq!(buf[..n], bytes[..], "re-encoding {i}");
+        assert_eq!(hex::encode(ext.hash()), tx.hash, "hash {i}");
+        assert_eq!(ext.extra.payment, Payment::Native);
+        assert_eq!(ext.extra.metadata_hash, i < 2);
+        let add = Additional::new(1007001, 26, POLKADOT_GENESIS, h32(tx.checkpoint))
+            .with_metadata_hash(h32(RELAY_METADATA_HASH));
+        assert!(ext.verify(&add), "signature {i}");
+        if i < 2 {
+            let other = Additional::new(1007001, 26, POLKADOT_GENESIS, h32(tx.checkpoint))
+                .with_metadata_hash([0; 32]);
+            assert!(!ext.verify(&other));
+        }
+    }
+}
+
+// Polkadot Asset Hub block 24318384, extrinsic 2 (fetched as
+// `mainnet_asset_hub_extrinsics`): an ed25519 `Assets.transfer` of USDT
+// paying its fee in USDT through `ChargeAssetTxPayment`; its era birth
+// block is 24318366.
+#[test]
+fn mainnet_asset_hub_fee_in_usdt() {
+    let bytes = hex::decode("65028400aa662ef017f115c4620b51fe96a4f3c0912259369c58b00774f7ab68e640bed2000c9bc937b424ac014c8ee1c84f3f9d3dfc72f1307528e75a92623e4d980d74bb2c776ac203861f2e48fcda1b95fc385a34a85bd3ef7a9e22c4787cd960b08404e5010000010002043205011f003208011f00bf51bb722622b9be94d03ec0670b0a118203579153a06b8d6d17f8ebbb3575fea2783214").unwrap();
+    let ext = SignedExtrinsic::decode(&bytes, PaymentKind::Asset).unwrap();
+    let usdt = FeeAsset::asset_hub_asset(USDT_ASSET_ID);
+    assert_eq!(ext.extra.payment, Payment::Asset(Some(usdt)));
+    assert_eq!(
+        ext.call,
+        assets_transfer(
+            ASSET_HUB_ASSETS_TRANSFER,
+            USDT_ASSET_ID,
+            &ss58_dest("15KrRgSPPo5ta7pmDfXihfdpfFRkQ2dMKS5AfjhAYGUiMNqE"),
+            84713000,
+        )
+        .as_bytes()
+    );
+    let mut buf = [0u8; 256];
+    let n = ext.encode_to_slice(&mut buf).unwrap();
+    assert_eq!(buf[..n], bytes[..]);
+    assert_eq!(
+        hex::encode(ext.hash()),
+        "3f327d54a2cb425eaea1848224527edda952c8378c2e57eb24d832f0ffa6991e"
+    );
+    let add = Additional::new(
+        2007001,
+        15,
+        POLKADOT_ASSET_HUB_GENESIS,
+        h32("32dd421336424a885ba7780b29e290434f304ccbbcb175d1fb471798928bb36e"),
+    );
+    assert!(ext.verify(&add));
+    // the same transaction rebuilt from its parts signs the same payload
+    let extra = Extra::new(ext.extra.era, ext.extra.nonce, Payment::Asset(Some(usdt)));
+    let rebuilt = SignedExtrinsic { extra, ..ext };
+    assert_eq!(rebuilt, ext);
+}
+
+// Polkadot Asset Hub block 24319119, extrinsic 2 (fetched as
+// `mainnet_asset_hub_extrinsics`, era birth block 24319096): an ed25519
+// `Balances.transfer_allow_death` with `CheckMetadataHash` enabled. The
+// metadata hash is the digest `@polkadot-api/merkleize-metadata` 1.3.3
+// computes from the V15 metadata at that block (`statemint` 2007001, DOT,
+// 10 decimals, prefix 0); the extrinsic hash is Python's `hashlib.blake2b`.
+#[test]
+fn mainnet_asset_hub_metadata_hash() {
+    let bytes = hex::decode("4d028400b9685ae47cd9d06721273a54db4ab3c0175964c2a5f1e24e9dea6f165d6fbd8a00ebafae679160be807ec03ad1b41130ce7c3915c0575a3e19be829221f6f6854329fe126d85c0c8ea1d96e542c3bef30fcb63a8c189c47dd30c80ad5276df6904870771010000010a00003332c81e3926c060116ee69b8a453b1fe9de396cd7f8a874e580afeeb08247310700ac23fc06").unwrap();
+    let ext = SignedExtrinsic::decode(&bytes, PaymentKind::Asset).unwrap();
+    assert!(ext.extra.metadata_hash);
+    assert_eq!(ext.extra.payment, Payment::Asset(None));
+    assert_eq!(
+        ext.call,
+        balances_transfer(
+            ASSET_HUB_TRANSFER_ALLOW_DEATH,
+            &ss58_dest("12A8XbJhticHqoDicB5Bsoufj3igXwh1ZmKCiEqZHSNp7weU"),
+            30000000000,
+        )
+        .as_bytes()
+    );
+    assert_eq!(
+        hex::encode(ext.hash()),
+        "969ed5252b930db630f14484210196182a489a43583d940b98dd1babec8bd05a"
+    );
+    let checkpoint = h32("fba7c9cc3e7dde0d0af05c429f566f881a41e1607858563d3ab25f4862db7b21");
+    let add = Additional::new(2007001, 15, POLKADOT_ASSET_HUB_GENESIS, checkpoint)
+        .with_metadata_hash(h32(
+            "647a184c78d6e3572f42418c46d7b901c37c1980a22fbbf2d383b5556a00a44d",
+        ));
+    assert!(ext.verify(&add));
+    assert!(!ext.verify(&Additional::new(
+        2007001,
+        15,
+        POLKADOT_ASSET_HUB_GENESIS,
+        checkpoint
+    )));
+}

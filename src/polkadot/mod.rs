@@ -35,7 +35,7 @@
 //! );
 //!
 //! // 1 USDT (6 decimals) on Polkadot Asset Hub, fees in DOT.
-//! let bob: ss58::Ss58Address = "14E5nqKAp3oAJcmzgZhUD2RcptBeUBScxKHgJKU4HPNcKVf3".parse().unwrap();
+//! let bob: ss58::Ss58Address = "14n8ferDrb3uorc5esxHgt2gePPFDTSn4qvxBywVEosejVFL".parse().unwrap();
 //! let call = assets_transfer(ASSET_HUB_ASSETS_TRANSFER, USDT_ASSET_ID, &bob.account().into(), 1_000_000);
 //! let block = 24_000_000;
 //! let era = Era::mortal(64, block);

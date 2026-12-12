@@ -42,6 +42,7 @@ All cryptography is provided by the pure-Rust
 | Sui | `0x` + 64 hex (BLAKE2b-256 of scheme flag and key), `suiprivkey1...` keys | `sui::tx::TransactionData` (programmable transactions: SUI and object transfers, coin splits and merges, Move calls; intent signing, digests) |
 | Aptos | AIP-40 `0x` addresses (short form for `0x0`..`0xf`), `ed25519-priv-0x...` keys | `aptos::tx::RawTransaction` / `SignedTransaction` (entry functions: APT, fungible asset and coin transfers; signing, hashes) |
 | TON | raw `0:...` and user-friendly `EQ...` / `UQ...` (bounceable, testnet flags) | `ton::wallet` (v4r2 and v5r1 transfers: TON with comments, TEP-74 jettons; deployment; TEP-467 normalized hashes), `ton::cell` / `ton::boc` |
+| Polkadot, Kusama, Asset Hub | SS58 (`1...` Polkadot, Kusama, `5...` generic; one- and two-byte prefixes) of sr25519, ed25519 and ECDSA accounts | `polkadot::extrinsic::SignedExtrinsic` (signed extrinsics v4: `Balances` transfers, Asset Hub `Assets.transfer` with USDT/USDC, fees in DOT or an asset, metadata hash; signing, decoding, hashes) |
 
 Segwit addresses use the prefix (human-readable part) of their network:
 
@@ -1136,6 +1137,50 @@ reference jetton implementation and for USDT's, given the wallet code the
 master's `get_jetton_data` returns, but other jettons lay out their wallets
 their own way.
 
+### Polkadot, Kusama and Asset Hub
+
+`polkadot::sr25519` signs and verifies schnorrkel sr25519 signatures (on
+purecrypto's ristretto255, with Merlin transcripts) under Substrate's
+`substrate` context, and expands seeds the way Substrate does.
+`polkadot::SecretUri` reads `subkey`'s secret URIs, `phrase//hard/soft///password`
+(or a `0x` seed), into sr25519 keypairs, ed25519 seeds or ECDSA keys, with
+hard and soft derivation as `sp-core` does it; mnemonics follow
+`substrate-bip39` (PBKDF2 of the BIP-39 *entropy*, not BIP-39's seed) and need
+the `bip39` feature. `polkadot::ss58` encodes and decodes SS58 addresses
+under any prefix. `polkadot::extrinsic` builds the signed extrinsics (format
+4) of the `Balances` transfers and Asset Hub's `Assets.transfer` (USDT is
+asset 1984, USDC 1337): the signed extensions (mortality, nonce, tip, the
+fee asset of `ChargeAssetTxPayment`, `CheckMetadataHash`, and the
+signed-only versions, genesis and checkpoint hashes), the signing payload,
+signatures by sr25519, ed25519 or ECDSA keys, the encoding
+`author_submitExtrinsic` takes, decoding, and the extrinsic hash; all of it
+without a heap. Pallet and call indices differ per runtime: the constants
+are those of the current Polkadot, Kusama and Asset Hub runtimes (spec
+2007001).
+
+```rust
+use outscript::polkadot::{SecretUri, ss58::{self, Ss58Address}};
+use outscript::polkadot::extrinsic::*;
+
+let key = SecretUri::parse(phrase)?.sr25519(None)?;
+let me = ss58::AccountId32(key.public_key().to_bytes());
+println!("{}", me.to_ss58(ss58::POLKADOT)?); // 1...
+
+// 10 USDT (6 decimals) on Polkadot Asset Hub, the fee paid in USDT too
+let to: Ss58Address = "14n8ferDrb3uorc5esxHgt2gePPFDTSn4qvxBywVEosejVFL".parse()?;
+let call = assets_transfer(ASSET_HUB_ASSETS_TRANSFER, USDT_ASSET_ID, &to.account().into(), 10_000_000);
+let era = Era::mortal(64, best_block);
+let fee = Payment::Asset(Some(FeeAsset::asset_hub_asset(USDT_ASSET_ID)));
+let extra = Extra::new(era, nonce, fee);
+// spec and transaction versions from `state_getRuntimeVersion`, and the
+// hash of block `era.birth(best_block)` as the checkpoint
+let additional = Additional::new(spec_version, tx_version, POLKADOT_ASSET_HUB_GENESIS, birth_hash);
+let tx = SignedExtrinsic::sign(call.as_bytes(), extra, &additional, &Signer::Sr25519(&key))?;
+let mut raw = [0u8; 256];
+let n = tx.encode_to_slice(&mut raw)?; // for author_submitExtrinsic
+let id = tx.hash();                    // the hash explorers show
+```
+
 ### Payment URIs
 
 The `uri` module (with `alloc`) reads and writes the payment links wallets
@@ -1288,6 +1333,7 @@ from `purecrypto`. All chains are enabled by default.
 | `sui` | `sui`: addresses, `suiprivkey` keys and their derivation, intent signing (transactions and personal messages), digests, and with `alloc` BCS `TransactionData` (`sui::tx`); with it, `bcs` | `ed25519` |
 | `aptos` | `aptos`: AIP-40 addresses, keys (derivation, AIP-80), signing messages, transaction hashes, and with `alloc` BCS `RawTransaction`/`SignedTransaction` (`aptos::tx`); with it, `bcs` | `ed25519` |
 | `ton` | `ton`: raw and user-friendly addresses and TON mnemonics without a heap, and with `alloc` cells, bags of cells, messages (comments, jetton transfers, TEP-467 normalized hashes) and the v4r2 and v5r1 wallets (addresses, signing, deployment) | `ed25519` |
+| `polkadot` | `polkadot`: sr25519 (schnorrkel over ristretto255), secret URIs with hard and soft derivation (with `bip39`, mnemonics), SS58 addresses, and signed extrinsics (`Balances` and `Assets` transfers, signed extensions, sr25519/ed25519/ECDSA signing, encoding, decoding, hashes), all without a heap | `ed25519`, `secp256k1`, purecrypto's `ristretto255` |
 
 The transports are features too, independent of any chain and enabled by
 default:
@@ -1407,6 +1453,9 @@ Without `alloc` you still get:
   buffers (`bcs::SliceEncoder`) with strict decoding (`bcs::Reader`).
 - **BIP-39** — mnemonics written into a caller buffer, read back into a
   fixed-size `Entropy`, validated, and stretched into the seed.
+- **Polkadot** — sr25519 keys, derivation and signatures, SS58 addresses,
+  and whole signed extrinsics: signing payloads, encoding, decoding and
+  hashes (`polkadot`).
 
 Results come back in caller buffers or small inline values:
 

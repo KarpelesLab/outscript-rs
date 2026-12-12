@@ -163,6 +163,7 @@ impl MultiAddress {
 
 /// A signature of one of the three key types (`sp_runtime::MultiSignature`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum MultiSignature {
     /// An ed25519 signature (variant 0).
     Ed25519([u8; 64]),
@@ -805,6 +806,7 @@ impl Signer<'_> {
 
 /// A signed extrinsic (format 4), borrowing its call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct SignedExtrinsic<'a> {
     /// The signer.
     pub address: MultiAddress,
@@ -817,6 +819,22 @@ pub struct SignedExtrinsic<'a> {
 }
 
 impl<'a> SignedExtrinsic<'a> {
+    /// An extrinsic from its parts, as an external signer (a hardware
+    /// wallet, say) returns a signature of the [`SigningPayload`].
+    pub fn new(
+        address: MultiAddress,
+        signature: MultiSignature,
+        extra: Extra,
+        call: &'a [u8],
+    ) -> Self {
+        SignedExtrinsic {
+            address,
+            signature,
+            extra,
+            call,
+        }
+    }
+
     /// Signs `call` with `signer`. Fails with [`Error::InvalidData`] if
     /// the metadata-hash mode is enabled without a metadata hash.
     pub fn sign(
