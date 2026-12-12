@@ -151,7 +151,7 @@ fn prefixed_base58check(prefix: &[u8], data: &[u8], out: &mut [u8]) -> Result<us
 /// On the Bitcoin Cash networks (`bitcoin-cash`, `bitcoin-cash-testnet`,
 /// `bitcoin-cash-regtest`) `p2pkh`, `p2sh` and `p2sh32` (`OP_HASH256
 /// <32 bytes> OP_EQUAL`) render as CashAddr addresses of the plain types (0
-/// and 1); [`encode_cashaddr_to_slice`] renders the token-aware ones.
+/// and 1); `encode_cashaddr_to_slice` renders the token-aware ones.
 #[cfg_attr(
     not(any(feature = "bitcoin", feature = "cardano", feature = "zcash")),
     allow(unused_variables)

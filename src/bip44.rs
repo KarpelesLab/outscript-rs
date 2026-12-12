@@ -2,8 +2,7 @@
 //!
 //! [`Bip44Path`] holds the five levels of BIP-44 (and of BIP-49, BIP-84,
 //! BIP-86 and Cardano's CIP-1852, which only change the purpose) and yields
-//! the `u32` indices that [`bip32`](crate::bip32)'s `derive_path` (or
-//! [`slip10`](crate::slip10)'s) takes. The [`coin`] constants are the SLIP-44
+//! the `u32` indices that `bip32`'s `derive_path` (or `slip10`'s) takes. The [`coin`] constants are the SLIP-44
 //! coin types of the networks this crate supports, and [`coin_type`] maps the
 //! crate's network names to them.
 //!

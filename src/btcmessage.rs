@@ -37,7 +37,7 @@
 //!
 //! The [`bip322`] submodule signs and verifies BIP-322 simple and full
 //! signatures for any address (signing and verifying need `alloc`), and its
-//! [`verify`](bip322::verify) also takes the legacy signatures of this
+//! `verify` also takes the legacy signatures of this
 //! module.
 //!
 //! ```

@@ -10,7 +10,7 @@
 //! PREFIX_TOKEN <category id> <bitfield> [<commitment length> <commitment>] [<fungible amount>]
 //! ```
 //!
-//! [`BtcTxOutput::script`](crate::btctx::BtcTxOutput::script) holds the
+//! `BtcTxOutput::script` holds the
 //! whole field (prefix and bytecode), so token outputs round-trip through
 //! parsing and serialization unchanged; [`split_token_prefix`] separates the
 //! two parts.
@@ -172,7 +172,7 @@ impl<'a> Nft<'a> {
 pub struct TokenData<'a> {
     /// The token category id: the id of the transaction whose first input's
     /// outpoint created it, in display byte order, as
-    /// [`BtcTxInput::txid`](crate::btctx::BtcTxInput::txid) holds ids, node
+    /// `BtcTxInput::txid` holds ids, node
     /// RPCs and explorers show them, and the CHIP's JSON test vectors write
     /// them. The prefix stores it reversed (`OP_HASH256` byte order).
     pub category: [u8; 32],

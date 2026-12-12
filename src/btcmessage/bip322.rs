@@ -21,11 +21,11 @@
 //!
 //! # Signing
 //!
-//! [`sign_simple`] and [`sign_full`] sign for an address with a key;
-//! [`sign_script`] signs for an output script, with the witness or redeem
+//! `sign_simple` and `sign_full` sign for an address with a key;
+//! `sign_script` signs for an output script, with the witness or redeem
 //! script a P2WSH or P2SH output needs. The key can sign for P2PKH (compressed
 //! or not), P2WPKH, P2SH-P2WPKH, P2TR key-path spends (BIP-341, with
-//! `SIGHASH_DEFAULT` or, by [`SignOptions::with_taproot_sighash_all`],
+//! `SIGHASH_DEFAULT` or, by `SignOptions::with_taproot_sighash_all`,
 //! `SIGHASH_ALL`), bare P2PK, and P2WSH, P2SH-P2WSH and P2SH whose inner
 //! script is a single-key `<pubkey> OP_CHECKSIG` or
 //! `OP_DUP OP_HASH160 <keyhash> OP_EQUALVERIFY OP_CHECKSIG`. ECDSA signatures
@@ -36,13 +36,13 @@
 //!
 //! # Verification
 //!
-//! [`verify`] takes an address, a signature and a message;
-//! [`verify_script`] an output script instead of the address;
-//! [`verify_simple`] and [`verify_full`] a decoded witness or `to_sign`. The
+//! `verify` takes an address, a signature and a message;
+//! `verify_script` an output script instead of the address;
+//! `verify_simple` and `verify_full` a decoded witness or `to_sign`. The
 //! input is run through the crate's script interpreter
-//! ([`btcscript`]), so any script verifies, multisig and
+//! (`btcscript`), so any script verifies, multisig and
 //! taproot script paths included. The result is one of the three states of
-//! BIP-322 ([`Verification`]):
+//! BIP-322 (`Verification`):
 //!
 //! - *invalid*: `to_sign` does not have the required shape (one input
 //!   spending `to_spend:0`, one output of 0 paying to `OP_RETURN`), or a
@@ -63,11 +63,11 @@
 //! but `OP_CHECKLOCKTIMEVERIFY` and `OP_CHECKSEQUENCEVERIFY` are checked
 //! against `to_sign` as usual.
 //!
-//! [`decode_signature`] reads the text forms: `smp` and `ful` as above, and,
+//! `decode_signature` reads the text forms: `smp` and `ful` as above, and,
 //! for signatures made before the prefixes were added to BIP-322, text
 //! without a prefix as a simple signature. Text without a prefix that decodes
 //! to 65 bytes starting with a BIP-137 header byte (27 to 42) is a legacy
-//! [`MessageSignature`] instead: [`verify`] then checks it as
+//! `MessageSignature` instead: `verify` then checks it as
 //! [`verify_message`](super::verify_message) does, so one call verifies both
 //! kinds. Bitcoin Core's `verifymessage` (through 28 and current master)
 //! only verifies legacy signatures for P2PKH addresses; its BIP-322 support
@@ -324,7 +324,7 @@ impl Verification {
     }
 }
 
-/// A decoded BIP-322 (or legacy) signature, from [`decode_signature`].
+/// A decoded BIP-322 (or legacy) signature, from `decode_signature`.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -343,10 +343,10 @@ pub enum Signature {
 
 /// Signs `message` for `address` (of any Bitcoin-family network, decoded with
 /// `"auto"`) in the simple format: P2WPKH and P2TR (key path) addresses.
-/// P2WSH needs its witness script: see [`sign_script`].
+/// P2WSH needs its witness script: see `sign_script`.
 ///
 /// Fails with the address decoding error, [`Error::UnsupportedFormat`] for an
-/// address that is not native segwit, and the errors of [`sign_script`].
+/// address that is not native segwit, and the errors of `sign_script`.
 #[cfg(feature = "alloc")]
 pub fn sign_simple(key: &SecpPrivateKey, address: &str, message: &[u8]) -> Result<String> {
     let script = decode_bitcoin_based_address("auto", address)?.script;
@@ -363,7 +363,7 @@ pub fn sign_simple(key: &SecpPrivateKey, address: &str, message: &[u8]) -> Resul
 /// Signs `message` for `address` (of any Bitcoin-family network, decoded with
 /// `"auto"`) in the full format: P2PKH, P2WPKH, P2SH-P2WPKH and P2TR (key
 /// path) addresses. P2WSH and other P2SH addresses need their inner script:
-/// see [`sign_script`].
+/// see `sign_script`.
 #[cfg(feature = "alloc")]
 pub fn sign_full(
     key: &SecpPrivateKey,
@@ -771,12 +771,12 @@ const UPGRADEABLE_FLAGS: u32 = SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS
     | SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS
     | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE;
 
-/// Verifies a signature (simple, full or legacy, see [`decode_signature`])
+/// Verifies a signature (simple, full or legacy, see `decode_signature`)
 /// of `message` for `address`, of any Bitcoin-family network (decoded with
 /// `"auto"`).
 ///
 /// Fails with the address decoding error or the errors of
-/// [`decode_signature`] for malformed input; a well-formed signature that
+/// `decode_signature` for malformed input; a well-formed signature that
 /// does not verify is [`Verification::Invalid`].
 #[cfg(feature = "alloc")]
 pub fn verify(address: &str, signature: &str, message: &[u8]) -> Result<Verification> {
@@ -785,7 +785,7 @@ pub fn verify(address: &str, signature: &str, message: &[u8]) -> Result<Verifica
 }
 
 /// Verifies a signature of `message` for the output script `script_pubkey`:
-/// see [`verify`]. Legacy signatures use the Bitcoin magic.
+/// see `verify`. Legacy signatures use the Bitcoin magic.
 #[cfg(feature = "alloc")]
 pub fn verify_script(
     script_pubkey: &[u8],

@@ -5,7 +5,7 @@
 //! through `HMAC-SHA512(key = "bip-entropy-from-k", msg = k)`, and each
 //! application takes what it needs from the 64 bytes:
 //!
-//! - [`bip39_entropy`] / [`bip39_mnemonic_to_slice`] (application 39'): a
+//! - [`bip39_entropy`] / `bip39_mnemonic_to_slice` (application 39'): a
 //!   BIP-39 mnemonic of 12 to 24 words (needs the `bip39` feature),
 //! - [`hd_seed_key`] / [`hd_seed_wif_to_slice`] (2'): a WIF private key,
 //!   the `hdseed` of Bitcoin Core wallets,

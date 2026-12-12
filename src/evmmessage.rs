@@ -6,13 +6,13 @@
 //!
 //! A message is signed by an ECDSA key over the keccak-256 of
 //! `"\x19Ethereum Signed Message:\n" || len(message) || message`
-//! ([`message_hash`]), the length written in decimal ASCII. This is EIP-191
+//! (`message_hash`), the length written in decimal ASCII. This is EIP-191
 //! version `0x45`, what `personal_sign`, ethers' `signMessage` and web3's
 //! `accounts.sign` do. Tron uses `"\x19TRON Signed Message:\n"` in the same
-//! way ([`tron_message_hash`]), as TronWeb's `signMessageV2` and TronLink do.
+//! way (`tron_message_hash`), as TronWeb's `signMessageV2` and TronLink do.
 //! EIP-191 version `0x00`, data for an intended validator, is
 //! [`validator_data_hash`]; TronWeb's legacy `trx.sign` of a hex string is
-//! [`tron_message_hash_v1`].
+//! `tron_message_hash_v1`.
 //!
 //! The signature is 65 bytes, `r || s || v` ([`MessageSignature`]), with
 //! `v = 27 + recovery id`, usually shown as `0x`-prefixed hex. Signing uses
@@ -20,7 +20,7 @@
 //! signatures ethers, web3, eth-account and TronWeb give.
 //!
 //! The verifier recovers the signer's address and compares it with the one
-//! expected ([`verify_message`], [`verify_tron_message`]). On input, `v` may
+//! expected (`verify_message`, `verify_tron_message`). On input, `v` may
 //! be 27 or 28 or the bare recovery id (0 or 1), as geth's
 //! `personal_ecRecover` and ethers accept them (and 29, 30, 2 or 3 for the
 //! recovery ids that RFC 6979 essentially never produces). Like geth's
@@ -39,13 +39,13 @@
 //! field by field with a [`StructHasher`]; the caller writes the type's
 //! encoded form (`Mail(Person from,Person to,string contents)Person(...)`).
 //!
-//! With `serde`, [`TypedData`] reads the JSON form `eth_signTypedData_v4`
+//! With `serde`, `TypedData` reads the JSON form `eth_signTypedData_v4`
 //! takes (`types`, `primaryType`, `domain`, `message`) and does the whole
 //! encoding: dependent types, arrays, nested structs, every atomic type. Its
-//! [`Dialect::Tip712`] reads Tron's form: `T...` (or `41...` hex) addresses
+//! `Dialect::Tip712` reads Tron's form: `T...` (or `41...` hex) addresses
 //! and the `trcToken` type.
 //!
-//! Everything but [`TypedData`] works without allocating; messages are
+//! Everything but `TypedData` works without allocating; messages are
 //! hashed as a stream, so their length is not limited.
 //!
 #![cfg_attr(feature = "evm", doc = "```")]
@@ -135,7 +135,7 @@ pub fn tron_message_hash(message: &[u8]) -> [u8; 32] {
 
 /// The digest of TronWeb's legacy message signatures (`trx.sign` and
 /// `trx.verifyMessage` of a hex string, deprecated for
-/// [`tron_message_hash`]): the keccak-256 of [`TRON_V1_HEADER`] and the
+/// `tron_message_hash`): the keccak-256 of [`TRON_V1_HEADER`] and the
 /// message, whatever its length. `message` is the decoded bytes of the hex
 /// string TronWeb takes.
 #[cfg(feature = "tron")]
@@ -202,7 +202,7 @@ impl MessageSignature {
         (recid <= 3).then_some(MessageSignature { r, s, recid })
     }
 
-    /// Signs a digest (from [`message_hash`], [`typed_data_hash`] or any
+    /// Signs a digest (from `message_hash`, [`typed_data_hash`] or any
     /// other) with RFC 6979 and low `s`.
     pub fn sign_hash(key: &SecpPrivateKey, hash: &[u8; 32]) -> Self {
         let (r, s, recid) = key.sign_recoverable(hash);
@@ -442,7 +442,7 @@ pub fn verify_message(address: &str, signature: &str, message: &[u8]) -> Result<
 
 /// Verifies a signature of any digest (an Ethereum message's, typed
 /// data's...) against a `0x` address. Results and errors are those of
-/// [`verify_message`].
+/// `verify_message`.
 #[cfg(feature = "evm")]
 pub fn verify_hash(address: &str, signature: &MessageSignature, hash: &[u8; 32]) -> Result<bool> {
     let address = parse_hex_address(address, true)?;
@@ -458,7 +458,7 @@ pub fn sign_tron_message(key: &SecpPrivateKey, message: &[u8]) -> MessageSignatu
 /// Verifies a hex Tron signed message (`signMessageV2`) against a `T...`
 /// address, as TronWeb's `verifyMessageV2` followed by a comparison.
 ///
-/// Errors are those of [`verify_message`], with the address errors of
+/// Errors are those of `verify_message`, with the address errors of
 /// [`tron::address_from_str`](crate::tron::address_from_str).
 #[cfg(feature = "tron")]
 pub fn verify_tron_message(address: &str, signature: &str, message: &[u8]) -> Result<bool> {

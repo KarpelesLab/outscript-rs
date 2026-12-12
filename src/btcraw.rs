@@ -523,7 +523,7 @@ impl<'a> RawTx<'a> {
     /// The preimage is BIP-143's, extended by CHIP-2022-02-CashTokens:
     ///
     /// - if `utxo.script` (the spent output's whole script field, as
-    ///   [`BtcTxOutput::script`](crate::btctx::BtcTxOutput::script) holds
+    ///   `BtcTxOutput::script` holds
     ///   it) starts with a token prefix, the prefix is signed right before
     ///   the scriptCode, whatever the hash type ([`Error::CashToken`] if the
     ///   prefix is invalid); the scriptCode itself never includes it;
