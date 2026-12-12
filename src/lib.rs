@@ -5,6 +5,7 @@
 //! and compatible chains), and other blockchains such as Litecoin, Dogecoin,
 //! Namecoin, Monacoin, Electraproto, Dash, Bitcoin Cash, Zcash, Tron, Massa,
 //! Solana, Cardano, Stellar, the XRP Ledger, Kaspa and the Cosmos SDK chains.
+//! Solana, Cardano, Stellar, the XRP Ledger, Sui and Aptos.
 //!
 //! This is a Rust port of the Go library `github.com/KarpelesLab/outscript`. All
 //! cryptography is provided by the `purecrypto` crate.
@@ -105,10 +106,23 @@
 //!   protobuf transactions (`MsgSend`, staking, rewards, IBC `MsgTransfer`,
 //!   any other message as `Any`) in `SIGN_MODE_DIRECT` and
 //!   `SIGN_MODE_LEGACY_AMINO_JSON`. Implies `secp256k1`.
+//! - `sui`: the `sui` module — addresses (BLAKE2b-256 of a scheme flag and
+//!   a key), SIP-15 `suiprivkey` keys and their SLIP-10 derivation, intent
+//!   signing of transactions and personal messages, transaction digests,
+//!   and (with `alloc`) BCS `TransactionData` with programmable
+//!   transactions. Implies `ed25519` (secp256k1 keys sign too when
+//!   `secp256k1` is on).
+//! - `aptos`: the `aptos` module — AIP-40 addresses, ed25519 keys with
+//!   their SLIP-10 derivation and AIP-80 strings, signing messages and
+//!   transaction hashes, and (with `alloc`) BCS `RawTransaction` and
+//!   `SignedTransaction` with entry-function payloads (APT, fungible asset
+//!   and coin transfers). Implies `ed25519`.
 //! - `cryptonote`: what the CryptoNote family shares (the `cryptonote`
 //!   module) — Keccak hashing to scalars and points, one-time key derivation,
 //!   key images, the varint, the block-wise base58 and the address framing.
 //!   Implies `ed25519`.
+//! - `bcs` comes with either of the two: BCS (Binary Canonical
+//!   Serialization), strict decoding included, and Move type tags.
 //! - `secp256k1` / `ed25519`: the raw [`crypto`] helpers and the matching
 //!   [`PubKey`] variant, without any chain.
 //!
@@ -143,7 +157,7 @@
 //!
 //! Without a feature of their own: [`bip44`] (BIP-44/49/84/86 and CIP-1852
 //! paths, SLIP-44 coin types) is always built, and `slip10` (SLIP-10 Ed25519
-//! derivation, the Solana/Stellar/Sui wallet keys) comes with `ed25519`.
+//! derivation, the Solana/Stellar/Sui/Aptos wallet keys) comes with `ed25519`.
 //!
 //! The runtime environment is selected separately:
 //!
@@ -191,6 +205,8 @@
 //!   EIP-712/TIP-712 typed-data digests;
 //! - `cryptonote` (hashing to scalars and points, key derivation, key images,
 //!   signatures, varint, base58 and address framing);
+//! - `sui` and `aptos` addresses, keys, signing digests and transaction
+//!   hashes, and `bcs` encoding into caller buffers;
 //! - `solana` keys, program-derived addresses and compact-u16; `evmabi`
 //!   selectors, words and ERC-20 calldata; the 256-bit `U256` and `I256`;
 //!   `BtcAmount` parsing/formatting; `block_reward` and `cumulative_reward`;
@@ -222,10 +238,10 @@ pub mod address;
 pub mod aptos;
 pub mod base58;
 pub mod base64;
-#[cfg(any(feature = "sui", feature = "aptos"))]
-pub mod bcs;
 #[cfg(feature = "bbqr")]
 pub mod bbqr;
+#[cfg(any(feature = "sui", feature = "aptos"))]
+pub mod bcs;
 #[cfg(feature = "bcur")]
 pub mod bcur;
 pub mod bech32;

@@ -39,6 +39,8 @@ All cryptography is provided by the pure-Rust
 | XRP Ledger | classic `r...` and X-addresses (`X...` / `T...`, with destination tags) | `xrp::XrpTx` (Payment, TrustSet, AccountSet; XRP, issued currencies and MPTs; single and multi-signing) |
 | Kaspa | `kaspa:` (and `kaspatest:`, `kaspasim:`, `kaspadev:`): P2PK (Schnorr), P2PK-ECDSA, P2SH | `kaspa::TxRef` (heap-free) and `kaspa::KaspaTx`: versions 0 and 1, ids, hashes, every sighash type, P2PK signing |
 | Cosmos SDK (Cosmos Hub, Osmosis, Noble, Celestia, dYdX, Injective, Ethermint chains, ...) | bech32 accounts under any prefix (`cosmos1...`, `osmo1...`, `noble1...`, `inj1...`) and validators (`cosmosvaloper1...`); secp256k1 and Ethermint (EVM address) keys | `cosmos::Tx` (protobuf `TxRaw`; MsgSend, MsgDelegate, MsgUndelegate, MsgWithdrawDelegatorReward, IBC MsgTransfer, any other message as `Any`; `SIGN_MODE_DIRECT` and `SIGN_MODE_LEGACY_AMINO_JSON`) |
+| Sui | `0x` + 64 hex (BLAKE2b-256 of scheme flag and key), `suiprivkey1...` keys | `sui::tx::TransactionData` (programmable transactions: SUI and object transfers, coin splits and merges, Move calls; intent signing, digests) |
+| Aptos | AIP-40 `0x` addresses (short form for `0x0`..`0xf`), `ed25519-priv-0x...` keys | `aptos::tx::RawTransaction` / `SignedTransaction` (entry functions: APT, fungible asset and coin transfers; signing, hashes) |
 
 Segwit addresses use the prefix (human-readable part) of their network:
 
@@ -443,7 +445,7 @@ let watch_only = d.to_public().unwrap(); // xprv/WIF keys become xpub/hex keys
 `bip44` builds the standard paths (`Bip44Path::bip44`/`bip49`/`bip84`/`bip86`
 and Cardano's `cip1852`) with the SLIP-44 coin types (`bip44::coin`,
 `bip44::coin_type("litecoin")`). `slip10` derives Ed25519 keys the way
-Solana, Stellar and Sui wallets do (SLIP-10, hardened only), and `bip85`
+Solana, Stellar, Sui and Aptos wallets do (SLIP-10, hardened only), and `bip85`
 (with `bip32`) derives child BIP-39 mnemonics, WIF keys, xprvs and hex
 entropy from one root key, plus the SHAKE256 DRNG. None of it needs a heap.
 
@@ -998,6 +1000,70 @@ original. A signer info in `SIGN_MODE_LEGACY_AMINO_JSON` (Ledger) signs the
 sorted amino JSON `StdSignDoc` instead of the protobuf `SignDoc`. The tests
 check real Cosmos Hub, Noble, Osmosis, Injective and Dymension transactions
 (round trip, hash and signature, in both sign modes) and the cosmjs fixtures.
+### Sui transactions
+
+A Sui address is the BLAKE2b-256 of a signature-scheme flag (0 for ed25519, 1
+for secp256k1, 2 for secp256r1) and the public key. `sui::PrivateKey` reads and
+writes the SIP-15 `suiprivkey1...` strings, and `sui::derive_ed25519_key`
+derives the wallet key `m/44'/784'/account'/0'/0'` from a BIP-39 seed; both run
+without `alloc`. A transaction is signed by the BLAKE2b-256 of the intent
+`[0, 0, 0]` and its BCS, a personal message by that of `[3, 0, 0]` and the
+message as a BCS byte vector; the serialized signature is `flag || signature
+|| public key`, and the transaction digest (its id) is the base58 of the
+BLAKE2b-256 of `"TransactionData::" || bcs`. With `alloc`, `sui::tx` encodes
+and decodes `TransactionData` V1 byte for byte: programmable transactions with
+pure, owned, shared and receiving inputs and every command, gas data and
+expirations.
+
+```rust
+use outscript::sui::{Address, Digest, PrivateKey, tx::*};
+
+let key: PrivateKey = "suiprivkey1qrwsjvr6gwaxmsvxk4cfun99ra8uwxg3c9pl0nhle7xxpe4s80y05ctazer".parse()?;
+let sender = key.address()?;
+// send 1 SUI (10^9 MIST) out of the gas coin: SplitCoins then TransferObjects
+let ptb = ProgrammableTransaction::transfer_sui("0xbad".parse()?, 1_000_000_000);
+let gas_coin = ObjectRef::new(coin_id, coin_version, coin_digest);
+let tx = TransactionData::new(sender, ptb, GasData::new(vec![gas_coin], sender, gas_price, 5_000_000));
+
+let sig = tx.sign(&key)?;
+let tx_bytes = tx.to_base64();   // with sig.to_string() (base64), for executeTransaction
+let digest = tx.digest();        // base58, the transaction id
+```
+
+Secp256k1 keys sign too (ECDSA over the SHA-256 of the intent digest) when the
+`secp256k1` curve is built; system transactions fail to decode with
+`Error::UnsupportedTxType`.
+
+### Aptos transactions
+
+An Aptos ed25519 account's address is its authentication key, the SHA3-256 of
+`public key || 0x00` (or, for a `SingleKey` account, of the BCS
+`AnyPublicKey` and `0x02`), written as AIP-40 asks: in full, except `0x0` to
+`0xf`. `aptos::PrivateKey` reads and writes AIP-80's `ed25519-priv-0x...`, and
+`aptos::derive_ed25519_key` derives `m/44'/637'/account'/0'/0'`. A raw
+transaction is signed over `SHA3-256("APTOS::RawTransaction") || bcs`, and a
+signed transaction's hash is `SHA3-256(SHA3-256("APTOS::Transaction") || 0x00
+|| bcs)`; both run without `alloc`. With `alloc`, `aptos::tx` builds, signs and
+decodes `RawTransaction` and `SignedTransaction` with entry-function payloads.
+
+```rust
+use outscript::aptos::{AccountAddress, MAINNET_CHAIN_ID, PrivateKey, tx::*};
+
+let key: PrivateKey = "ed25519-priv-0xc5338cd251c22daa8c9c9cc94f498cc8a5c7e1d2e75287a5dda91096fe64efa5".parse()?;
+let to: AccountAddress = "0x3c5109e7507a425092d068249e80a666a26e854938c55b12ea7f518f5b224daf".parse()?;
+
+// APT (0x1::aptos_account::transfer), or a fungible asset such as USDC by its metadata address
+let payload = EntryFunction::apt_transfer(to, 1_000_000);
+let payload = EntryFunction::fungible_asset_transfer(usdc_metadata, to, 2_500_000);
+
+let raw = RawTransaction::new(key.address(), sequence_number, payload.into(), 2_000, 100, expiration_secs, MAINNET_CHAIN_ID);
+let signed = raw.sign(&key);
+let body = signed.to_bcs();  // POST /v1/transactions, application/x.aptos.signed_transaction+bcs
+let hash = signed.hash();
+```
+
+Scripts, multisig and orderless payloads, and multi-agent, fee-payer and
+multi-key authenticators fail to decode with an error.
 
 ### Payment URIs
 
@@ -1148,6 +1214,8 @@ from `purecrypto`. All chains are enabled by default.
 | `xrp` | `xrp`: classic and X-addresses, family seeds and keys, signing, amounts (XRP, issued currencies, MPTs), and with `alloc` `XrpTx` (Payment, TrustSet, AccountSet: binary codec, signing, multi-signing, ids; with `serde` the `tx_json` form) | `secp256k1`, `ed25519` |
 | `kaspa` | `kaspa`: addresses and their scripts, Schnorr and ECDSA keys, transaction ids, hashes and sighashes (versions 0 and 1), P2PK and P2PK-ECDSA signing and verification, without a heap; with `alloc` `KaspaTx` (hashing serialization; with `serde` the RPC JSON form) | `secp256k1` |
 | `cosmos` | `cosmos`: bech32 account and validator addresses of secp256k1 and Ethermint keys, `SignDoc` digests, signing and transaction hashes, and with `alloc` `cosmos::Tx` (protobuf `TxBody`/`AuthInfo`/`TxRaw`, bank, staking, distribution and IBC transfer messages, parsing, `SIGN_MODE_DIRECT` and `SIGN_MODE_LEGACY_AMINO_JSON`) | `secp256k1` |
+| `sui` | `sui`: addresses, `suiprivkey` keys and their derivation, intent signing (transactions and personal messages), digests, and with `alloc` BCS `TransactionData` (`sui::tx`); with it, `bcs` | `ed25519` |
+| `aptos` | `aptos`: AIP-40 addresses, keys (derivation, AIP-80), signing messages, transaction hashes, and with `alloc` BCS `RawTransaction`/`SignedTransaction` (`aptos::tx`); with it, `bcs` | `ed25519` |
 
 The transports are features too, independent of any chain and enabled by
 default:
@@ -1262,6 +1330,9 @@ Without `alloc` you still get:
   single-part URs; `bbqr` headers, `encode_part_to_slice` /
   `decode_part_to_slice`, and `deflate_to_slice` / `inflate_to_slice`. The
   fountain code and the splitting and joining of whole files need `alloc`.
+- **Sui and Aptos** — addresses, keys and their derivation, signatures,
+  Sui digests and Aptos transaction hashes, and BCS encoding into caller
+  buffers (`bcs::SliceEncoder`) with strict decoding (`bcs::Reader`).
 - **BIP-39** — mnemonics written into a caller buffer, read back into a
   fixed-size `Entropy`, validated, and stretched into the seed.
 
