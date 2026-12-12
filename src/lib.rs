@@ -154,7 +154,7 @@
 //!   (deterministic entropy: BIP-39 mnemonics, WIF, xprv and hex from one
 //!   root key, and the SHAKE256 DRNG). With `alloc` and `bitcoin`, also
 //!   `descriptor`: BIP-380 output script descriptors, with BIP-390
-//!   `musig()` keys (no miniscript).
+//!   `musig()` keys, BIP-379 miniscript and BIP-392 `sp()` descriptors.
 //!
 //! With `alloc`, `uri` parses and builds payment request URIs, each scheme
 //! with its chain: BIP-21/BIP-321 (`bitcoin`), EIP-681 (`evm`), ZIP-321

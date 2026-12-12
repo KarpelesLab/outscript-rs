@@ -429,7 +429,16 @@ derives BIP-380 descriptors: `pk`, `pkh`, `wpkh`, `sh`, `wsh`, `multi`,
 (leaves: `pk`, `pkh`, `multi_a`, `sortedmulti_a`), keys with origins, `/*`
 ranges, BIP-389 `/<0;1>` multipath steps and BIP-390 `musig(...)` keys (with
 `/NUM/*` derivation from the aggregate), with the descriptor checksum.
-Miniscript is not supported: its fragments are rejected with an error.
+BIP-379 miniscript is supported inside `wsh()` and in `tr()` leaves: parsed,
+type-checked with Bitcoin Core's sanity rules, compiled to script and
+satisfied (`Descriptor::finalize_psbt_input` builds the witness from a PSBT's
+signatures, preimages and timelocks). BIP-392 `sp(...)` descriptors give the
+silent-payment scan and spend keys and the `sp1` address instead of a script.
+`Descriptor::update_psbt_input` / `update_psbt_output` fill a PSBT from a
+descriptor (BIP-32 and taproot derivations, scripts, and the BIP-373 MuSig2
+participants); signers that keep their own secret nonces take part in MuSig2
+through the `Musig2Signer` trait, and the finalizer aggregates the partial
+signatures.
 
 ```rust
 use outscript::descriptor::Descriptor;
