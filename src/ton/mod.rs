@@ -66,6 +66,7 @@ pub mod message;
 pub mod mnemonic;
 #[cfg(feature = "alloc")]
 pub mod wallet;
+pub mod wallet_address;
 
 #[cfg(test)]
 mod tests;
