@@ -37,6 +37,7 @@ All cryptography is provided by the pure-Rust
 | Monero | standard, integrated and subaddresses (mainnet, testnet, stagenet) | `monero::Transaction`, `monero::TransactionBuilder` (RingCT, CLSAG, Bulletproofs+) |
 | Zano | standard, integrated and auditable | `zano::Transaction`, offline signing of wallet-prepared transactions |
 | XRP Ledger | classic `r...` and X-addresses (`X...` / `T...`, with destination tags) | `xrp::XrpTx` (Payment, TrustSet, AccountSet; XRP, issued currencies and MPTs; single and multi-signing) |
+| Kaspa | `kaspa:` (and `kaspatest:`, `kaspasim:`, `kaspadev:`): P2PK (Schnorr), P2PK-ECDSA, P2SH | `kaspa::TxRef` (heap-free) and `kaspa::KaspaTx`: versions 0 and 1, ids, hashes, every sighash type, P2PK signing |
 
 Segwit addresses use the prefix (human-readable part) of their network:
 
@@ -893,6 +894,55 @@ shares), offers, sequence bumps and reserve sponsorship; preconditions may be
 time bounds or V2. Soroban transactions and other operation types fail to decode
 with `Error::UnsupportedField`, never silently.
 
+### Kaspa
+
+The `kaspa` module follows rusty-kaspa. Addresses are its CashAddr-like
+bech32 variant (`kaspa:qp...`): the version byte (0 for a Schnorr x-only
+key, 1 for a compressed ECDSA key, 8 for a script hash) and the payload,
+with CashAddr's 40-bit polymod over the prefix. `KaspaAddress::script` gives
+the script it stands for (`OP_DATA_32 <x> OP_CHECKSIG`,
+`OP_DATA_33 <key> OP_CHECKSIGECDSA`, `OP_BLAKE2B OP_DATA_32 <hash> OP_EQUAL`)
+and `KaspaAddress::from_script` goes back.
+
+`kaspa::TxRef` borrows a transaction's parts and needs no heap: its hashing
+serialization, its id (a BLAKE2b keyed with `TransactionID` for version 0,
+a keyed BLAKE3 of the payload digest and the rest from version 1), its hash
+(with signature scripts and the storage mass), the Schnorr and ECDSA
+signature hashes for all six hash types (with the `SigHashReusedValues`
+cache shared across inputs), and P2PK signing and verification.
+
+```rust
+use outscript::crypto::secp256k1::SecpPrivateKey;
+use outscript::kaspa::{self, KaspaInput, KaspaOutput, KaspaTx, KaspaUtxo, Outpoint, Prefix,
+    ScriptPublicKey, SigHashType};
+
+let key = SecpPrivateKey::from_bytes(&[7u8; 32])?;
+let me = kaspa::p2pk_address(Prefix::Mainnet, &key);
+let to: kaspa::KaspaAddress =
+    "kaspa:qpauqsvk7yf9unexwmxsnmg547mhyga37csh0kj53q6xxgl24ydxjsgzthw5j".parse()?;
+
+// spend 2 KAS held by `me`: 1.5 KAS to `to`, the rest back minus the fee
+let utxos = vec![KaspaUtxo::new(200_000_000, ScriptPublicKey::from_address(&me))];
+let mut tx = KaspaTx::new(
+    0,
+    vec![KaspaInput::new(Outpoint::new([0x11; 32], 0))],
+    vec![
+        KaspaOutput::new(150_000_000, ScriptPublicKey::from_address(&to)),
+        KaspaOutput::new(49_990_000, ScriptPublicKey::from_address(&me)),
+    ],
+);
+tx.sign(&utxos, &key, SigHashType::ALL)?;
+tx.verify(&utxos)?;
+let id = tx.id();
+let json = tx.to_json(); // rusty-kaspa's RpcTransaction form, for submitTransaction
+```
+
+Version 1 transactions (the covenants hard fork) commit to a compute budget
+per input instead of a signature operation count, and their outputs may
+carry a covenant binding; both versions are covered. `KaspaTx::from_json`
+also reads the protowire form REST indexers relay. Only P2PK and P2PK-ECDSA
+inputs are signed; P2SH spends need their redeem script built by hand.
+
 ### Payment URIs
 
 The `uri` module (with `alloc`) reads and writes the payment links wallets
@@ -1040,6 +1090,7 @@ from `purecrypto`. All chains are enabled by default.
 | `monero` | `monero`: addresses, keys, mnemonic seeds (12 languages), scanning over the whole chain history, CLSAG, fee estimates, and with `alloc` transactions, verification of every signature and range-proof type, Bulletproofs+, decoy selection and transaction building | `ed25519` |
 | `zano` | `zano`: addresses, wallet keys, scanning, and with `alloc` transactions of every mainnet era, full transaction verification (incl. assets and PoS proofs), proofs and offline signing | `ed25519` |
 | `xrp` | `xrp`: classic and X-addresses, family seeds and keys, signing, amounts (XRP, issued currencies, MPTs), and with `alloc` `XrpTx` (Payment, TrustSet, AccountSet: binary codec, signing, multi-signing, ids; with `serde` the `tx_json` form) | `secp256k1`, `ed25519` |
+| `kaspa` | `kaspa`: addresses and their scripts, Schnorr and ECDSA keys, transaction ids, hashes and sighashes (versions 0 and 1), P2PK and P2PK-ECDSA signing and verification, without a heap; with `alloc` `KaspaTx` (hashing serialization; with `serde` the RPC JSON form) | `secp256k1` |
 
 The transports are features too, independent of any chain and enabled by
 default:
