@@ -598,8 +598,13 @@ let data = tx.to_bytes().unwrap();      // starts with 0x81
 ### Cardano transactions
 
 Builds Shelley/Conway-era transactions: a CBOR-encoded body (inputs, outputs,
-fee, optional TTL), ADA and native-asset outputs, and Ed25519 vkey witnesses.
-The transaction id and signing digest are `blake2b-256` of the transaction body.
+fee, optional TTL and validity start), ADA and native-asset outputs, staking and
+governance certificates, reward withdrawals, minting under native script
+policies, transaction metadata (with its auxiliary data hash), required signers,
+and Ed25519 vkey witnesses. The transaction id and signing digest are
+`blake2b-256` of the transaction body. `CardanoTx::from_bytes` parses those
+fields out of any transaction and keeps the original bytes, so the id and every
+field it does not model (Plutus scripts, collateral, votes, ...) are preserved.
 
 ```rust
 use outscript::{CardanoTx, CardanoInput, CardanoOutput, parse_cardano_address};
@@ -618,6 +623,47 @@ tx.sign(&[seed]).unwrap();
 
 let data = tx.to_bytes().unwrap(); // CBOR transaction
 let txid = tx.hash().unwrap();           // blake2b-256 of the body
+```
+
+Staking: register the stake key, delegate to a pool and the vote to a DRep (or
+always abstain), signed by the payment and the stake keys; withdraw rewards
+later.
+
+```rust
+use outscript::{CardanoCertificate, CardanoCredential, CardanoDrep, CardanoWithdrawal};
+
+let credential = CardanoCredential::KeyHash(cardano_key_hash(&stake_pub));
+let mut tx = CardanoTx::new(inputs, outputs, fee)
+    .with_certificate(CardanoCertificate::Registration { credential, deposit: 2_000_000 })
+    .with_certificate(CardanoCertificate::StakeDelegation { credential, pool: pool_id })
+    .with_certificate(CardanoCertificate::VoteDelegation {
+        credential,
+        drep: CardanoDrep::AlwaysAbstain,
+    });
+tx.sign(&[payment_seed, stake_seed]).unwrap();
+
+let reward = parse_cardano_address("stake1...").unwrap();
+let tx = CardanoTx::new(inputs, outputs, fee)
+    .with_withdrawal(CardanoWithdrawal::new(reward.bytes(), rewards_balance));
+```
+
+Minting with a native script policy, and metadata:
+
+```rust
+use outscript::{CardanoMetadatum, CardanoMint, CardanoNativeScript};
+
+let policy = CardanoNativeScript::All(vec![
+    CardanoNativeScript::PubKey(cardano_key_hash(&policy_pub)),
+    CardanoNativeScript::InvalidHereafter(160_000_000),
+]);
+let tx = CardanoTx::new(inputs, outputs, fee)
+    .with_ttl(150_000_000)
+    .with_mint(CardanoMint::new(policy.hash(), *b"Token", 1)) // negative burns
+    .with_native_script(policy)
+    .with_metadata(674, CardanoMetadatum::Map(vec![(
+        CardanoMetadatum::text("msg"),
+        CardanoMetadatum::List(vec![CardanoMetadatum::text("hello")]),
+    )]));
 ```
 
 Cardano HD wallets (CIP-1852) use BIP32-Ed25519 *extended* keys, which store an

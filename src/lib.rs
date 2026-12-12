@@ -391,8 +391,9 @@ pub use cardano::{
 };
 #[cfg(all(feature = "alloc", feature = "cardano"))]
 pub use cardanotx::{
-    CardanoAsset, CardanoInput, CardanoOutput, CardanoParsed, CardanoSigner, CardanoTx,
-    CardanoVkeyWitness,
+    CardanoAnchor, CardanoAsset, CardanoCertificate, CardanoCredential, CardanoDrep, CardanoInput,
+    CardanoMetadatum, CardanoMint, CardanoNativeScript, CardanoOutput, CardanoParsed,
+    CardanoSigner, CardanoTx, CardanoVkeyWitness, CardanoWithdrawal,
 };
 #[cfg(all(feature = "alloc", feature = "evm"))]
 pub use evmabi::{AbiBuffer, AbiValue, evm_call};

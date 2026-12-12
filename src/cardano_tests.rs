@@ -130,6 +130,7 @@ fn sample_tx() -> CardanoTx {
         ttl: 41_000_000,
         witnesses: vec![],
         parsed: None,
+        ..CardanoTx::default()
     }
 }
 
@@ -208,6 +209,7 @@ fn cardano_tx_multiasset() {
         ttl: 0,
         witnesses: vec![],
         parsed: None,
+        ..CardanoTx::default()
     };
     let enc = tx.to_bytes().unwrap();
     let decoded = CardanoTx::from_bytes(&enc).unwrap();
@@ -249,6 +251,7 @@ fn cardano_asset_amount_overflow() {
         ttl: 0,
         witnesses: vec![],
         parsed: None,
+        ..CardanoTx::default()
     };
     assert!(tx.to_bytes().is_err());
     assert!(tx.body_bytes().is_err());
@@ -542,7 +545,12 @@ fn cardano_parsed_tx_keeps_original_body() {
     let parsed = tx.parsed.as_ref().unwrap();
     assert_eq!(parsed.body(), &body[..]);
     // what the fields do not show
-    assert_eq!(parsed.extra_body_keys(), &[8, 5]);
+    // withdrawals (5) and the validity start (8) are modelled, the metadata
+    // too, but there is no auxiliary data hash for it
+    assert!(parsed.extra_body_keys().is_empty());
+    assert_eq!(tx.validity_start, Some(0x0200_0000));
+    assert_eq!(tx.withdrawals[0].amount, 5_000_000);
+    assert_eq!(tx.native_scripts.len(), 1);
     assert!(parsed.has_extra_witnesses());
 
     // the id is the hash of the bytes that were given
