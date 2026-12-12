@@ -108,9 +108,12 @@ bbqr = ["dep:compcol"]
 # run on purecrypto's HMAC, so the salt streams in without a buffer.
 bip39 = []
 # BIP-32 hierarchical deterministic keys on secp256k1: xprv/xpub (and SLIP-132
-# versions) with their derivation, serialization and derivation paths.
+# versions) with their derivation, serialization and derivation paths, and
+# BIP-85 deterministic entropy (`bip85`) from a root key.
 # With `alloc` and `bitcoin`, also the `descriptor` module (BIP-380 output
 # script descriptors, which are built on extended keys).
+# (BIP-44 paths and SLIP-44 coin types, `bip44`, need no feature; SLIP-10
+# Ed25519 derivation, `slip10`, comes with `ed25519`.)
 bip32 = ["secp256k1"]
 
 # --- curves (enabled by the chains above; usable on their own for the raw

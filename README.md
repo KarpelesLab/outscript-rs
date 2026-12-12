@@ -347,6 +347,29 @@ println!("{d}"); // canonical form with its #checksum
 let watch_only = d.to_public().unwrap(); // xprv/WIF keys become xpub/hex keys
 ```
 
+### BIP-44 paths, SLIP-10 and BIP-85
+
+`bip44` builds the standard paths (`Bip44Path::bip44`/`bip49`/`bip84`/`bip86`
+and Cardano's `cip1852`) with the SLIP-44 coin types (`bip44::coin`,
+`bip44::coin_type("litecoin")`). `slip10` derives Ed25519 keys the way
+Solana, Stellar and Sui wallets do (SLIP-10, hardened only), and `bip85`
+(with `bip32`) derives child BIP-39 mnemonics, WIF keys, xprvs and hex
+entropy from one root key, plus the SHAKE256 DRNG. None of it needs a heap.
+
+```rust
+use outscript::{bip44, bip85, slip10::Ed25519ExtendedKey, solana::SolanaKey};
+
+let path = bip44::Bip44Path::bip84(bip44::coin::BITCOIN, 0, 0, 5)?; // m/84'/0'/0'/0/5
+let key = master.derive_path(path)?;
+
+// Phantom/Solflare's first Solana account, m/44'/501'/0'/0'
+let sol = Ed25519ExtendedKey::from_seed(&seed[..])?.derive_path(bip44::solana_path(0)?)?;
+let address = SolanaKey(sol.public_key());
+
+let mut buf = [0u8; outscript::bip39::MAX_MNEMONIC_LEN];
+let child_words = bip85::bip39_mnemonic_to_slice(&master, Language::English, 12, 0, &mut buf)?;
+```
+
 ### Script verification
 
 The `btcscript` module (`bitcoin` + `alloc`) checks that an input's

@@ -106,8 +106,14 @@
 //!   and xpub, with any version bytes, including SLIP-132's ypub/zpub),
 //!   master keys from seeds, private and public child derivation, derivation
 //!   paths such as `m/84'/0'/0'/0/5`, fingerprints and the 78-byte and
-//!   base58check forms. Implies `secp256k1`. With `alloc` and `bitcoin`,
-//!   also `descriptor`: BIP-380 output script descriptors (no miniscript).
+//!   base58check forms. Implies `secp256k1`. With it comes `bip85`
+//!   (deterministic entropy: BIP-39 mnemonics, WIF, xprv and hex from one
+//!   root key, and the SHAKE256 DRNG). With `alloc` and `bitcoin`, also
+//!   `descriptor`: BIP-380 output script descriptors (no miniscript).
+//!
+//! Without a feature of their own: [`bip44`] (BIP-44/49/84/86 and CIP-1852
+//! paths, SLIP-44 coin types) is always built, and `slip10` (SLIP-10 Ed25519
+//! derivation, the Solana/Stellar/Sui wallet keys) comes with `ed25519`.
 //!
 //! The runtime environment is selected separately:
 //!
@@ -191,6 +197,9 @@ pub mod bech32;
 pub mod bip32;
 #[cfg(feature = "bip39")]
 pub mod bip39;
+pub mod bip44;
+#[cfg(feature = "bip32")]
+pub mod bip85;
 #[cfg(feature = "bitcoin")]
 pub mod btcguess;
 #[cfg(feature = "bitcoin")]
@@ -225,6 +234,8 @@ pub mod pushbytes;
 #[cfg(feature = "zcash-sapling")]
 pub mod sapling;
 pub mod script;
+#[cfg(feature = "ed25519")]
+pub mod slip10;
 #[cfg(feature = "solana")]
 pub mod solana;
 #[cfg(feature = "solana")]
