@@ -278,6 +278,35 @@ pub fn decode_to_slice<'s>(s: &'s str, out: &mut [u8]) -> Result<(&'s str, usize
     Ok((hrp, w.pos, variant))
 }
 
+/// Encodes a 5-bit `version` character followed by 8-bit `data`, as segwit
+/// addresses are laid out, without their program checks (Litecoin's MWEB
+/// addresses use it with a 66-byte payload).
+#[cfg(feature = "bitcoin")]
+pub(crate) fn encode_versioned_to_slice(
+    hrp: &str,
+    version: u8,
+    data: &[u8],
+    variant: Variant,
+    out: &mut [u8],
+) -> Result<usize, Error> {
+    bech32_encode_raw(hrp, Some(version), data, variant, out)
+}
+
+/// Decodes a string laid out as by [`encode_versioned_to_slice`]: returns
+/// the human-readable part (as written), the 5-bit version, the payload
+/// length written into `out` and the checksum variant.
+#[cfg(feature = "bitcoin")]
+pub(crate) fn decode_versioned_to_slice<'s>(
+    s: &'s str,
+    out: &mut [u8],
+) -> Result<(&'s str, u8, usize, Variant), Error> {
+    let (hrp, chars, variant) = bech32_parse(s)?;
+    let (&first, rest) = chars.split_first().ok_or(Error::EmptyPayload)?;
+    let mut w = SliceWriter { out, pos: 0 };
+    convert_bits(values(rest), 5, 8, false, |b| w.push(b))?;
+    Ok((hrp, charset_rev(first).unwrap_or(0), w.pos, variant))
+}
+
 // ----- segwit -----
 
 fn check_program(version: u8, len: usize) -> Result<(), Error> {

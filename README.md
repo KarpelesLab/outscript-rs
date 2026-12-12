@@ -124,7 +124,20 @@ let out = parse_tron_address("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t").unwrap();
 use outscript::parse_cardano_address;
 let out = parse_cardano_address("addr1vx2fxv2umyhttkxyxp8...").unwrap();
 let raw = out.bytes(); // raw address bytes (header + credentials), for a tx output
+
+// TON, Cosmos SDK (the network names the chain: cosmos, osmosis, noble,
+// injective, ...), Sui and Aptos, Kaspa, Litecoin MWEB stealth addresses
+use outscript::{parse_cosmos_address, parse_kaspa_address, parse_move_address};
+use outscript::{parse_mweb_address, parse_ton_address};
+let out = parse_ton_address("auto", "UQAs9VlT6S776tq3...").unwrap(); // "ton" or "ton_bounceable"
+let out = parse_cosmos_address("auto", "osmo1qctsnew9...").unwrap(); // flags ["osmosis"]
+let out = parse_move_address("auto", "0x978c2139...").unwrap();      // "move": Sui or Aptos
+let out = parse_kaspa_address("kaspa", "kaspa:qpauqsvk...").unwrap(); // the script public key
+let out = parse_mweb_address("litecoin", "ltcmweb1qq20e...").unwrap(); // scan and spend keys
 ```
+
+A key alone gives no TON address (it is a wallet contract's): `ton_v5r1`
+(mainnet) and `ton_v4r2` are the formats of a key's standard wallets.
 
 ### Bitcoin transactions
 

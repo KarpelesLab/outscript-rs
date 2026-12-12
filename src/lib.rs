@@ -381,10 +381,24 @@ mod hexstr;
 ))]
 mod sink;
 
+#[cfg(feature = "aptos")]
+pub use address::decode_aptos_address;
 #[cfg(feature = "bitcoin")]
 pub use address::decode_bitcoin_based_address;
+#[cfg(feature = "cosmos")]
+pub use address::decode_cosmos_address;
+#[cfg(feature = "kaspa")]
+pub use address::decode_kaspa_address;
+#[cfg(any(feature = "sui", feature = "aptos"))]
+pub use address::decode_move_address;
+#[cfg(feature = "bitcoin")]
+pub use address::decode_mweb_address;
 #[cfg(feature = "stellar")]
 pub use address::decode_stellar_address;
+#[cfg(feature = "sui")]
+pub use address::decode_sui_address;
+#[cfg(feature = "ton")]
+pub use address::decode_ton_address;
 #[cfg(feature = "xrp")]
 pub use address::decode_xrp_address;
 pub use address::{DecodedAddress, encode_address_to_slice, encode_base58_addr_to_slice};
@@ -426,10 +440,24 @@ pub use zcash::decode_zcash_address;
 
 #[cfg(feature = "alloc")]
 pub use address::encode_base58_addr;
+#[cfg(all(feature = "alloc", feature = "aptos"))]
+pub use address::parse_aptos_address;
 #[cfg(all(feature = "alloc", feature = "bitcoin"))]
 pub use address::parse_bitcoin_based_address;
+#[cfg(all(feature = "alloc", feature = "cosmos"))]
+pub use address::parse_cosmos_address;
+#[cfg(all(feature = "alloc", feature = "kaspa"))]
+pub use address::parse_kaspa_address;
+#[cfg(all(feature = "alloc", any(feature = "sui", feature = "aptos")))]
+pub use address::parse_move_address;
+#[cfg(all(feature = "alloc", feature = "bitcoin"))]
+pub use address::parse_mweb_address;
 #[cfg(all(feature = "alloc", feature = "stellar"))]
 pub use address::parse_stellar_address;
+#[cfg(all(feature = "alloc", feature = "sui"))]
+pub use address::parse_sui_address;
+#[cfg(all(feature = "alloc", feature = "ton"))]
+pub use address::parse_ton_address;
 #[cfg(all(feature = "alloc", feature = "xrp"))]
 pub use address::parse_xrp_address;
 #[cfg(all(feature = "alloc", feature = "evm"))]

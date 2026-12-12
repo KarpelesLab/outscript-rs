@@ -102,6 +102,26 @@ impl Out {
             // the Ed25519 key, without the multiplexed id
             #[cfg(feature = "stellar")]
             "stellar" | "stellar_muxed" if self.raw.len() >= 32 => Some(self.raw[..32].to_vec()),
+            // the account id, without the workchain
+            #[cfg(feature = "ton")]
+            "ton" | "ton_bounceable" | "ton_v4r2" | "ton_v5r1" if self.raw.len() == 33 => {
+                Some(self.raw[1..].to_vec())
+            }
+            #[cfg(feature = "cosmos")]
+            "cosmos" | "cosmos_eth" => Some(self.raw.clone()),
+            #[cfg(feature = "sui")]
+            "sui" => Some(self.raw.clone()),
+            #[cfg(feature = "aptos")]
+            "aptos" => Some(self.raw.clone()),
+            #[cfg(any(feature = "sui", feature = "aptos"))]
+            "move" => Some(self.raw.clone()),
+            // the key or script hash inside the script public key
+            #[cfg(feature = "kaspa")]
+            "kaspa" | "kaspa_ecdsa" | "kaspa_p2sh" => {
+                crate::kaspa::KaspaAddress::from_script(crate::kaspa::Prefix::Mainnet, 0, &self.raw)
+                    .ok()
+                    .map(|a| a.payload().to_vec())
+            }
             _ => None,
         }
     }

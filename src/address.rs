@@ -1,6 +1,6 @@
-//! Address parsing and encoding across Bitcoin-family, EVM, Tron, Massa,
-//! Solana, XRP Ledger and Stellar networks (port of `address.go`,
-//! `eip55.go`).
+//! Address parsing and encoding across Bitcoin-family (Litecoin MWEB
+//! included), EVM, Tron, Massa, Solana, XRP Ledger, Stellar, TON, Cosmos
+//! SDK, Sui, Aptos and Kaspa networks (port of `address.go`, `eip55.go`).
 
 pub use crate::Error;
 
@@ -24,8 +24,87 @@ use crate::out::Out;
 use crate::prelude::*;
 
 /// An upper bound on the length of any address [`encode_address_to_slice`]
-/// produces for a built-in format (a Cardano base address is the longest).
-pub const MAX_ADDRESS_LEN: usize = 108;
+/// produces for a built-in format (a Litecoin MWEB address, 121
+/// characters, is the longest).
+pub const MAX_ADDRESS_LEN: usize = 121;
+
+/// The bech32 prefix of Litecoin's MWEB stealth addresses.
+#[cfg(feature = "bitcoin")]
+const MWEB_HRP: &str = "ltcmweb";
+/// The bech32 prefix of MWEB stealth addresses on Litecoin's testnet (and
+/// regtest).
+#[cfg(feature = "bitcoin")]
+const MWEB_TEST_HRP: &str = "tmweb";
+
+#[cfg(any(feature = "evm", feature = "sui", feature = "aptos"))]
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+/// Copies `s` to the start of `out`, returning its length.
+#[cfg(any(feature = "ton", feature = "aptos"))]
+fn copy_out(s: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    out.get_mut(..s.len())
+        .ok_or(Error::BufferTooSmall)?
+        .copy_from_slice(s);
+    Ok(s.len())
+}
+
+/// Writes `0x` and the 64 lowercase hex digits of a 32-byte address.
+#[cfg(any(feature = "sui", feature = "aptos"))]
+fn hex_0x_to_slice(bytes: &[u8; 32], out: &mut [u8]) -> Result<usize, Error> {
+    let out = out.get_mut(..66).ok_or(Error::BufferTooSmall)?;
+    out[0] = b'0';
+    out[1] = b'x';
+    for (i, b) in bytes.iter().enumerate() {
+        out[2 + 2 * i] = HEX_DIGITS[(b >> 4) as usize];
+        out[3 + 2 * i] = HEX_DIGITS[(b & 15) as usize];
+    }
+    Ok(66)
+}
+
+/// The Cosmos SDK chains with a network name: (network, bech32 account
+/// prefix, whether its keys are Ethermint ones, `cosmos_eth`).
+#[cfg(feature = "cosmos")]
+static COSMOS_CHAINS: [(&str, &str, bool); 16] = [
+    ("cosmos", "cosmos", false),
+    ("osmosis", "osmo", false),
+    ("noble", "noble", false),
+    ("celestia", "celestia", false),
+    ("dydx", "dydx", false),
+    ("juno", "juno", false),
+    ("stargaze", "stars", false),
+    ("akash", "akash", false),
+    ("axelar", "axelar", false),
+    ("kava", "kava", false),
+    ("secret", "secret", false),
+    ("neutron", "neutron", false),
+    ("sei", "sei", false),
+    ("injective", "inj", true),
+    ("evmos", "evmos", true),
+    ("dymension", "dym", true),
+];
+
+/// The Cosmos SDK chain of a network name: its name, account prefix and
+/// whether its keys are Ethermint ones.
+#[cfg(feature = "cosmos")]
+pub(crate) fn cosmos_chain(network: &str) -> Option<(&'static str, &'static str, bool)> {
+    COSMOS_CHAINS
+        .iter()
+        .copied()
+        .find(|(n, _, _)| *n == network)
+}
+
+/// The Kaspa address prefix of a network name.
+#[cfg(feature = "kaspa")]
+fn kaspa_prefix(network: &str) -> Option<crate::kaspa::Prefix> {
+    use crate::kaspa::Prefix;
+    Some(match network {
+        "kaspa" => Prefix::Mainnet,
+        "kaspa-testnet" => Prefix::Testnet,
+        "kaspa-simnet" => Prefix::Simnet,
+        "kaspa-devnet" => Prefix::Devnet,
+        _ => return None,
+    })
+}
 
 /// base58check versions of P2PKH and P2SH addresses for a network.
 #[cfg(feature = "bitcoin")]
@@ -162,12 +241,31 @@ fn prefixed_base58check(prefix: &[u8], data: &[u8], out: &mut [u8]) -> Result<us
 /// `stellar` (an Ed25519 key) renders as a `G...` account id,
 /// `stellar_muxed` (the key and an 8-byte big-endian id) as a `M...`
 /// multiplexed account.
+///
+/// TON: `ton`, `ton_v4r2` and `ton_v5r1` (a workchain byte and the 32-byte
+/// account id) render as non-bounceable user-friendly addresses (`UQ...`
+/// on `ton`, `0Q...` on `ton-testnet`; `ton_v5r1` only on `ton`, as its
+/// wallet differs on the testnet), `ton_bounceable` as bounceable ones
+/// (`EQ...`, `kQ...`). Cosmos SDK: `cosmos` and `cosmos_eth` (the account
+/// bytes) render under the bech32 prefix of the chain `network` names (see
+/// `decode_cosmos_address`). Sui: `sui` as `0x` and 64 hex digits; Aptos:
+/// `aptos` in its AIP-40 form; `move` (either chain's) in the long form on
+/// `sui` or `aptos`. Kaspa: `kaspa`, `kaspa_ecdsa` and `kaspa_p2sh` (the
+/// script public key) on `kaspa`, `kaspa-testnet`, `kaspa-simnet` and
+/// `kaspa-devnet`. Litecoin MWEB: `mweb` (the scan and spend keys) as a
+/// `ltcmweb1...` stealth address on `litecoin`, `tmweb1...` on
+/// `litecoin-testnet`.
 #[cfg_attr(
     not(any(
         feature = "bitcoin",
         feature = "cardano",
         feature = "zcash",
-        feature = "xrp"
+        feature = "xrp",
+        feature = "ton",
+        feature = "cosmos",
+        feature = "sui",
+        feature = "aptos",
+        feature = "kaspa"
     )),
     allow(unused_variables)
 )]
@@ -242,6 +340,94 @@ pub fn encode_address_to_slice(
                 _ => return Err(Error::InvalidScript),
             };
             crate::stellar::StrKey::MuxedAccount { ed25519: key, id }.encode_to_slice(out)
+        }
+        // a workchain byte and the account id: the user-friendly form,
+        // non-bounceable (as wallets are shown) but for `ton_bounceable`
+        #[cfg(feature = "ton")]
+        "ton" | "ton_bounceable" | "ton_v4r2" | "ton_v5r1" => {
+            let address = match script {
+                [wc, hash @ ..] if hash.len() == 32 => {
+                    crate::ton::Address::new(*wc as i8, hash.try_into().expect("32 bytes"))
+                }
+                _ => return Err(Error::InvalidScript),
+            };
+            let testnet = match network {
+                "ton" => false,
+                // the v5r1 wallet id folds in the network: the testnet
+                // wallet of a key is another address
+                "ton-testnet" if base != "ton_v5r1" => true,
+                _ => return Err(Error::UnsupportedNetwork),
+            };
+            let friendly = address.to_friendly(base == "ton_bounceable", testnet);
+            let mut buf = [0u8; crate::ton::address::FRIENDLY_LEN];
+            copy_out(friendly.to_str(true, &mut buf).as_bytes(), out)
+        }
+        // the account bytes under the network's bech32 prefix
+        #[cfg(feature = "cosmos")]
+        "cosmos" | "cosmos_eth" => {
+            let (_, hrp, _) = cosmos_chain(network).ok_or(Error::UnsupportedNetwork)?;
+            crate::cosmos::Address::new(hrp, script)
+                .map_err(|_| Error::InvalidScript)?
+                .encode_to_slice(out)
+        }
+        // a 32-byte account address: `0x` and 64 hex digits
+        #[cfg(feature = "sui")]
+        "sui" => hex_0x_to_slice(script.try_into().map_err(|_| Error::InvalidScript)?, out),
+        // AIP-40: `0x0` to `0xf` in short form, any other in long form
+        #[cfg(feature = "aptos")]
+        "aptos" => {
+            let a =
+                crate::aptos::AccountAddress(script.try_into().map_err(|_| Error::InvalidScript)?);
+            if a.is_special() {
+                copy_out(&[b'0', b'x', HEX_DIGITS[a.0[31] as usize]], out)
+            } else {
+                hex_0x_to_slice(&a.0, out)
+            }
+        }
+        // a 32-byte address that could be either chain's
+        #[cfg(any(feature = "sui", feature = "aptos"))]
+        "move" => match network {
+            "sui" | "aptos" => {
+                hex_0x_to_slice(script.try_into().map_err(|_| Error::InvalidScript)?, out)
+            }
+            _ => Err(Error::UnsupportedNetwork),
+        },
+        // the script public key (version 0) of a standard address, which
+        // must be the format's own
+        #[cfg(feature = "kaspa")]
+        "kaspa" | "kaspa_ecdsa" | "kaspa_p2sh" => {
+            use crate::kaspa::{AddressVersion, KaspaAddress};
+            let prefix = kaspa_prefix(network).ok_or(Error::UnsupportedNetwork)?;
+            let a =
+                KaspaAddress::from_script(prefix, 0, script).map_err(|_| Error::InvalidScript)?;
+            let want = match base {
+                "kaspa" => AddressVersion::PubKey,
+                "kaspa_ecdsa" => AddressVersion::PubKeyEcdsa,
+                _ => AddressVersion::ScriptHash,
+            };
+            if a.version() != want {
+                return Err(Error::InvalidScript);
+            }
+            a.encode_to_slice(out)
+        }
+        // a Litecoin MWEB stealth address: the scan and spend keys
+        #[cfg(feature = "bitcoin")]
+        "mweb" => {
+            if script.len() != 66 {
+                return Err(Error::InvalidScript);
+            }
+            let hrp = match network {
+                "litecoin" => MWEB_HRP,
+                "litecoin-testnet" => MWEB_TEST_HRP,
+                _ => return Err(Error::UnsupportedNetwork),
+            };
+            Ok(bech32::encode_versioned_to_slice(
+                hrp,
+                0,
+                script,
+                bech32::Variant::Bech32,
+                out,
+            )?)
         }
         #[cfg(feature = "massa")]
         "massa_pubkey" => prefixed_base58check(b"P", script, out),
@@ -370,7 +556,7 @@ pub fn encode_cashaddr(script: &[u8], network: &str, token_aware: bool) -> Resul
 /// 42 bytes.
 #[cfg(feature = "evm")]
 pub fn eip55_to_slice(addr: &[u8], out: &mut [u8]) -> Option<usize> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
+    const HEX: &[u8; 16] = HEX_DIGITS;
     // The checksum takes one nibble of a 32-byte digest per hex digit, and an
     // EVM address is 20 bytes: nothing else has an EIP-55 form.
     if addr.len() != 20 {
@@ -447,8 +633,10 @@ pub fn encode_base58_addr(version: u8, buf: &[u8]) -> String {
 pub struct DecodedAddress {
     /// Format name, e.g. "p2pkh", "p2wsh", "eth", "cardano".
     pub format: &'static str,
-    /// The output script (for EVM, Tron, Massa, Solana and Cardano: the raw
-    /// address payload, as produced by [`generate_script`](crate::script::generate_script)).
+    /// The output script (for EVM, Tron, Massa, Solana, Cardano and the
+    /// other account-based chains: the raw address payload, as produced by
+    /// [`generate_script`](crate::script::generate_script); for Kaspa the
+    /// script public key; for a Litecoin MWEB address its two keys).
     pub script: ScriptBytes,
     /// The networks the address is valid on.
     pub networks: &'static [&'static str],
@@ -465,7 +653,11 @@ impl DecodedAddress {
             feature = "zcash",
             feature = "tron",
             feature = "xrp",
-            feature = "stellar"
+            feature = "stellar",
+            feature = "ton",
+            feature = "sui",
+            feature = "aptos",
+            feature = "kaspa"
         )),
         allow(dead_code)
     )]
@@ -930,6 +1122,284 @@ pub fn parse_stellar_address(address: &str) -> Result<Out, Error> {
     decode_stellar_address(address).map(Out::from)
 }
 
+/// Decodes a TON address for `network` (`ton`, `ton-testnet`, or
+/// `"auto"`), without allocating.
+///
+/// The script is the workchain (as a signed byte) and the 32-byte account
+/// id. A user-friendly address (`EQ...`, `UQ...`, base64 in either
+/// alphabet) carries its network, which must be `network`'s
+/// ([`Error::NetworkMismatch`] otherwise), and its bounce flag: a
+/// bounceable one is the `ton_bounceable` format, a non-bounceable one
+/// `ton`, so that the flag is kept when the address is rendered again. A
+/// raw address (`0:4f...`) has neither: it is the `ton` format, on both
+/// networks under `"auto"`, and the sender chooses whether its message
+/// bounces.
+///
+/// A key alone gives no TON address: the address is that of a wallet
+/// contract, which depends on the wallet version. The `ton_v4r2` and
+/// `ton_v5r1` formats of [`generate_script`](crate::script::generate_script)
+/// are those of the standard wallets.
+#[cfg(feature = "ton")]
+pub fn decode_ton_address(network: &str, address: &str) -> Result<DecodedAddress, Error> {
+    use crate::ton::{Address, FriendlyAddress, address::FRIENDLY_LEN};
+    let wanted = match network {
+        "auto" => None,
+        "ton" => Some(false),
+        "ton-testnet" => Some(true),
+        _ => return Err(Error::UnsupportedNetwork),
+    };
+    let (address, format, networks): (Address, _, &'static [&'static str]) =
+        if address.len() == FRIENDLY_LEN && !address.contains(':') {
+            let f = FriendlyAddress::parse(address)?;
+            if wanted.is_some_and(|test| test != f.testnet) {
+                return Err(Error::NetworkMismatch);
+            }
+            let format = if f.bounceable {
+                "ton_bounceable"
+            } else {
+                "ton"
+            };
+            let networks: &'static [&'static str] = if f.testnet {
+                &["ton-testnet"]
+            } else {
+                &["ton"]
+            };
+            (f.address, format, networks)
+        } else {
+            let a = Address::from_raw(address)?;
+            let networks: &'static [&'static str] = match wanted {
+                None => &["ton", "ton-testnet"],
+                Some(false) => &["ton"],
+                Some(true) => &["ton-testnet"],
+            };
+            (a, "ton", networks)
+        };
+    Ok(DecodedAddress::new(
+        format,
+        &[&[address.workchain as u8], &address.hash],
+        networks,
+    ))
+}
+
+/// Parses a TON address: see [`decode_ton_address`].
+#[cfg(all(feature = "alloc", feature = "ton"))]
+pub fn parse_ton_address(network: &str, address: &str) -> Result<Out, Error> {
+    decode_ton_address(network, address).map(Out::from)
+}
+
+/// Decodes a Cosmos SDK account address for `network`, without allocating:
+/// the `cosmos` format, whose script is the account bytes (20 for a key's
+/// account, 32 for module and contract accounts).
+///
+/// `network` names the chain, which gives the bech32 prefix: `cosmos`
+/// (`cosmos1...`), `osmosis` (`osmo`), `noble`, `celestia`, `dydx`, `juno`,
+/// `stargaze` (`stars`), `akash`, `axelar`, `kava`, `secret`, `neutron`,
+/// `sei`, `injective` (`inj`) and `evmos`; or `"auto"`, which finds the
+/// chain from the prefix. An address of another chain fails with
+/// [`Error::NetworkMismatch`], an unknown prefix (validator operator
+/// addresses included) with [`Error::UnsupportedNetwork`].
+///
+/// The address alone does not tell how its key makes it (a Cosmos or an
+/// Ethermint key: `cosmos` and `cosmos_eth` in
+/// [`generate_script`](crate::script::generate_script)); both render the
+/// same bytes under the chain's prefix.
+#[cfg(feature = "cosmos")]
+pub fn decode_cosmos_address(network: &str, address: &str) -> Result<DecodedAddress, Error> {
+    let wanted = match network {
+        "auto" => None,
+        n => Some(cosmos_chain(n).ok_or(Error::UnsupportedNetwork)?),
+    };
+    let a = crate::cosmos::Address::decode(address)?;
+    let chain = COSMOS_CHAINS
+        .iter()
+        .find(|(_, hrp, _)| *hrp == a.hrp())
+        .ok_or(Error::UnsupportedNetwork)?;
+    if wanted.is_some_and(|w| w.0 != chain.0) {
+        return Err(Error::NetworkMismatch);
+    }
+    let script = ScriptBytes::from_slice(a.bytes()).ok_or(Error::InvalidLength)?;
+    Ok(DecodedAddress {
+        format: "cosmos",
+        script,
+        networks: core::slice::from_ref(&chain.0),
+    })
+}
+
+/// Parses a Cosmos SDK account address: see [`decode_cosmos_address`].
+#[cfg(all(feature = "alloc", feature = "cosmos"))]
+pub fn parse_cosmos_address(network: &str, address: &str) -> Result<Out, Error> {
+    decode_cosmos_address(network, address).map(Out::from)
+}
+
+/// Reads `0x` (or `0X`) and exactly 64 hex digits, in either case.
+#[cfg(any(feature = "sui", feature = "aptos"))]
+fn long_hex_address(address: &str) -> Result<[u8; 32], Error> {
+    let digits = address
+        .strip_prefix("0x")
+        .or_else(|| address.strip_prefix("0X"))
+        .filter(|d| d.len() == 64)
+        .ok_or(Error::InvalidAddress)?;
+    crate::bcs::parse_hex_address_digits(digits)
+}
+
+/// Decodes a Sui address, without allocating: `0x` and 64 hex digits (the
+/// normalized form, in either case), the `sui` format, whose script is the
+/// 32 address bytes. The short forms the SDKs pad (`0x2`) name objects
+/// rather than accounts, and are refused with [`Error::InvalidAddress`].
+#[cfg(feature = "sui")]
+pub fn decode_sui_address(address: &str) -> Result<DecodedAddress, Error> {
+    let a = long_hex_address(address)?;
+    Ok(DecodedAddress::new("sui", &[&a], &["sui"]))
+}
+
+/// Parses a Sui address: see [`decode_sui_address`].
+#[cfg(all(feature = "alloc", feature = "sui"))]
+pub fn parse_sui_address(address: &str) -> Result<Out, Error> {
+    decode_sui_address(address).map(Out::from)
+}
+
+/// Decodes an Aptos address in an AIP-40 form, without allocating: `0x`
+/// and 64 hex digits, or `0x` and one hex digit for the special addresses
+/// `0x0` to `0xf`. It is the `aptos` format, whose script is the 32
+/// address bytes; the relaxed forms (`0x01`, no `0x`) fail with
+/// [`Error::InvalidAddress`].
+#[cfg(feature = "aptos")]
+pub fn decode_aptos_address(address: &str) -> Result<DecodedAddress, Error> {
+    let a = crate::aptos::AccountAddress::from_str_strict(address)?;
+    Ok(DecodedAddress::new("aptos", &[&a.0], &["aptos"]))
+}
+
+/// Parses an Aptos address: see [`decode_aptos_address`].
+#[cfg(all(feature = "alloc", feature = "aptos"))]
+pub fn parse_aptos_address(address: &str) -> Result<Out, Error> {
+    decode_aptos_address(address).map(Out::from)
+}
+
+/// Decodes a 32-byte Move account address for `network`: `sui` (as
+/// `decode_sui_address`), `aptos` (as `decode_aptos_address`) or
+/// `"auto"`, without allocating.
+///
+/// Sui and Aptos write their accounts the same way, `0x` and 64 hex
+/// digits, so under `"auto"` such an address is the `move` format, valid on
+/// both networks (and rendered the same on either); its owner's chain
+/// decides which one it is. It is never an EVM address, which has 40
+/// digits. The special Aptos forms (`0x1`) are not taken under `"auto"`.
+#[cfg(any(feature = "sui", feature = "aptos"))]
+pub fn decode_move_address(network: &str, address: &str) -> Result<DecodedAddress, Error> {
+    match network {
+        "auto" => {
+            let a = long_hex_address(address)?;
+            Ok(DecodedAddress::new("move", &[&a], &["sui", "aptos"]))
+        }
+        #[cfg(feature = "sui")]
+        "sui" => decode_sui_address(address),
+        #[cfg(feature = "aptos")]
+        "aptos" => decode_aptos_address(address),
+        _ => Err(Error::UnsupportedNetwork),
+    }
+}
+
+/// Parses a 32-byte Move account address: see [`decode_move_address`].
+#[cfg(all(feature = "alloc", any(feature = "sui", feature = "aptos")))]
+pub fn parse_move_address(network: &str, address: &str) -> Result<Out, Error> {
+    decode_move_address(network, address).map(Out::from)
+}
+
+/// Decodes a Kaspa address for `network` (`kaspa`, `kaspa-testnet`,
+/// `kaspa-simnet`, `kaspa-devnet`, or `"auto"`), without allocating. The
+/// prefix (`kaspa:`, `kaspatest:`, ...) is required, as in rusty-kaspa.
+///
+/// The script is the script public key (version 0) paying the address:
+/// `kaspa` for a Schnorr key (`OP_DATA_32 <x> OP_CHECKSIG`), `kaspa_ecdsa`
+/// for an ECDSA key (`OP_DATA_33 <key> OP_CHECKSIGECDSA`) and `kaspa_p2sh`
+/// for a script hash (`OP_BLAKE2B OP_DATA_32 <hash> OP_EQUAL`).
+#[cfg(feature = "kaspa")]
+pub fn decode_kaspa_address(network: &str, address: &str) -> Result<DecodedAddress, Error> {
+    use crate::kaspa::{AddressVersion, KaspaAddress, Prefix};
+    let a: KaspaAddress = address.parse()?;
+    let net: &'static [&'static str] = match a.prefix() {
+        Prefix::Mainnet => &["kaspa"],
+        Prefix::Testnet => &["kaspa-testnet"],
+        Prefix::Simnet => &["kaspa-simnet"],
+        Prefix::Devnet => &["kaspa-devnet"],
+    };
+    if network != "auto" {
+        kaspa_prefix(network).ok_or(Error::UnsupportedNetwork)?;
+        if net[0] != network {
+            return Err(Error::NetworkMismatch);
+        }
+    }
+    let format = match a.version() {
+        AddressVersion::PubKey => "kaspa",
+        AddressVersion::PubKeyEcdsa => "kaspa_ecdsa",
+        AddressVersion::ScriptHash => "kaspa_p2sh",
+    };
+    Ok(DecodedAddress::new(format, &[a.script().as_bytes()], net))
+}
+
+/// Parses a Kaspa address: see [`decode_kaspa_address`].
+#[cfg(all(feature = "alloc", feature = "kaspa"))]
+pub fn parse_kaspa_address(network: &str, address: &str) -> Result<Out, Error> {
+    decode_kaspa_address(network, address).map(Out::from)
+}
+
+/// Decodes a Litecoin MWEB stealth address (LIP-0004) for `network`
+/// (`litecoin`, `litecoin-testnet` or `"auto"`), without allocating.
+///
+/// The address is the bech32 (not bech32m, and over the 90-character
+/// limit) of a version character, 0, and the 33-byte compressed scan and
+/// spend public keys, under `ltcmweb` (`tmweb` on the testnet and
+/// regtest), as Litecoin Core's `key_io.cpp` encodes it. It is the `mweb`
+/// format, whose script is the two keys (66 bytes): not an output script,
+/// as MWEB outputs live outside the main chain's scripts; only an MWEB
+/// transaction can pay it. Both keys must be valid points
+/// ([`Error::InvalidKey`] otherwise), and other versions fail with
+/// [`Error::UnsupportedAddressVersion`].
+#[cfg(feature = "bitcoin")]
+pub fn decode_mweb_address(network: &str, address: &str) -> Result<DecodedAddress, Error> {
+    let wanted = match network {
+        "auto" => None,
+        "litecoin" => Some(MWEB_HRP),
+        "litecoin-testnet" => Some(MWEB_TEST_HRP),
+        _ => return Err(Error::UnsupportedNetwork),
+    };
+    let mut keys = [0u8; 66];
+    let (hrp, version, len, variant) = bech32::decode_versioned_to_slice(address, &mut keys)
+        .map_err(|e| match e {
+            bech32::Error::BufferTooSmall => Error::InvalidLength,
+            e => e.into(),
+        })?;
+    let (hrp, networks): (&str, &'static [&'static str]) = if hrp.eq_ignore_ascii_case(MWEB_HRP) {
+        (MWEB_HRP, &["litecoin"])
+    } else if hrp.eq_ignore_ascii_case(MWEB_TEST_HRP) {
+        (MWEB_TEST_HRP, &["litecoin-testnet"])
+    } else {
+        return Err(Error::UnsupportedNetwork);
+    };
+    if wanted.is_some_and(|w| w != hrp) {
+        return Err(Error::NetworkMismatch);
+    }
+    if variant != bech32::Variant::Bech32 {
+        return Err(bech32::Error::WrongVariant.into());
+    }
+    if version != 0 {
+        return Err(Error::UnsupportedAddressVersion(version));
+    }
+    if len != 66 {
+        return Err(Error::InvalidLength);
+    }
+    for key in keys.chunks(33) {
+        crate::crypto::secp256k1::SecpPublicKey::from_sec1(key).map_err(|_| Error::InvalidKey)?;
+    }
+    Ok(DecodedAddress::new("mweb", &[&keys], networks))
+}
+
+/// Parses a Litecoin MWEB stealth address: see [`decode_mweb_address`].
+#[cfg(all(feature = "alloc", feature = "bitcoin"))]
+pub fn parse_mweb_address(network: &str, address: &str) -> Result<Out, Error> {
+    decode_mweb_address(network, address).map(Out::from)
+}
+
 #[cfg(feature = "alloc")]
 impl Out {
     /// The network an address is rendered for: the first of `flags`, then
@@ -977,6 +1447,10 @@ impl Out {
         encode_cashaddr(&self.raw, self.address_network(flags), true)
     }
 }
+
+#[cfg(test)]
+#[path = "address_chains_tests.rs"]
+mod chains_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

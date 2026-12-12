@@ -24,11 +24,19 @@ use crate::hash::blake2b224_vec;
 use crate::hash::blake3_256;
 #[cfg(all(feature = "alloc", feature = "massa"))]
 use crate::hash::blake3_vec;
-#[cfg(any(feature = "evm", feature = "tron"))]
+#[cfg(any(feature = "evm", feature = "tron", feature = "cosmos"))]
 use crate::hash::ether_hash;
-#[cfg(all(feature = "alloc", any(feature = "evm", feature = "tron")))]
+#[cfg(all(
+    feature = "alloc",
+    any(feature = "evm", feature = "tron", feature = "cosmos")
+))]
 use crate::hash::ether_hash_vec;
-#[cfg(any(feature = "bitcoin", feature = "zcash", feature = "xrp"))]
+#[cfg(any(
+    feature = "bitcoin",
+    feature = "zcash",
+    feature = "xrp",
+    feature = "cosmos"
+))]
 use crate::hash::hash160;
 #[cfg(feature = "bitcoin")]
 use crate::hash::sha256_once;
@@ -69,6 +77,17 @@ fn script_of(parts: &[&[u8]]) -> ScriptBytes {
 /// With the `xrp` feature, `pubkey:xrp` is the 33-byte XRP Ledger public
 /// key: the compressed secp256k1 key, or `0xED` followed by the Ed25519
 /// key. The `xrp` format (the 20-byte account ID) takes either kind of key.
+///
+/// With the `sui` feature, `pubkey:sui` is the scheme flag and the key
+/// (`0x00` and an Ed25519 key, or `0x01` and a compressed secp256k1 key),
+/// whose BLAKE2b-256 is the `sui` address. `aptos` is the address of an
+/// Ed25519 key (its legacy authentication key). `ton_v4r2` and `ton_v5r1`
+/// are the workchain byte (0) and account id of a key's standard wallet
+/// (v4r2, or v5r1 on the mainnet), as TON addresses are those of wallet
+/// contracts. `cosmos` is the account bytes of a Cosmos SDK secp256k1 key,
+/// `cosmos_eth` those of an Ethermint one (Injective, Evmos). `kaspa` and
+/// `kaspa_ecdsa` are the Kaspa script public keys paying a key with
+/// Schnorr and ECDSA signatures.
 pub fn generate_script(pubkey: &PubKey, name: &str) -> Result<ScriptBytes, Error> {
     let comp = || -> Result<[u8; 33], Error> {
         match pubkey {
@@ -167,6 +186,40 @@ pub fn generate_script(pubkey: &PubKey, name: &str) -> Result<ScriptBytes, Error
         "xrp" => script_of(&[&hash160(&generate_script(pubkey, "pubkey:xrp")?)]),
         #[cfg(feature = "stellar")]
         "stellar" => script_of(&[&ed()?]),
+        #[cfg(feature = "sui")]
+        "pubkey:sui" => match pubkey {
+            #[cfg(feature = "secp256k1")]
+            PubKey::Secp256k1(k) => script_of(&[&[0x01], &k.serialize_compressed()]),
+            #[allow(unreachable_patterns)]
+            _ => script_of(&[&[0x00], &ed()?]),
+        },
+        #[cfg(feature = "sui")]
+        "sui" => script_of(&[&crate::hash::blake2b_256(&generate_script(
+            pubkey,
+            "pubkey:sui",
+        )?)]),
+        #[cfg(feature = "aptos")]
+        "aptos" => script_of(&[&crate::aptos::AccountAddress::from_ed25519(&ed()?).0]),
+        #[cfg(feature = "ton")]
+        "ton_v4r2" => script_of(&[
+            &[0x00],
+            &crate::ton::wallet_address::wallet_v4r2_address(&ed()?, 0).hash,
+        ]),
+        #[cfg(feature = "ton")]
+        "ton_v5r1" => script_of(&[
+            &[0x00],
+            &crate::ton::wallet_address::wallet_v5r1_address(&ed()?, 0, TON_MAINNET_GLOBAL_ID).hash,
+        ]),
+        #[cfg(feature = "cosmos")]
+        "cosmos" => script_of(&[&hash160(&comp()?)]),
+        #[cfg(feature = "cosmos")]
+        "cosmos_eth" => script_of(&[&ether_hash(&uncomp()?)]),
+        // OP_DATA_32 <x-only key> OP_CHECKSIG
+        #[cfg(feature = "kaspa")]
+        "kaspa" => script_of(&[&[0x20], &comp()?[1..], &[0xac]]),
+        // OP_DATA_33 <compressed key> OP_CHECKSIGECDSA
+        #[cfg(feature = "kaspa")]
+        "kaspa_ecdsa" => script_of(&[&[0x21], &comp()?, &[0xab]]),
         _ => return Err(Error::UnknownFormat),
     })
 }
@@ -269,8 +322,80 @@ pub fn format_def(name: &str) -> Option<Format> {
         )]),
         #[cfg(feature = "stellar")]
         "stellar" => Some(vec![lookup("pubkey:ed25519")]),
+        #[cfg(feature = "sui")]
+        "sui" => Some(vec![ihash(lookup("pubkey:sui"), &[blake2b_256_vec])]),
+        #[cfg(feature = "aptos")]
+        "aptos" => Some(vec![ihash(lookup("pubkey:ed25519"), &[aptos_address_vec])]),
+        #[cfg(feature = "ton")]
+        "ton_v4r2" => Some(vec![ihash(lookup("pubkey:ed25519"), &[ton_v4r2_vec])]),
+        #[cfg(feature = "ton")]
+        "ton_v5r1" => Some(vec![ihash(lookup("pubkey:ed25519"), &[ton_v5r1_vec])]),
+        #[cfg(feature = "cosmos")]
+        "cosmos" => Some(vec![ihash(
+            lookup("pubkey:comp"),
+            &[crate::hash::sha256_vec, crate::hash::ripemd160_vec],
+        )]),
+        #[cfg(feature = "cosmos")]
+        "cosmos_eth" => Some(vec![ihash(lookup("pubkey:uncomp"), &[ether_hash_vec])]),
+        #[cfg(feature = "kaspa")]
+        "kaspa" => Some(vec![
+            b(&[0x20]),
+            ihash(lookup("pubkey:comp"), &[x_only_vec]),
+            b(&[0xac]),
+        ]),
+        #[cfg(feature = "kaspa")]
+        "kaspa_ecdsa" => Some(vec![b(&[0x21]), lookup("pubkey:comp"), b(&[0xab])]),
         _ => None,
     }
+}
+
+/// The v5r1 wallet network id of the TON mainnet.
+#[cfg(feature = "ton")]
+const TON_MAINNET_GLOBAL_ID: i32 = -239;
+
+/// BLAKE2b-256, as a chainable `HashFn` (the Sui address of `pubkey:sui`).
+#[cfg(all(feature = "alloc", feature = "sui"))]
+fn blake2b_256_vec(data: &[u8]) -> Vec<u8> {
+    crate::hash::blake2b_256(data).to_vec()
+}
+
+/// The 32-byte key of a `pubkey:ed25519` lookup.
+#[cfg(all(feature = "alloc", any(feature = "aptos", feature = "ton")))]
+fn ed25519_key(data: &[u8]) -> &[u8; 32] {
+    data.try_into().expect("pubkey:ed25519 is 32 bytes")
+}
+
+/// The Aptos address of an Ed25519 key, as a chainable `HashFn`.
+#[cfg(all(feature = "alloc", feature = "aptos"))]
+fn aptos_address_vec(data: &[u8]) -> Vec<u8> {
+    crate::aptos::AccountAddress::from_ed25519(ed25519_key(data))
+        .0
+        .to_vec()
+}
+
+/// The `ton_v4r2` script of an Ed25519 key, as a chainable `HashFn`.
+#[cfg(all(feature = "alloc", feature = "ton"))]
+fn ton_v4r2_vec(data: &[u8]) -> Vec<u8> {
+    let a = crate::ton::wallet_address::wallet_v4r2_address(ed25519_key(data), 0);
+    [&[0x00][..], &a.hash].concat()
+}
+
+/// The `ton_v5r1` script of an Ed25519 key, as a chainable `HashFn`.
+#[cfg(all(feature = "alloc", feature = "ton"))]
+fn ton_v5r1_vec(data: &[u8]) -> Vec<u8> {
+    let a = crate::ton::wallet_address::wallet_v5r1_address(
+        ed25519_key(data),
+        0,
+        TON_MAINNET_GLOBAL_ID,
+    );
+    [&[0x00][..], &a.hash].concat()
+}
+
+/// The x-only form of a compressed key (its last 32 bytes), as a chainable
+/// `HashFn`.
+#[cfg(all(feature = "alloc", feature = "kaspa"))]
+fn x_only_vec(data: &[u8]) -> Vec<u8> {
+    data.get(1..).unwrap_or_default().to_vec()
 }
 
 /// All built-in format names of the enabled chains (enumerated by `get_outs`).
@@ -321,6 +446,22 @@ pub const ALL_FORMATS: &[&str] = &[
     "xrp",
     #[cfg(feature = "stellar")]
     "stellar",
+    #[cfg(feature = "sui")]
+    "sui",
+    #[cfg(feature = "aptos")]
+    "aptos",
+    #[cfg(feature = "ton")]
+    "ton_v5r1",
+    #[cfg(feature = "ton")]
+    "ton_v4r2",
+    #[cfg(feature = "cosmos")]
+    "cosmos",
+    #[cfg(feature = "cosmos")]
+    "cosmos_eth",
+    #[cfg(feature = "kaspa")]
+    "kaspa",
+    #[cfg(feature = "kaspa")]
+    "kaspa_ecdsa",
 ];
 
 /// Typical formats available for each network (port of `FormatsPerNetwork`).
@@ -378,6 +519,29 @@ pub fn formats_per_network(network: &str) -> Option<&'static [&'static str]> {
         "xrp" | "xrp-testnet" => Some(&["xrp"]),
         #[cfg(feature = "stellar")]
         "stellar" => Some(&["stellar"]),
+        // TON addresses are those of wallet contracts: v5r1 (the current
+        // default) and v4r2. The v5r1 wallet id folds in the network, and
+        // `ton_v5r1` is the mainnet one.
+        #[cfg(feature = "ton")]
+        "ton" => Some(&["ton_v5r1", "ton_v4r2"]),
+        #[cfg(feature = "ton")]
+        "ton-testnet" => Some(&["ton_v4r2"]),
+        // the address is the same on every Sui (and Aptos) network
+        #[cfg(feature = "sui")]
+        "sui" => Some(&["sui"]),
+        #[cfg(feature = "aptos")]
+        "aptos" => Some(&["aptos"]),
+        #[cfg(feature = "kaspa")]
+        "kaspa" | "kaspa-testnet" | "kaspa-simnet" | "kaspa-devnet" => {
+            Some(&["kaspa", "kaspa_ecdsa"])
+        }
+        // a Cosmos SDK chain, named as `decode_cosmos_address` names it
+        #[cfg(feature = "cosmos")]
+        n if crate::address::cosmos_chain(n).is_some_and(|(_, _, eth)| eth) => {
+            Some(&["cosmos_eth"])
+        }
+        #[cfg(feature = "cosmos")]
+        n if crate::address::cosmos_chain(n).is_some() => Some(&["cosmos"]),
         _ => None,
     }
 }

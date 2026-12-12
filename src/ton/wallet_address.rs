@@ -63,7 +63,7 @@ impl Bits {
     fn leaf_hash(mut self) -> [u8; 32] {
         let n = self.len;
         let d2 = (n.div_ceil(8) + n / 8) as u8;
-        if n % 8 != 0 {
+        if !n.is_multiple_of(8) {
             self.bit(true);
         }
         let mut h = Sha256::new();
