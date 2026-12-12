@@ -1324,17 +1324,18 @@ mod xdr_tests {
     /// Real mainnet envelopes (from the history archive, see the file's
     /// `_source`), one per operation family (and Soroban host
     /// function, a USDC transfer through its Stellar Asset Contract, a
-    /// Soroban transaction with archived entries to restore, and a legacy
-    /// v0 envelope): they round-trip, hash to their id, contain what they
-    /// were picked for, and each signature verifies with the signer
-    /// recorded for it.
+    /// Soroban transaction with archived entries to restore, a
+    /// `RestoreFootprintOp`, and a legacy v0 envelope): they round-trip,
+    /// hash to their id, contain what they were picked for, and every
+    /// signature verifies with the signer recorded for it (a key of the
+    /// source accounts' signer lists where no source signed).
     #[test]
     fn mainnet_families() {
         let v: serde_json::Value =
             serde_json::from_str(include_str!("../../testdata/stellar_vectors.json")).unwrap();
         let net = network_id(MAINNET_PASSPHRASE);
         let txs = v["envelopes"].as_array().unwrap();
-        assert_eq!(txs.len(), 21);
+        assert_eq!(txs.len(), 22);
         let mut total_verified = 0;
         for t in txs {
             let kind = t["kind"].as_str().unwrap();
@@ -1367,22 +1368,36 @@ mod xdr_tests {
                         .as_ref()
                         .is_some_and(|d| d.archived_soroban_entries.is_some())
                 ),
+                "restore_footprint" => {
+                    // as py stellar-sdk 13.1.0 decodes it: the operation
+                    // alone, one contract-data entry to restore (read-write),
+                    // 4000000 stroops of resource fee, no instructions
+                    assert_eq!(found, ["restore_footprint"]);
+                    assert_eq!((tx.fee, tx.seq_num), (4000100, 215648688729489485));
+                    let d = tx.soroban_data.as_ref().unwrap();
+                    assert_eq!(d.archived_soroban_entries, None);
+                    assert_eq!(d.resource_fee, 4000000);
+                    assert_eq!(d.resources.instructions, 0);
+                    assert!(d.resources.footprint.read_only.is_empty());
+                    assert!(matches!(
+                        d.resources.footprint.read_write[..],
+                        [LedgerKey::ContractData { .. }]
+                    ));
+                }
                 _ => assert!(found.contains(&kind), "{kind}: {found:?}"),
             }
             for (i, (sigs, hash)) in signature_groups(&env, &net).iter().enumerate() {
                 let signers = t["signers"][i].as_array().unwrap();
                 assert_eq!(sigs.len(), signers.len(), "{kind}");
                 for (sig, signer) in sigs.iter().zip(signers) {
-                    // null: another signer of the account, not known here
-                    if let Some(signer) = signer.as_str() {
-                        let key = decode_account_id(signer).unwrap();
-                        assert!(sig.verify(&key, hash), "{kind}");
-                        total_verified += 1;
-                    }
+                    let key = decode_account_id(signer.as_str().unwrap()).unwrap();
+                    assert!(sig.verify(&key, hash), "{kind}");
+                    assert!(!sig.verify(&key, &[0; 32]), "{kind}");
+                    total_verified += 1;
                 }
             }
         }
-        assert_eq!(total_verified, 26);
+        assert_eq!(total_verified, 37);
     }
 
     #[test]
