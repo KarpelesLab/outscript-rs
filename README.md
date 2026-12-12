@@ -1000,6 +1000,7 @@ original. A signer info in `SIGN_MODE_LEGACY_AMINO_JSON` (Ledger) signs the
 sorted amino JSON `StdSignDoc` instead of the protobuf `SignDoc`. The tests
 check real Cosmos Hub, Noble, Osmosis, Injective and Dymension transactions
 (round trip, hash and signature, in both sign modes) and the cosmjs fixtures.
+
 ### Sui transactions
 
 A Sui address is the BLAKE2b-256 of a signature-scheme flag (0 for ed25519, 1

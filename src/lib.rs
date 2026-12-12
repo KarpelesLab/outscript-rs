@@ -4,8 +4,8 @@
 //! (P2PKH, P2SH, P2WPKH, P2WSH, P2PK, P2TR, etc.), EVM-based networks (Ethereum
 //! and compatible chains), and other blockchains such as Litecoin, Dogecoin,
 //! Namecoin, Monacoin, Electraproto, Dash, Bitcoin Cash, Zcash, Tron, Massa,
-//! Solana, Cardano, Stellar, the XRP Ledger, Kaspa and the Cosmos SDK chains.
-//! Solana, Cardano, Stellar, the XRP Ledger, Sui and Aptos.
+//! Solana, Cardano, Stellar, the XRP Ledger, Kaspa, the Cosmos SDK chains,
+//! Sui and Aptos.
 //!
 //! This is a Rust port of the Go library `github.com/KarpelesLab/outscript`. All
 //! cryptography is provided by the `purecrypto` crate.
