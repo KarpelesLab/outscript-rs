@@ -6,8 +6,7 @@
 //! and map keys sorted length-first then lexicographically by their encoded
 //! bytes.
 //!
-//! The decoder parses the subset produced by [`Cbor::encode`] into [`Cbor`]
-//! values, and additionally provides [`scan_item`], which measures one complete
+//! The decoder parses definite-length items into [`Cbor`] values, and additionally provides [`scan_item`], which measures one complete
 //! data item — including indefinite-length strings/arrays/maps and tags — so
 //! real on-chain transactions can be split into their raw top-level elements.
 
@@ -16,20 +15,26 @@ use crate::prelude::*;
 /// A CBOR data item, limited to the variants outscript needs to build and parse
 /// Cardano transactions.
 ///
-/// Non-exhaustive: this is a deliberate, growing subset of the CBOR model (tags,
-/// text strings, negative integers and floats may be added).
+/// Non-exhaustive: this is a deliberate, growing subset of the CBOR model
+/// (floats and other simple values may be added).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Cbor {
     /// Unsigned integer (major type 0).
     Uint(u64),
+    /// Negative integer (major type 1): `NegInt(n)` is `-1 - n`.
+    NegInt(u64),
     /// Byte string (major type 2).
     Bytes(Vec<u8>),
+    /// Text string (major type 3), in UTF-8.
+    Text(String),
     /// Definite-length array (major type 4).
     Array(Vec<Cbor>),
     /// Definite-length map (major type 5). Entries are sorted canonically at
     /// encode time, so insertion order does not affect the output.
     Map(Vec<(Cbor, Cbor)>),
+    /// A tagged item (major type 6): the tag number and the item.
+    Tag(u64, Box<Cbor>),
     /// Boolean (major type 7, simple values 20/21).
     Bool(bool),
     /// Null (major type 7, simple value 22).
@@ -59,8 +64,10 @@ pub enum Error {
     InvalidChunk,
     /// The data is not a definite-length array.
     ExpectedArray,
-    /// Arrays and maps are nested deeper than [`MAX_DEPTH`].
+    /// Arrays, maps and tags are nested deeper than [`MAX_DEPTH`].
     NestingTooDeep,
+    /// A text string that is not valid UTF-8.
+    InvalidText,
 }
 
 impl core::fmt::Display for Error {
@@ -77,6 +84,7 @@ impl core::fmt::Display for Error {
             Error::InvalidChunk => f.write_str("invalid chunk in indefinite-length CBOR string"),
             Error::ExpectedArray => f.write_str("expected a definite-length CBOR array"),
             Error::NestingTooDeep => f.write_str("CBOR items nested too deep"),
+            Error::InvalidText => f.write_str("CBOR text string is not valid UTF-8"),
         }
     }
 }
@@ -114,9 +122,18 @@ impl Cbor {
     fn encode_into(&self, out: &mut Vec<u8>) {
         match self {
             Cbor::Uint(v) => write_head(out, 0, *v),
+            Cbor::NegInt(v) => write_head(out, 1, *v),
             Cbor::Bytes(b) => {
                 write_head(out, 2, b.len() as u64);
                 out.extend_from_slice(b);
+            }
+            Cbor::Text(t) => {
+                write_head(out, 3, t.len() as u64);
+                out.extend_from_slice(t.as_bytes());
+            }
+            Cbor::Tag(tag, item) => {
+                write_head(out, 6, *tag);
+                item.encode_into(out);
             }
             Cbor::Array(items) => {
                 write_head(out, 4, items.len() as u64);
@@ -145,14 +162,26 @@ impl Cbor {
     }
 
     /// Decodes a single CBOR value from `data`, returning it and the number of
-    /// bytes consumed. Only the subset emitted by [`Cbor::encode`] is supported
-    /// (unsigned ints, byte strings, arrays, maps, bool and null); other types
-    /// produce an error, and so do arrays and maps nested deeper than
-    /// [`MAX_DEPTH`].
+    /// bytes consumed. Only the subset [`Cbor`] models is supported (integers,
+    /// byte and text strings, arrays, maps, tags, bool and null, all of
+    /// definite length); other items produce an error, and so do arrays, maps
+    /// and tags nested deeper than [`MAX_DEPTH`].
+    ///
+    /// The value keeps what the item says, not how it is written: integers
+    /// and lengths that are not in shortest form, and maps that are not in
+    /// canonical order, encode back to other bytes.
     pub fn decode(data: &[u8]) -> Result<(Cbor, usize), Error> {
         let mut pos = 0;
         let v = decode_value(data, &mut pos, 0)?;
         Ok((v, pos))
+    }
+
+    /// Returns the text if this is a [`Cbor::Text`].
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Cbor::Text(t) => Some(t),
+            _ => None,
+        }
     }
 
     /// Returns the inner bytes if this is a [`Cbor::Bytes`].
@@ -245,15 +274,21 @@ pub const MAX_DEPTH: usize = 64;
 fn decode_value(data: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, Error> {
     let initial = data.get(*pos).copied();
     let (major, arg, indefinite) = read_head(data, pos)?;
-    if indefinite && matches!(major, 0 | 2 | 4 | 5) {
+    if indefinite && matches!(major, 0..=6) {
         return Err(Error::UnsupportedIndefiniteLength);
     }
-    if matches!(major, 4 | 5) && depth >= MAX_DEPTH {
+    if matches!(major, 4..=6) && depth >= MAX_DEPTH {
         return Err(Error::NestingTooDeep);
     }
     match major {
         0 => Ok(Cbor::Uint(arg)),
+        1 => Ok(Cbor::NegInt(arg)),
         2 => Ok(Cbor::Bytes(take(data, pos, arg)?.to_vec())),
+        3 => {
+            let text =
+                core::str::from_utf8(take(data, pos, arg)?).map_err(|_| Error::InvalidText)?;
+            Ok(Cbor::Text(text.into()))
+        }
         4 => {
             let count = check_count(data, *pos, arg)?;
             let mut items = Vec::with_capacity(count);
@@ -274,6 +309,10 @@ fn decode_value(data: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, Erro
             }
             Ok(Cbor::Map(entries))
         }
+        6 => Ok(Cbor::Tag(
+            arg,
+            Box::new(decode_value(data, pos, depth + 1)?),
+        )),
         // Only the one-byte false, true and null. The argument alone does not
         // tell them from a float or a two-byte simple value that happens to
         // carry 20..=22 (`f9 00 14`, `f8 14`), and undefined (23) is not null.
@@ -611,6 +650,41 @@ mod tests {
         let (dec, n) = Cbor::decode(&enc).unwrap();
         assert_eq!(n, enc.len());
         assert_eq!(dec, v);
+    }
+
+    /// Negative integers, text strings and tags, as RFC 8949 appendix A
+    /// writes them.
+    #[test]
+    fn negative_text_and_tags() {
+        for (value, hex) in [
+            (Cbor::NegInt(0), "20"),
+            (Cbor::NegInt(99), "3863"),
+            (Cbor::NegInt(u64::MAX), "3bffffffffffffffff"),
+            (Cbor::Text("".into()), "60"),
+            (Cbor::Text("IETF".into()), "6449455446"),
+            (Cbor::Text("\u{6c34}".into()), "63e6b0b4"),
+            (
+                Cbor::Tag(1, Box::new(Cbor::Uint(1363896240))),
+                "c11a514b67b0",
+            ),
+            (
+                Cbor::Tag(258, Box::new(Cbor::Array(vec![Cbor::Uint(1)]))),
+                "d901028101",
+            ),
+        ] {
+            let bytes = hex::decode(hex).unwrap();
+            assert_eq!(value.encode(), bytes, "{hex}");
+            assert_eq!(Cbor::decode(&bytes), Ok((value, bytes.len())), "{hex}");
+        }
+        assert_eq!(Cbor::decode(&[0x62, 0xc3, 0x28]), Err(Error::InvalidText));
+        assert_eq!(
+            Cbor::decode(&[0x7f, 0x60, 0xff]),
+            Err(Error::UnsupportedIndefiniteLength)
+        );
+        assert_eq!(
+            Cbor::decode(&nested(&[0xc1], MAX_DEPTH + 1, &[])),
+            Err(Error::NestingTooDeep)
+        );
     }
 
     /// Major type 7 decodes by its exact initial byte: floats, two-byte simple
