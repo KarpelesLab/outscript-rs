@@ -1524,9 +1524,11 @@ fn sign_unified_rejects() {
         sign(&[entry("p2tr", 0x20), entry("p2tr", 0)]),
         Err(Error::UnsupportedSighash)
     );
-    // the Bitcoin Cash fork id bit is not combined with it
+    // with the Bitcoin Cash fork id the bit is SIGHASH_UTXOS, which does
+    // not take ANYONECANPAY
+    assert!(sign(&[entry("p2pkh", 0x61), entry("p2pkh", 0)]).is_ok());
     assert_eq!(
-        sign(&[entry("p2pkh", 0x61), entry("p2pkh", 0)]),
+        sign(&[entry("p2pkh", 0xe1), entry("p2pkh", 0)]),
         Err(Error::UnsupportedSighash)
     );
 }
@@ -1576,8 +1578,9 @@ fn sign_unified_tapscript() {
 }
 
 /// Outside the unified sighash, ECDSA inputs are signed with `SIGHASH_ALL`
-/// only (plus the Bitcoin Cash `ALL|FORKID` for non-segwit schemes): every
-/// other type is refused rather than signed over the wrong preimage.
+/// only (plus the Bitcoin Cash `SIGHASH_FORKID` types for non-segwit
+/// schemes): every other type is refused rather than signed over the wrong
+/// preimage.
 #[test]
 fn sign_rejects_unsupported_ecdsa_sighash() {
     let k = key("eb696a065ef48a2192da5b28b694f87544b30fae8327c4510137a922f32c6dcf");
@@ -1614,8 +1617,8 @@ fn sign_rejects_unsupported_ecdsa_sighash() {
         // NONE, SINGLE, their ANYONECANPAY forms, bare flags, and types that
         // do not fit the signature's single byte
         for bad in [
-            0x02u32, 0x03, 0x04, 0x40, 0x42, 0x43, 0x80, 0x81, 0x82, 0x83, 0xc1, 0x101, 0x141,
-            0x4f41,
+            0x02u32, 0x03, 0x04, 0x40, 0x44, 0x5f, 0x80, 0x81, 0x82, 0x83, 0xc0, 0xe1, 0x101,
+            0x141, 0x4f41,
         ] {
             assert_eq!(
                 sign(scheme, bad),
@@ -1626,11 +1629,18 @@ fn sign_rejects_unsupported_ecdsa_sighash() {
     }
     // the fork id exists only where there is no segwit
     for scheme in segwit {
-        assert_eq!(
-            sign(scheme, 0x41),
-            Err(Error::UnsupportedSighash),
-            "{scheme}"
-        );
+        for forkid in [0x41, 0x42, 0x43, 0xc1] {
+            assert_eq!(
+                sign(scheme, forkid),
+                Err(Error::UnsupportedSighash),
+                "{scheme}"
+            );
+        }
+    }
+    for scheme in legacy {
+        for forkid in [0x41, 0x42, 0x43, 0xc1, 0xc2, 0xc3] {
+            assert_eq!(sign(scheme, forkid), Ok(()), "{scheme} {forkid:#x}");
+        }
     }
     // a refused input is left unsigned
     let mut unsigned = tx.clone();
@@ -2031,4 +2041,372 @@ fn with_raw_verifies_signed_inputs() {
             );
         }
     });
+}
+
+// --- Bitcoin Cash: CashTokens outputs and the SIGHASH_FORKID preimage ---
+
+/// The outputs of a libauth `sourceOutputs` hex (a count, then outputs).
+fn bch_source_outputs(hex_s: &str) -> Vec<BtcTxOutput> {
+    use crate::BtcVarInt;
+    let raw = hex::decode(hex_s).unwrap();
+    let (count, mut pos) = BtcVarInt::decode(&raw).unwrap();
+    let mut outs = Vec::new();
+    for n in 0..count.0 as usize {
+        let amount = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
+        let (len, used) = BtcVarInt::decode(&raw[pos + 8..]).unwrap();
+        let start = pos + 8 + used;
+        let end = start + len.0 as usize;
+        outs.push(BtcTxOutput {
+            amount: crate::BtcAmount(amount),
+            n,
+            script: raw[start..end].to_vec(),
+        });
+        pos = end;
+    }
+    assert_eq!(pos, raw.len());
+    outs
+}
+
+/// BCH Schnorr verification (2019-05 upgrade) reduced to what a sighash
+/// test needs: `R = sG - eP` with `e = sha256(r || P || m)` has x = r.
+fn bch_schnorr_matches(pubkey: &[u8], msg: &[u8; 32], sig: &[u8]) -> bool {
+    use purecrypto::ec::secp256k1::{AffinePoint, ProjectivePoint, Scalar};
+    let p = AffinePoint::from_sec1(pubkey).unwrap();
+    let r: [u8; 32] = sig[..32].try_into().unwrap();
+    let s = Scalar::from_bytes_be(sig[32..64].try_into().unwrap()).unwrap();
+    let e = crate::hash::sha256_once(&[&r[..], pubkey, msg].concat());
+    let e = Scalar::from_bytes_be_reduce(&e);
+    let big_r = ProjectivePoint::mul_generator(&s).add(&p.to_projective().mul(&e.negate()));
+    big_r.to_affine().is_some_and(|a| a.x_bytes() == r)
+}
+
+/// libauth's "Signing serializations: verify algorithm" vectors with
+/// tokens in several inputs and outputs, every hash type (ALL, NONE, SINGLE,
+/// with ANYONECANPAY or SIGHASH_UTXOS), P2SH20 and P2SH32. The tested input
+/// pushes its own signing serialization and checks it with
+/// `OP_CHECKDATASIG`, so the preimage is in the vector: our sighash must be
+/// its double SHA-256. The P2PKH inputs around it, which spend token
+/// outputs with `SINGLE|ANYONECANPAY|FORKID` Schnorr signatures, are
+/// checked against their signatures. Source: bitjson/cashtokens
+/// `test-vectors/vmb_tests/bch_vmb_tests_chip_cashtokens_standard.json` at
+/// commit 41d2444c17bbfb456d4061953a3ed0e32161571b (the 18 such vectors,
+/// verbatim).
+#[test]
+fn bch_sighash_cashtokens_vectors() {
+    use crate::btcraw::PrevOut;
+    use crate::hash::dsha256;
+    use crate::pushbytes::parse_push_bytes;
+
+    let vectors: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../testdata/bch_sighash_cashtokens.json")).unwrap();
+    assert_eq!(vectors.len(), 18);
+    let mut p2pkh_checked = 0;
+    for v in vectors {
+        let id = v[0].as_str().unwrap();
+        let raw = hex::decode(v[4].as_str().unwrap()).unwrap();
+        let tx = BtcTx::from_bytes(&raw).unwrap();
+        assert_eq!(tx.bytes(), raw, "{id}");
+        // every output's token prefix parses
+        let mut tokens = 0;
+        for o in &tx.outputs {
+            tokens += o.split_token().unwrap().0.is_some() as usize;
+        }
+        assert!(tokens > 0, "{id}");
+        let utxos = bch_source_outputs(v[5].as_str().unwrap());
+        let prevouts: Vec<PrevOut<'_>> = utxos
+            .iter()
+            .map(|o| PrevOut {
+                amount: o.amount.0,
+                script: &o.script,
+            })
+            .collect();
+        let index = v[6].as_u64().unwrap() as usize;
+        assert!(utxos[index].split_token().unwrap().0.is_some(), "{id}");
+
+        for (i, input) in tx.inputs.iter().enumerate() {
+            let mut pushes = Vec::new();
+            let mut rest = &input.script[..];
+            while let Some((data, used)) = parse_push_bytes(rest) {
+                pushes.push(data);
+                rest = &rest[used..];
+            }
+            if i == index {
+                // <preimage> <sig> <redeem script>
+                let [preimage, sig, redeem] = pushes[..] else {
+                    panic!("{id}: unexpected unlocking script");
+                };
+                let hash_type = u32::from(sig[64]);
+                let got = tx
+                    .bch_sighash(i, redeem, prevouts[i], hash_type, &prevouts)
+                    .unwrap();
+                assert_eq!(got, dsha256(preimage), "{id} {hash_type:#x}");
+                // the signature in the vector signs it
+                assert!(bch_schnorr_matches(&redeem[1..34], &got, sig), "{id}");
+            } else if let [sig, pubkey] = pushes[..]
+                && sig.len() == 65
+                && pubkey.len() == 33
+            {
+                // a P2PKH spend: the scriptCode is the locking bytecode
+                let (_, bytecode) = utxos[i].split_token().unwrap();
+                let hash_type = u32::from(sig[64]);
+                let got = tx
+                    .bch_sighash(i, bytecode, prevouts[i], hash_type, &prevouts)
+                    .unwrap();
+                assert!(bch_schnorr_matches(pubkey, &got, sig), "{id} input {i}");
+                // the token prefix is signed
+                let bare = PrevOut {
+                    script: bytecode,
+                    ..prevouts[i]
+                };
+                if bytecode.len() != prevouts[i].script.len() {
+                    let other = tx
+                        .bch_sighash(i, bytecode, bare, hash_type, &prevouts)
+                        .unwrap();
+                    assert!(!bch_schnorr_matches(pubkey, &other, sig), "{id} input {i}");
+                    p2pkh_checked += 1;
+                }
+            }
+        }
+    }
+    assert!(p2pkh_checked >= 18, "{p2pkh_checked}");
+}
+
+/// A token-carrying output: token-aware addresses only, the prefix in the
+/// script field, through serialization, parsing and JSON.
+#[test]
+fn bch_token_outputs() {
+    use crate::cashtoken::{NftCapability, TokenData};
+    let category = [0xab; 32];
+    let token = TokenData::nft(category, NftCapability::Mutable, b"\x01\x02").with_amount(1000);
+    let mut tx = BtcTx {
+        version: 2,
+        ..Default::default()
+    };
+    tx.inputs.push(BtcTxInput {
+        txid: [7; 32],
+        ..Default::default()
+    });
+    // the CashTokens CHIP's token-aware P2PKH and P2SH32 vectors
+    let p2pkh = "bitcoincash:zr7fzmep8g7h7ymfxy74lgc0v950j3r295z4y4gq0v";
+    let p2sh32 = "bitcoincash:rvqqqqqqqqqqqqqqqqqqqqqqzg69v7ysqqqqqqqqqqqqqqqqqqqqqn9alsp2y";
+    tx.add_token_output("bitcoin-cash", p2pkh, 1_000, &token)
+        .unwrap();
+    tx.add_token_output("auto", p2sh32, 2_000, &TokenData::fungible(category, 5))
+        .unwrap();
+    // not token-aware
+    assert_eq!(
+        tx.add_token_output(
+            "bitcoin-cash",
+            "bitcoincash:qr7fzmep8g7h7ymfxy74lgc0v950j3r2959lhtxxsl",
+            1,
+            &token
+        ),
+        Err(Error::NotTokenAware)
+    );
+    assert_eq!(
+        tx.add_token_output("bitcoin-cash", p2pkh, 1, &TokenData::fungible(category, 0)),
+        Err(Error::CashToken(crate::cashtoken::Error::NoTokens))
+    );
+    assert_eq!(tx.outputs.len(), 2);
+
+    let (t, bytecode) = tx.outputs[0].split_token().unwrap();
+    assert_eq!(t, Some(token));
+    assert_eq!(
+        hex::encode(bytecode),
+        "76a914fc916f213a3d7f1369313d5fa30f6168f9446a2d88ac"
+    );
+    assert_eq!(tx.outputs[0].script[0], 0xef);
+    // the category is stored reversed
+    assert_eq!(tx.outputs[0].script[1..33], [0xab; 32]);
+    let (_, bytecode) = tx.outputs[1].split_token().unwrap();
+    assert_eq!(crate::out::guess_out(bytecode, None).name, "p2sh32");
+
+    // wire round trip
+    let parsed = BtcTx::from_bytes(&tx.bytes()).unwrap();
+    assert_eq!(parsed.outputs[0].script, tx.outputs[0].script);
+    assert_eq!(parsed.outputs[0].split_token().unwrap().0, Some(token));
+
+    // JSON: Bitcoin Cash Node's layout, and back
+    #[cfg(feature = "serde")]
+    {
+        let json = serde_json::to_value(&tx.outputs[0]).unwrap();
+        assert_eq!(
+            json["scriptPubKey"]["hex"],
+            "76a914fc916f213a3d7f1369313d5fa30f6168f9446a2d88ac"
+        );
+        assert_eq!(json["tokenData"]["category"], hex::encode(category));
+        assert_eq!(json["tokenData"]["amount"], "1000");
+        assert_eq!(json["tokenData"]["nft"]["capability"], "mutable");
+        assert_eq!(json["tokenData"]["nft"]["commitment"], "0102");
+        let back: BtcTxOutput = serde_json::from_value(json).unwrap();
+        assert_eq!(back.script, tx.outputs[0].script);
+        let fungible = serde_json::to_value(&tx.outputs[1]).unwrap();
+        assert!(fungible["tokenData"].get("nft").is_none());
+        let back: BtcTxOutput = serde_json::from_value(fungible).unwrap();
+        assert_eq!(back.script, tx.outputs[1].script);
+        // outputs without tokens have no tokenData
+        let plain = BtcTxOutput {
+            script: vec![0x51],
+            ..Default::default()
+        };
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("tokenData")
+                .is_none()
+        );
+    }
+
+    // removing the tokens keeps the bytecode
+    let mut o = tx.outputs[0].clone();
+    o.set_token(None).unwrap();
+    assert_eq!(o.script, bytecode_of(&tx.outputs[0]));
+    // an invalid prefix is reported
+    o.script = vec![0xef, 0x00];
+    assert!(matches!(o.split_token(), Err(Error::CashToken(_))));
+    assert!(o.set_token(Some(&token)).is_err());
+    assert_eq!(o.script, [0xef, 0x00]);
+}
+
+fn bytecode_of(o: &BtcTxOutput) -> Vec<u8> {
+    o.split_token().unwrap().1.to_vec()
+}
+
+/// Signing a P2PKH output that carries tokens: the `SIGHASH_FORKID` types
+/// commit to the token prefix of `prev_script`, and `SIGHASH_UTXOS` to
+/// every spent output.
+#[test]
+fn bch_sign_token_utxo() {
+    use crate::btcraw::PrevOut;
+    use crate::cashtoken::TokenData;
+    use crate::crypto::secp256k1::parse_der_signature;
+    use crate::pushbytes::parse_push_bytes;
+
+    let k = key("eb696a065ef48a2192da5b28b694f87544b30fae8327c4510137a922f32c6dcf");
+    let pk = k.public_key();
+    let p2pkh = Script::new(k.public_key()).generate("p2pkh").unwrap();
+    let token = TokenData::fungible([0x11; 32], 42);
+    let mut utxo = BtcTxOutput {
+        amount: crate::BtcAmount(10_000),
+        n: 0,
+        script: p2pkh.clone(),
+    };
+    utxo.set_token(Some(&token)).unwrap();
+    let other_utxo = BtcTxOutput {
+        amount: crate::BtcAmount(20_000),
+        n: 1,
+        script: p2pkh.clone(),
+    };
+    let mut tx = BtcTx {
+        version: 2,
+        ..Default::default()
+    };
+    for (i, txid) in [[1u8; 32], [2; 32]].into_iter().enumerate() {
+        tx.inputs.push(BtcTxInput {
+            txid,
+            vout: i as u32,
+            sequence: 0xffff_ffff,
+            ..Default::default()
+        });
+    }
+    tx.add_token_output(
+        "bitcoin-cash",
+        "bitcoincash:zr7fzmep8g7h7ymfxy74lgc0v950j3r295z4y4gq0v",
+        1_000,
+        &token,
+    )
+    .unwrap();
+    let entries = |sighash: u32| {
+        [
+            BtcTxSign::new(&k, "p2pkh")
+                .amount(10_000)
+                .prev_script(utxo.script.clone())
+                .sighash(sighash),
+            BtcTxSign::new(&k, "p2pkh")
+                .amount(20_000)
+                .prev_script(other_utxo.script.clone())
+                .sighash(sighash),
+        ]
+    };
+    let prevouts = [
+        PrevOut {
+            amount: 10_000,
+            script: &utxo.script,
+        },
+        PrevOut {
+            amount: 20_000,
+            script: &other_utxo.script,
+        },
+    ];
+    for sighash in [0x41u32, 0x42, 0x43, 0xc1, 0xc2, 0xc3, 0x61, 0x62, 0x63] {
+        let mut signed = tx.clone();
+        signed.sign(&entries(sighash)).unwrap();
+        let (sig, _) = parse_push_bytes(&signed.inputs[0].script).unwrap();
+        let (der, flag) = sig.split_at(sig.len() - 1);
+        assert_eq!(u32::from(flag[0]), sighash);
+        let (r, s) = parse_der_signature(der).unwrap();
+        let digest = signed
+            .bch_sighash(0, &p2pkh, prevouts[0], sighash, &prevouts)
+            .unwrap();
+        assert!(pk.verify(&digest, &r, &s), "{sighash:#x}");
+        // without the token prefix it is another message
+        let bare = PrevOut {
+            amount: 10_000,
+            script: &p2pkh,
+        };
+        let other = signed
+            .bch_sighash(0, &p2pkh, bare, sighash, &prevouts)
+            .unwrap();
+        assert!(!pk.verify(&other, &r, &s), "{sighash:#x}");
+        // the parsed-signature path agrees (except with SIGHASH_UTXOS)
+        let parsed = crate::btctxparse::extract_btc_input_sig(&signed.inputs[0].script, &[])
+            .unwrap()
+            .remove(0);
+        let via_parse = signed.input_sighash(0, &parsed, &utxo.script, crate::BtcAmount(10_000));
+        if sighash & 0x20 == 0 {
+            assert_eq!(via_parse.unwrap(), digest, "{sighash:#x}");
+        } else {
+            assert_eq!(via_parse, Err(Error::UnsupportedSighash));
+        }
+    }
+    // SIGHASH_UTXOS commits to every spent output
+    let mut missing = entries(0x61);
+    missing[1].prev_script.clear();
+    assert_eq!(tx.clone().sign(&missing), Err(Error::MissingPrevScript(1)));
+    // ... and cannot be combined with ANYONECANPAY, nor taken without the
+    // fork id outside the unified sighash, nor for a segwit spend
+    assert_eq!(
+        tx.clone().sign(&entries(0xe1)),
+        Err(Error::UnsupportedSighash)
+    );
+    assert_eq!(
+        tx.bch_sighash(0, &p2pkh, prevouts[0], 0xe1, &prevouts),
+        Err(Error::UnsupportedSighash)
+    );
+    assert_eq!(
+        tx.bch_sighash(0, &p2pkh, prevouts[0], 0x61, &prevouts[..1]),
+        Err(Error::PrevOutCount)
+    );
+    assert_eq!(
+        tx.bch_sighash(0, &p2pkh, prevouts[0], 0x01, &prevouts),
+        Err(Error::UnsupportedSighash)
+    );
+    let bad = PrevOut {
+        amount: 1,
+        script: &[0xef, 0x00],
+    };
+    assert!(matches!(
+        tx.bch_sighash(0, &p2pkh, bad, 0x41, &[]),
+        Err(Error::CashToken(_))
+    ));
+    // without tokens, ALL|FORKID is the plain BIP-143 preimage
+    let plain = PrevOut {
+        amount: 20_000,
+        script: &p2pkh,
+    };
+    let mid = tx.segwit_v0_midstate();
+    assert_eq!(
+        tx.bch_sighash(1, &p2pkh, plain, 0x41, &[]).unwrap(),
+        mid.sighash(&tx.inputs[1].raw(), &p2pkh, 20_000, 0x41)
+    );
 }

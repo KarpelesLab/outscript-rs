@@ -116,6 +116,9 @@ pub enum Error {
     WitnessScriptMismatch,
     /// No standard witness script matches the key and the scriptPubKey.
     NoMatchingWitnessScript,
+    /// The address does not accept CashTokens: it is not a token-aware
+    /// CashAddr address (type 2 or 3).
+    NotTokenAware,
     /// A signed message cannot be verified against this address type (P2TR,
     /// P2WSH, bare scripts): that needs BIP-322.
     UnsupportedMessageAddress,
@@ -338,6 +341,7 @@ impl core::fmt::Display for Error {
             Error::NoMatchingWitnessScript => {
                 f.write_str("no standard witness script matches the input")
             }
+            Error::NotTokenAware => f.write_str("address does not accept CashTokens"),
             Error::UnsupportedMessageAddress => {
                 f.write_str("signed messages for this address type need BIP-322")
             }

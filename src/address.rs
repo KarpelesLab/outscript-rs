@@ -549,7 +549,7 @@ pub struct DecodedCashAddr {
 /// token-aware forms 2 and 3. Other hash sizes fail with
 /// [`Error::InvalidLength`], other types with
 /// [`Error::UnsupportedAddressVersion`], and size bits that do not match the
-/// payload with a [`bech32`](crate::bech32) error.
+/// payload with a [`bech32`] error.
 #[cfg(feature = "bitcoin")]
 pub fn decode_cashaddr(network: &str, address: &str) -> Result<DecodedCashAddr, Error> {
     let wanted = match network {

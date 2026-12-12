@@ -421,7 +421,9 @@ mod tests {
                 }
             }
             assert_eq!(token.encoded_len(), prefix.len());
-            assert_eq!(token.to_bytes().unwrap(), prefix);
+            let mut out = [0u8; 2100];
+            let n = token.encode_to_slice(&mut out).unwrap();
+            assert_eq!(out[..n], prefix[..]);
 
             // the locking bytecode follows the prefix
             let mut script = prefix.clone();

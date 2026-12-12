@@ -12,10 +12,12 @@ use std::io::{self, Read};
 use crate::address::parse_bitcoin_based_address;
 use crate::btcamount::BtcAmount;
 use crate::btcraw::{
-    PrevOut, RawTx, RawTxIn, RawTxOut, SIGHASH_UNIFIED, SegwitV0Midstate, TapScriptPath,
-    TapSighash, TaprootMidstate, UnifiedSpend, taproot_sighash_of, unified_sighash_of,
+    BCH_SIGHASH_FORKID, BCH_SIGHASH_UTXOS, PrevOut, RawTx, RawTxIn, RawTxOut, SIGHASH_UNIFIED,
+    SegwitV0Midstate, TapScriptPath, TapSighash, TaprootMidstate, UnifiedSpend, taproot_sighash_of,
+    unified_sighash_of,
 };
 use crate::btcvarint::BtcVarInt;
+use crate::cashtoken::{TokenData, split_token_prefix};
 use crate::crypto::SignerError;
 use crate::crypto::secp256k1::DerSignature;
 use crate::crypto::secp256k1::SecpPublicKey;
@@ -115,7 +117,9 @@ pub struct BtcTxOutput {
     pub amount: BtcAmount,
     /// Output index (not serialized in the wire format).
     pub n: usize,
-    /// The scriptPubKey.
+    /// The scriptPubKey: the whole script field of the wire format. On
+    /// Bitcoin Cash it starts with the output's CashTokens prefix, if any
+    /// (see [`split_token`](Self::split_token)).
     pub script: Vec<u8>,
 }
 
@@ -147,15 +151,26 @@ pub struct BtcTxSign<'a> {
     pub amount: BtcAmount,
     /// Sighash flag. 0 defaults to `SIGHASH_ALL`, except for taproot where it
     /// is `SIGHASH_DEFAULT`; taproot accepts every BIP-341 type. Setting
-    /// [`SIGHASH_UNIFIED`] opts into the unified sighash (see [`BtcTx::sign`]).
+    /// [`SIGHASH_UNIFIED`] without the fork id opts into the unified sighash
+    /// (see [`BtcTx::sign`]).
     ///
-    /// Otherwise the ECDSA schemes only sign `SIGHASH_ALL` (1), or for the
-    /// non-segwit ones (`p2pk`, `p2puk`, `p2pkh`, `p2pukh`) the Bitcoin Cash
-    /// `ALL|FORKID` (0x41), which uses the BIP-143 preimage and so needs the
-    /// `amount`. Any other value fails with [`Error::UnsupportedSighash`].
+    /// Otherwise the segwit ECDSA schemes only sign `SIGHASH_ALL` (1). The
+    /// non-segwit ones (`p2pk`, `p2puk`, `p2pkh`, `p2pukh`) sign
+    /// `SIGHASH_ALL`, or the Bitcoin Cash `SIGHASH_FORKID` types (0x40 with
+    /// `ALL`, `NONE` or `SINGLE`, and optionally `ANYONECANPAY` or
+    /// `SIGHASH_UTXOS`, 0x20, but not both): those use the preimage of
+    /// [`RawTx::bch_sighash`], which needs the `amount`, and with
+    /// `SIGHASH_UTXOS` every input's `amount` and `prev_script`. Any other
+    /// value fails with [`Error::UnsupportedSighash`].
     pub sighash: u32,
     /// scriptPubKey of the output being spent (required for taproot, and for
-    /// every input once any input uses the unified sighash).
+    /// every input once any input uses the unified sighash or Bitcoin Cash's
+    /// `SIGHASH_UTXOS`).
+    ///
+    /// On Bitcoin Cash this is the spent output's whole script field
+    /// ([`BtcTxOutput::script`]): a `SIGHASH_FORKID` signature commits to
+    /// its CashTokens prefix, so spending an output that carries tokens
+    /// needs it here, prefix included.
     pub prev_script: Vec<u8>,
     /// Taproot: the merkle root of the script tree the output commits to, for
     /// a key-path spend of such an output (`None` for a BIP-86 output).
@@ -216,9 +231,6 @@ impl<'a> BtcTxSign<'a> {
 /// `SIGHASH_ALL`, the only type the legacy and BIP-143 preimages built here
 /// commit with.
 const SIGHASH_ALL: u32 = 0x01;
-/// `SIGHASH_ALL|SIGHASH_FORKID` of the Bitcoin Cash style networks (fork id
-/// 0): non-segwit inputs signed over the BIP-143 preimage.
-const SIGHASH_ALL_FORKID: u32 = 0x41;
 
 /// How an ECDSA-signed input is spent, which selects its sighash algorithm.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -243,10 +255,11 @@ impl BtcTx {
     /// one, whatever the scheme. It commits to every spent output, so every
     /// entry then needs its `amount` and `prev_script`.
     ///
-    /// Without it, ECDSA inputs are signed with `SIGHASH_ALL` (or the Bitcoin
-    /// Cash `ALL|FORKID` for non-segwit schemes); other types fail with
-    /// [`Error::UnsupportedSighash`] rather than produce a signature over the
-    /// wrong message.
+    /// Without it, ECDSA inputs are signed with `SIGHASH_ALL`, or for
+    /// non-segwit schemes the Bitcoin Cash `SIGHASH_FORKID` types (see
+    /// [`BtcTxSign::sighash`]; a spent output carrying CashTokens needs its
+    /// `prev_script`); other types fail with [`Error::UnsupportedSighash`]
+    /// rather than produce a signature over the wrong message.
     pub fn sign(&mut self, keys: &[BtcTxSign]) -> Result<(), Error> {
         if self.inputs.is_empty() || self.inputs.len() != keys.len() {
             return Err(Error::KeyCount);
@@ -329,6 +342,39 @@ impl BtcTx {
         spend: EcdsaSpend,
         sighash: u32,
     ) -> Result<[u8; 32], Error> {
+        if sighash & BCH_SIGHASH_FORKID != 0 {
+            // Bitcoin Cash: legacy spends only, the defined base types, and
+            // not SIGHASH_UTXOS with ANYONECANPAY
+            let valid = spend == EcdsaSpend::Legacy
+                && sighash <= 0xff
+                && matches!(sighash & 0x1f, 1..=3)
+                && sighash & 0xa0 != 0xa0;
+            if !valid {
+                return Err(Error::UnsupportedSighash);
+            }
+            let keys = cache.keys;
+            let mut prevouts = Vec::new();
+            if sighash & BCH_SIGHASH_UTXOS != 0 {
+                for (i, k) in keys.iter().enumerate() {
+                    if k.prev_script.is_empty() {
+                        return Err(Error::MissingPrevScript(i));
+                    }
+                    prevouts.push(PrevOut {
+                        amount: k.amount.0,
+                        script: &k.prev_script,
+                    });
+                }
+            }
+            let mid = *cache
+                .segwit
+                .get_or_insert_with(|| self.segwit_v0_midstate());
+            let utxo = PrevOut {
+                amount: keys[n].amount.0,
+                script: &keys[n].prev_script,
+            };
+            return self
+                .with_raw(|raw| mid.bch_sighash(raw, n, script_code, utxo, sighash, &prevouts));
+        }
         if sighash & u32::from(SIGHASH_UNIFIED) != 0 {
             // 0x40 is the Bitcoin Cash fork id, whose digests differ
             let hash_type = match u8::try_from(sighash) {
@@ -343,7 +389,7 @@ impl BtcTx {
         }
         let bip143 = match (spend, sighash) {
             (EcdsaSpend::Legacy, SIGHASH_ALL) => false,
-            (EcdsaSpend::SegwitV0, SIGHASH_ALL) | (EcdsaSpend::Legacy, SIGHASH_ALL_FORKID) => true,
+            (EcdsaSpend::SegwitV0, SIGHASH_ALL) => true,
             _ => return Err(Error::UnsupportedSighash),
         };
         if bip143 {
@@ -570,6 +616,50 @@ impl BtcTx {
     /// Adds an output for the given address, auto-detecting the network.
     pub fn add_output(&mut self, address: &str, amount: u64) -> Result<(), Error> {
         self.add_net_output("auto", address, amount)
+    }
+
+    /// Adds a Bitcoin Cash output carrying CashTokens to `address`, a
+    /// token-aware CashAddr address (type 2 or 3) of `network`
+    /// (`bitcoin-cash`, `bitcoin-cash-testnet`, `bitcoin-cash-regtest` or
+    /// `"auto"`).
+    ///
+    /// CHIP-2022-02-CashTokens asks wallets not to send tokens to any other
+    /// address (it may belong to a wallet that cannot spend them): those fail
+    /// with [`Error::NotTokenAware`]. Invalid tokens (see
+    /// [`TokenData::validate`]) fail with [`Error::CashToken`].
+    pub fn add_token_output(
+        &mut self,
+        network: &str,
+        address: &str,
+        amount: u64,
+        token: &TokenData<'_>,
+    ) -> Result<(), Error> {
+        let addr = crate::address::decode_cashaddr(network, address)?;
+        if !addr.token_aware {
+            return Err(Error::NotTokenAware);
+        }
+        let mut output = BtcTxOutput {
+            amount: BtcAmount(amount),
+            n: self.outputs.len(),
+            script: addr.address.script.to_vec(),
+        };
+        output.set_token(Some(token))?;
+        self.outputs.push(output);
+        Ok(())
+    }
+
+    /// The Bitcoin Cash `SIGHASH_FORKID` signature hash of input `index`,
+    /// spending `utxo` (its amount, and its whole script field, CashTokens
+    /// prefix included); see [`RawTx::bch_sighash`].
+    pub fn bch_sighash(
+        &self,
+        index: usize,
+        script_code: &[u8],
+        utxo: PrevOut<'_>,
+        hash_type: u32,
+        prevouts: &[PrevOut<'_>],
+    ) -> Result<[u8; 32], Error> {
+        self.with_raw(|raw| raw.bch_sighash(index, script_code, utxo, hash_type, prevouts))
     }
 
     /// Adds an output for the given address parsed for `network`.
@@ -816,6 +906,32 @@ impl BtcTxInput {
 }
 
 impl BtcTxOutput {
+    /// The output's CashTokens (if its script starts with a token prefix)
+    /// and its locking bytecode, the rest of the script.
+    ///
+    /// A script that starts with the token prefix byte (0xef) but holds no
+    /// valid prefix fails with [`Error::CashToken`]: on Bitcoin Cash such an
+    /// output is invalid. Other networks have no tokens; a script starting
+    /// with 0xef is unspendable there.
+    pub fn split_token(&self) -> Result<(Option<TokenData<'_>>, &[u8]), Error> {
+        Ok(split_token_prefix(&self.script)?)
+    }
+
+    /// Replaces the output's CashTokens: `None` removes them, keeping the
+    /// locking bytecode. Fails with [`Error::CashToken`] (leaving the output
+    /// as it was) if the tokens are not valid or the current script starts
+    /// with an invalid prefix.
+    pub fn set_token(&mut self, token: Option<&TokenData<'_>>) -> Result<(), Error> {
+        let (_, bytecode) = split_token_prefix(&self.script)?;
+        let mut script = match token {
+            Some(t) => t.to_bytes()?,
+            None => Vec::new(),
+        };
+        script.extend_from_slice(bytecode);
+        self.script = script;
+        Ok(())
+    }
+
     fn compute_size(&self) -> usize {
         8 + BtcVarInt(self.script.len() as u64).len() + self.script.len()
     }

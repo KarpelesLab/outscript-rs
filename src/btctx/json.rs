@@ -2,6 +2,7 @@
 //! `decoderawtransaction` (hex scripts, decimal amounts).
 
 use super::*;
+use crate::cashtoken::NftCapability;
 use crate::hexstr;
 
 use serde::de;
@@ -19,19 +20,62 @@ struct ScriptPubKeyJson {
     addresses: Vec<String>,
 }
 
+/// The `tokenData` of a Bitcoin Cash output, as Bitcoin Cash Node's
+/// `decoderawtransaction` writes it.
+#[derive(Serialize, Deserialize)]
+struct TokenDataJson {
+    category: String,
+    #[serde(default = "zero_amount")]
+    amount: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    nft: Option<NftJson>,
+}
+
+fn zero_amount() -> String {
+    "0".into()
+}
+
+#[derive(Serialize, Deserialize)]
+struct NftJson {
+    capability: String,
+    #[serde(default)]
+    commitment: String,
+}
+
 impl Serialize for BtcTxOutput {
+    /// A script with a valid CashTokens prefix is written as Bitcoin Cash
+    /// Node does: the locking bytecode in `scriptPubKey`, the tokens in
+    /// `tokenData`. Any other script is written whole.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut st = serializer.serialize_struct("BtcTxOutput", 3)?;
+        let (token, bytecode) = match self.split_token() {
+            Ok((Some(t), bytecode)) => (Some(t), bytecode),
+            _ => (None, &self.script[..]),
+        };
+        let mut st = serializer.serialize_struct("BtcTxOutput", 4)?;
         st.serialize_field("value", &self.amount)?;
         st.serialize_field("n", &self.n)?;
         st.serialize_field(
             "scriptPubKey",
             &ScriptPubKeyJson {
-                hex: hexstr::encode(&self.script),
+                hex: hexstr::encode(bytecode),
                 typ: String::new(),
                 addresses: Vec::new(),
             },
         )?;
+        match token {
+            Some(t) => st.serialize_field(
+                "tokenData",
+                &TokenDataJson {
+                    category: hexstr::encode(t.category),
+                    amount: t.amount.to_string(),
+                    nft: t.nft.map(|n| NftJson {
+                        capability: n.capability.as_str().into(),
+                        commitment: hexstr::encode(n.commitment),
+                    }),
+                },
+            )?,
+            None => st.skip_field("tokenData")?,
+        }
         st.end()
     }
 }
@@ -50,6 +94,8 @@ struct BtcTxOutputDe {
     n: usize,
     #[serde(rename = "scriptPubKey", default)]
     script_pub_key: Option<ScriptHexJson>,
+    #[serde(rename = "tokenData", default)]
+    token_data: Option<TokenDataJson>,
 }
 
 impl<'de> Deserialize<'de> for BtcTxOutput {
@@ -61,11 +107,38 @@ impl<'de> Deserialize<'de> for BtcTxOutput {
             }
             _ => Vec::new(),
         };
-        Ok(BtcTxOutput {
+        let mut output = BtcTxOutput {
             amount: de.value,
             n: de.n,
             script,
-        })
+        };
+        if let Some(t) = de.token_data {
+            let category: [u8; 32] = hexstr::decode(&t.category)
+                .and_then(|c| c.try_into().ok())
+                .ok_or_else(|| de::Error::custom("token category must be 32 hex bytes"))?;
+            let amount = t
+                .amount
+                .parse()
+                .map_err(|_| de::Error::custom("invalid token amount"))?;
+            let commitment = match &t.nft {
+                Some(n) => {
+                    hexstr::decode(&n.commitment).ok_or_else(|| de::Error::custom(INVALID_HEX))?
+                }
+                None => Vec::new(),
+            };
+            let mut token = TokenData::fungible(category, amount);
+            if let Some(n) = &t.nft {
+                let capability = NftCapability::from_name(&n.capability)
+                    .ok_or_else(|| de::Error::custom("invalid NFT capability"))?;
+                token = TokenData::nft(category, capability, &commitment).with_amount(amount);
+            }
+            // the locking bytecode must not carry a prefix of its own
+            if output.script.first() == Some(&crate::cashtoken::PREFIX_TOKEN) {
+                return Err(de::Error::custom("scriptPubKey starts with a token prefix"));
+            }
+            output.set_token(Some(&token)).map_err(de::Error::custom)?;
+        }
+        Ok(output)
     }
 }
 

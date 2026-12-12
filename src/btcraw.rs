@@ -23,6 +23,11 @@
 //! The unified opt-in sighash ([`RawTx::unified_sighash`]), selected by
 //! [`SIGHASH_UNIFIED`] in the hash type, covers every script type and hash
 //! type.
+//!
+//! Bitcoin Cash's `SIGHASH_FORKID` signature hash ([`RawTx::bch_sighash`],
+//! or [`SegwitV0Midstate::bch_sighash`]) covers every hash type, the
+//! CashTokens prefix of the spent output and `SIGHASH_UTXOS`
+//! ([`BCH_SIGHASH_UTXOS`]).
 
 pub use crate::Error;
 
@@ -155,6 +160,16 @@ fn output_count<T: TxSource + ?Sized>(tx: &T) -> usize {
     tx.for_each_output(&mut |_| n += 1);
     n
 }
+
+/// Bitcoin Cash `SIGHASH_FORKID` (0x40): the signature hash is the
+/// BIP-143-style one of [`RawTx::bch_sighash`].
+pub const BCH_SIGHASH_FORKID: u32 = 0x40;
+
+/// Bitcoin Cash `SIGHASH_UTXOS` (0x20, CHIP-2022-02-CashTokens): the
+/// signature also commits to every output the transaction spends. It needs
+/// [`BCH_SIGHASH_FORKID`] and excludes `SIGHASH_ANYONECANPAY`. (Bitcoin
+/// Knots' [`SIGHASH_UNIFIED`] uses the same bit without the fork id.)
+pub const BCH_SIGHASH_UTXOS: u32 = 0x20;
 
 /// `SIGHASH_ALL`: the signature commits to every input and output.
 const SIGHASH_ALL: u32 = 0x01;
@@ -501,6 +516,39 @@ impl<'a> RawTx<'a> {
             .sighash_any_type(self, index, script_code, amount, hash_type)
     }
 
+    /// The Bitcoin Cash signature hash (`SIGHASH_FORKID`, fork id 0) of
+    /// input `index` spending `utxo`, for any `hash_type`, as Bitcoin Cash
+    /// Node computes it.
+    ///
+    /// The preimage is BIP-143's, extended by CHIP-2022-02-CashTokens:
+    ///
+    /// - if `utxo.script` (the spent output's whole script field, as
+    ///   [`BtcTxOutput::script`](crate::btctx::BtcTxOutput::script) holds
+    ///   it) starts with a token prefix, the prefix is signed right before
+    ///   the scriptCode, whatever the hash type ([`Error::CashToken`] if the
+    ///   prefix is invalid); the scriptCode itself never includes it;
+    /// - with [`BCH_SIGHASH_UTXOS`], `hashUtxos` (the double SHA-256 of
+    ///   every spent output, in input order, serialized as outputs, token
+    ///   prefixes included) follows `hashPrevouts`; `prevouts` lists them
+    ///   (it is ignored otherwise, and may be empty).
+    ///
+    /// `hash_type` must include [`BCH_SIGHASH_FORKID`], and not combine
+    /// `SIGHASH_UTXOS` with `SIGHASH_ANYONECANPAY`
+    /// ([`Error::UnsupportedSighash`]); the outputs are signed as BIP-143
+    /// does for `SIGHASH_ALL`, `NONE` and `SINGLE`. The amount signed is
+    /// `utxo.amount`.
+    pub fn bch_sighash(
+        &self,
+        index: usize,
+        script_code: &[u8],
+        utxo: PrevOut<'_>,
+        hash_type: u32,
+        prevouts: &[PrevOut<'_>],
+    ) -> Result<[u8; 32], Error> {
+        self.segwit_v0_midstate()
+            .bch_sighash(self, index, script_code, utxo, hash_type, prevouts)
+    }
+
     /// Precomputes the BIP-143 hashes shared by every input's sighash.
     pub fn segwit_v0_midstate(&self) -> SegwitV0Midstate {
         segwit_v0_midstate_of(self)
@@ -673,6 +721,78 @@ impl SegwitV0Midstate {
             put_varint(s, script_code.len());
             s.put(script_code);
             s.put(&amount.to_le_bytes());
+            s.put(&input.sequence.to_le_bytes());
+            s.put(&hash_outputs);
+            s.put(&self.locktime.to_le_bytes());
+            s.put(&hash_type.to_le_bytes());
+        }))
+    }
+}
+
+impl SegwitV0Midstate {
+    /// The Bitcoin Cash `SIGHASH_FORKID` signature hash of input `index` of
+    /// `tx` (the transaction this midstate was computed from); see
+    /// [`RawTx::bch_sighash`].
+    pub fn bch_sighash(
+        &self,
+        tx: &RawTx<'_>,
+        index: usize,
+        script_code: &[u8],
+        utxo: PrevOut<'_>,
+        hash_type: u32,
+        prevouts: &[PrevOut<'_>],
+    ) -> Result<[u8; 32], Error> {
+        let input = tx.inputs.get(index).ok_or(Error::InputIndex)?;
+        let anyone_can_pay = hash_type & SIGHASH_ANYONECANPAY != 0;
+        let utxos = hash_type & BCH_SIGHASH_UTXOS != 0;
+        if hash_type & BCH_SIGHASH_FORKID == 0 || (utxos && anyone_can_pay) {
+            return Err(Error::UnsupportedSighash);
+        }
+        let hash_utxos = if utxos {
+            if prevouts.len() != tx.inputs.len() {
+                return Err(Error::PrevOutCount);
+            }
+            Some(dsha256_with(|s| {
+                prevouts.iter().for_each(|p| put_output(s, p))
+            }))
+        } else {
+            None
+        };
+        let (token, _) = crate::cashtoken::split_token_prefix(utxo.script)?;
+        let none = hash_type & 0x1f == SIGHASH_NONE;
+        let single = hash_type & 0x1f == SIGHASH_SINGLE;
+        let zero = [0u8; 32];
+        let hash_prevouts = if anyone_can_pay {
+            zero
+        } else {
+            self.hash_prevouts
+        };
+        let hash_sequence = if anyone_can_pay || single || none {
+            zero
+        } else {
+            self.hash_sequence
+        };
+        let hash_outputs = if !single && !none {
+            self.hash_outputs
+        } else if let (true, Some(output)) = (single, tx.outputs.get(index)) {
+            dsha256_with(|s| put_output(s, output))
+        } else {
+            zero
+        };
+        Ok(dsha256_with(|s| {
+            s.put(&self.version.to_le_bytes());
+            s.put(&hash_prevouts);
+            if let Some(h) = &hash_utxos {
+                s.put(h);
+            }
+            s.put(&hash_sequence);
+            put_outpoint(s, input);
+            if let Some(token) = &token {
+                token.write(&mut |b| s.put(b));
+            }
+            put_varint(s, script_code.len());
+            s.put(script_code);
+            s.put(&utxo.amount.to_le_bytes());
             s.put(&input.sequence.to_le_bytes());
             s.put(&hash_outputs);
             s.put(&self.locktime.to_le_bytes());

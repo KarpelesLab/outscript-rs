@@ -299,7 +299,13 @@ impl BtcInputSig {
 
 impl BtcTx {
     /// Recomputes the 32-byte digest the parsed signature at input `n`
-    /// committed to. Supports p2pkh, p2wpkh and p2sh-multisig with SIGHASH_ALL.
+    /// committed to. Supports p2pkh, p2wpkh and p2sh-multisig with
+    /// SIGHASH_ALL, and p2pkh and p2sh-multisig with the Bitcoin Cash
+    /// `SIGHASH_FORKID` types other than `SIGHASH_UTXOS` (which needs every
+    /// spent output: use [`BtcTx::bch_sighash`]).
+    ///
+    /// For Bitcoin Cash, `prev_script` is the spent output's whole script
+    /// field, CashTokens prefix included (the signature commits to it).
     pub fn input_sighash(
         &self,
         n: usize,
@@ -309,6 +315,23 @@ impl BtcTx {
     ) -> Result<[u8; 32], Error> {
         if n >= self.inputs.len() {
             return Err(Error::InputIndex);
+        }
+        if sig.sighash_flag & crate::btcraw::BCH_SIGHASH_FORKID != 0
+            && sig.sighash_flag & crate::btcraw::BCH_SIGHASH_UTXOS == 0
+        {
+            let script_code = match sig.scheme.as_str() {
+                "p2pkh" => crate::cashtoken::split_token_prefix(prev_script)?.1,
+                "p2sh-multisig" if sig.redeem_script.is_empty() => {
+                    return Err(Error::MissingScript);
+                }
+                "p2sh-multisig" => &sig.redeem_script,
+                _ => return Err(Error::UnsupportedScheme),
+            };
+            let utxo = crate::btcraw::PrevOut {
+                amount: amount.0,
+                script: prev_script,
+            };
+            return self.bch_sighash(n, script_code, utxo, sig.sighash_flag, &[]);
         }
         if sig.sighash_flag != 1 {
             return Err(Error::UnsupportedSighash);
