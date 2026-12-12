@@ -149,18 +149,321 @@ pub(super) fn hash28(c: &Cbor) -> Option<[u8; 28]> {
     c.as_bytes()?.try_into().ok()
 }
 
+/// The CBOR tag of a set (#6.258).
+const SET_TAG: u64 = 258;
+
+/// The CBOR tag of a rational (#6.30), the unit interval of a pool's margin.
+const RATIONAL: u64 = 30;
+
+/// A stake pool relay: how the pool's node is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CardanoRelay {
+    /// `[0, port / null, ipv4 / null, ipv6 / null]`: an IP address.
+    SingleHostAddr {
+        /// The port, if any.
+        port: Option<u16>,
+        /// The IPv4 address, if any.
+        ipv4: Option<[u8; 4]>,
+        /// The IPv6 address, if any, its 16 bytes as the ledger writes them.
+        ipv6: Option<[u8; 16]>,
+    },
+    /// `[1, port / null, dns_name]`: a host name (an A or AAAA record).
+    SingleHostName {
+        /// The port, if any.
+        port: Option<u16>,
+        /// The host name, at most 128 bytes.
+        dns_name: String,
+    },
+    /// `[2, dns_name]`: a name with SRV records.
+    MultiHostName {
+        /// The name, at most 128 bytes.
+        dns_name: String,
+    },
+}
+
+impl CardanoRelay {
+    fn to_cbor(&self) -> Result<Cbor, Error> {
+        let port = |p: &Option<u16>| p.map_or(Cbor::Null, |p| Cbor::Uint(p.into()));
+        let name = |n: &String| {
+            if n.len() > 128 {
+                return Err(Error::InvalidLength);
+            }
+            Ok(Cbor::Text(n.clone()))
+        };
+        let bytes = |b: Option<&[u8]>| b.map_or(Cbor::Null, |b| Cbor::Bytes(b.to_vec()));
+        Ok(Cbor::Array(match self {
+            CardanoRelay::SingleHostAddr {
+                port: p,
+                ipv4,
+                ipv6,
+            } => vec![
+                Cbor::Uint(0),
+                port(p),
+                bytes(ipv4.as_ref().map(|a| &a[..])),
+                bytes(ipv6.as_ref().map(|a| &a[..])),
+            ],
+            CardanoRelay::SingleHostName { port: p, dns_name } => {
+                vec![Cbor::Uint(1), port(p), name(dns_name)?]
+            }
+            CardanoRelay::MultiHostName { dns_name } => vec![Cbor::Uint(2), name(dns_name)?],
+        }))
+    }
+
+    fn from_cbor(c: &Cbor) -> Option<Self> {
+        fn nullable<T>(c: &Cbor, f: impl FnOnce(&Cbor) -> Option<T>) -> Option<Option<T>> {
+            match c {
+                Cbor::Null => Some(None),
+                c => f(c).map(Some),
+            }
+        }
+        let port = |c: &Cbor| nullable(c, |c| c.as_uint()?.try_into().ok());
+        let name = |c: &Cbor| Some(String::from(c.as_text().filter(|n| n.len() <= 128)?));
+        let items = c.as_array()?;
+        let (kind, args) = items.split_first()?;
+        Some(match (kind.as_uint()?, args) {
+            (0, [p, v4, v6]) => CardanoRelay::SingleHostAddr {
+                port: port(p)?,
+                ipv4: nullable(v4, |c| c.as_bytes()?.try_into().ok())?,
+                ipv6: nullable(v6, |c| c.as_bytes()?.try_into().ok())?,
+            },
+            (1, [p, n]) => CardanoRelay::SingleHostName {
+                port: port(p)?,
+                dns_name: name(n)?,
+            },
+            (2, [n]) => CardanoRelay::MultiHostName { dns_name: name(n)? },
+            _ => return None,
+        })
+    }
+}
+
+/// Where a stake pool's metadata is: its URL and the hash of the document
+/// (`pool_metadata` in the CDDL).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct CardanoPoolMetadata {
+    /// The URL, at most 128 bytes.
+    pub url: String,
+    /// The blake2b-256 hash of the document: 32 bytes as wallets write it,
+    /// though the ledger takes any length (and its CDDL golden data has 2).
+    pub hash: Vec<u8>,
+}
+
+impl CardanoPoolMetadata {
+    /// The metadata at `url`, of the document hashing to `hash`.
+    pub fn new(url: impl Into<String>, hash: impl Into<Vec<u8>>) -> CardanoPoolMetadata {
+        CardanoPoolMetadata {
+            url: url.into(),
+            hash: hash.into(),
+        }
+    }
+
+    fn to_cbor(metadata: &Option<Self>) -> Result<Cbor, Error> {
+        match metadata {
+            None => Ok(Cbor::Null),
+            Some(m) if m.url.len() > 128 => Err(Error::InvalidLength),
+            Some(m) => Ok(Cbor::Array(vec![
+                Cbor::Text(m.url.clone()),
+                Cbor::Bytes(m.hash.clone()),
+            ])),
+        }
+    }
+
+    fn from_cbor(c: &Cbor) -> Option<Option<Self>> {
+        match c {
+            Cbor::Null => Some(None),
+            c => match c.as_array()? {
+                [url, hash] => Some(Some(CardanoPoolMetadata {
+                    url: url.as_text().filter(|u| u.len() <= 128)?.into(),
+                    hash: hash.as_bytes()?.to_vec(),
+                })),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// The parameters of a stake pool, as its registration certificate states
+/// them (`pool_params` in the CDDL).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct CardanoPoolParams {
+    /// The pool's id: the hash of its cold key (the operator).
+    pub operator: [u8; 28],
+    /// The hash of the pool's VRF verification key.
+    pub vrf_key_hash: [u8; 32],
+    /// The stake the owners pledge, in lovelace.
+    pub pledge: u64,
+    /// The fixed cost per epoch, in lovelace.
+    pub cost: u64,
+    /// The margin, a fraction of at most 1: numerator and denominator.
+    pub margin: (u64, u64),
+    /// The raw reward account (29 bytes: header `0xe0`/`0xe1`/`0xf0`/`0xf1`
+    /// then the credential).
+    pub reward_account: Vec<u8>,
+    /// The hashes of the owners' stake keys, which must witness the
+    /// registration.
+    pub owners: Vec<[u8; 28]>,
+    /// Whether the owners are written with the set tag (#6.258), as Conway
+    /// tools do.
+    pub owners_tagged: bool,
+    /// The relays.
+    pub relays: Vec<CardanoRelay>,
+    /// The pool's metadata, if any.
+    pub metadata: Option<CardanoPoolMetadata>,
+}
+
+impl CardanoPoolParams {
+    /// The parameters of the pool `operator`, without owners, relays or
+    /// metadata.
+    pub fn new(
+        operator: [u8; 28],
+        vrf_key_hash: [u8; 32],
+        pledge: u64,
+        cost: u64,
+        margin: (u64, u64),
+        reward_account: impl Into<Vec<u8>>,
+    ) -> CardanoPoolParams {
+        CardanoPoolParams {
+            operator,
+            vrf_key_hash,
+            pledge,
+            cost,
+            margin,
+            reward_account: reward_account.into(),
+            owners: Vec::new(),
+            owners_tagged: false,
+            relays: Vec::new(),
+            metadata: None,
+        }
+    }
+
+    /// Appends an owner, by the hash of its stake key.
+    #[must_use]
+    pub fn with_owner(mut self, key_hash: [u8; 28]) -> CardanoPoolParams {
+        self.owners.push(key_hash);
+        self
+    }
+
+    /// Appends a relay.
+    #[must_use]
+    pub fn with_relay(mut self, relay: CardanoRelay) -> CardanoPoolParams {
+        self.relays.push(relay);
+        self
+    }
+
+    /// Sets the metadata.
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: CardanoPoolMetadata) -> CardanoPoolParams {
+        self.metadata = Some(metadata);
+        self
+    }
+
+    /// The certificate's items after its kind.
+    fn to_cbor_items(&self) -> Result<Vec<Cbor>, Error> {
+        let (num, den) = self.margin;
+        if den == 0 || num > den {
+            return Err(Error::InvalidData);
+        }
+        if self.reward_account.len() != 29 {
+            return Err(Error::InvalidLength);
+        }
+        let mut owners = Cbor::Array(
+            self.owners
+                .iter()
+                .map(|h| Cbor::Bytes(h.to_vec()))
+                .collect(),
+        );
+        if self.owners_tagged {
+            owners = Cbor::Tag(SET_TAG, Box::new(owners));
+        }
+        Ok(vec![
+            Cbor::Bytes(self.operator.to_vec()),
+            Cbor::Bytes(self.vrf_key_hash.to_vec()),
+            Cbor::Uint(self.pledge),
+            Cbor::Uint(self.cost),
+            Cbor::Tag(
+                RATIONAL,
+                Box::new(Cbor::Array(vec![Cbor::Uint(num), Cbor::Uint(den)])),
+            ),
+            Cbor::Bytes(self.reward_account.clone()),
+            owners,
+            Cbor::Array(
+                self.relays
+                    .iter()
+                    .map(CardanoRelay::to_cbor)
+                    .collect::<Result<_, _>>()?,
+            ),
+            CardanoPoolMetadata::to_cbor(&self.metadata)?,
+        ])
+    }
+
+    fn from_cbor_items(items: &[Cbor]) -> Option<Self> {
+        let [
+            op,
+            vrf,
+            pledge,
+            cost,
+            margin,
+            reward,
+            owners,
+            relays,
+            metadata,
+        ] = items
+        else {
+            return None;
+        };
+        let margin = match margin {
+            Cbor::Tag(RATIONAL, m) => match m.as_array()? {
+                [num, den] => (num.as_uint()?, den.as_uint()?),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if margin.1 == 0 || margin.0 > margin.1 {
+            return None;
+        }
+        let (owners_tagged, owners) = match owners {
+            Cbor::Tag(SET_TAG, owners) => (true, &**owners),
+            owners => (false, owners),
+        };
+        let reward_account = reward.as_bytes()?.to_vec();
+        if reward_account.len() != 29 {
+            return None;
+        }
+        Some(CardanoPoolParams {
+            operator: hash28(op)?,
+            vrf_key_hash: vrf.as_bytes()?.try_into().ok()?,
+            pledge: pledge.as_uint()?,
+            cost: cost.as_uint()?,
+            margin,
+            reward_account,
+            owners: owners
+                .as_array()?
+                .iter()
+                .map(hash28)
+                .collect::<Option<_>>()?,
+            owners_tagged,
+            relays: relays
+                .as_array()?
+                .iter()
+                .map(CardanoRelay::from_cbor)
+                .collect::<Option<_>>()?,
+            metadata: CardanoPoolMetadata::from_cbor(metadata)?,
+        })
+    }
+}
+
 /// A certificate (body key 4), in the Conway era's numbering.
-///
-/// Stake pools' registration (3) is not modelled: a transaction that carries
-/// one is parsed with its certificates left in the body as they are (key 4
-/// is then listed by [`CardanoParsed::extra_body_keys`](super::CardanoParsed::extra_body_keys)).
 ///
 /// A wallet registers and delegates its stake key with [`Registration`](Self::Registration)
 /// (or the legacy [`StakeRegistration`](Self::StakeRegistration), whose
 /// deposit is implicit), [`StakeDelegation`](Self::StakeDelegation) and
 /// [`VoteDelegation`](Self::VoteDelegation), or with one of the combined
 /// forms; every certificate but the two registrations without delegation
-/// must be witnessed by the stake key.
+/// must be witnessed by the stake key. A stake pool is registered (or its
+/// parameters updated) with [`PoolRegistration`](Self::PoolRegistration),
+/// witnessed by its cold key and its owners' stake keys.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CardanoCertificate {
@@ -177,6 +480,11 @@ pub enum CardanoCertificate {
         /// The pool's id: the hash of its cold key.
         pool: [u8; 28],
     },
+    /// `[3, operator, vrf_key_hash, pledge, cost, margin, reward_account,
+    /// owners, relays, metadata / null]`: registers a stake pool, or updates
+    /// the parameters of a registered one. The operator (the pool's cold key)
+    /// and every owner must witness it.
+    PoolRegistration(Box<CardanoPoolParams>),
     /// `[4, pool, epoch]`: retires a stake pool at an epoch.
     PoolRetirement {
         /// The pool's id.
@@ -302,6 +610,11 @@ impl CardanoCertificate {
             } => {
                 vec![Cbor::Uint(2), credential.to_cbor(), pool(p)]
             }
+            C::PoolRegistration(params) => {
+                let mut items = vec![Cbor::Uint(3)];
+                items.extend(params.to_cbor_items()?);
+                items
+            }
             C::PoolRetirement { pool: p, epoch } => {
                 vec![Cbor::Uint(4), pool(p), Cbor::Uint(*epoch)]
             }
@@ -385,8 +698,7 @@ impl CardanoCertificate {
         Ok(Cbor::Array(items))
     }
 
-    /// Decodes a certificate, `None` for one of a kind this crate does not
-    /// model or one that does not follow the CDDL.
+    /// Decodes a certificate, `None` for one that does not follow the CDDL.
     pub(super) fn from_cbor(c: &Cbor) -> Option<Self> {
         use CardanoCertificate as C;
         let items = c.as_array()?;
@@ -400,6 +712,9 @@ impl CardanoCertificate {
                 credential: cred(c)?,
                 pool: hash28(p)?,
             },
+            (3, params) => {
+                C::PoolRegistration(Box::new(CardanoPoolParams::from_cbor_items(params)?))
+            }
             (4, [p, e]) => C::PoolRetirement {
                 pool: hash28(p)?,
                 epoch: e.as_uint()?,

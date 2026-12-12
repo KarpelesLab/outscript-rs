@@ -364,7 +364,7 @@ fn ledger_golden_transactions() {
     for (era, extra_keys, votes, proposals) in [
         ("alonzo", &[4, 6, 7][..], 0, 0),
         ("babbage", &[4, 6, 7], 0, 0),
-        ("conway", &[4, 7], 3, 7),
+        ("conway", &[7], 3, 7),
     ] {
         let raw = hex::decode(
             std::fs::read_to_string(format!(
@@ -377,8 +377,8 @@ fn ledger_golden_transactions() {
         .unwrap();
         let tx = CardanoTx::from_bytes(&raw).unwrap();
         let parsed = tx.parsed.as_ref().unwrap();
-        // pool registration certificates (4), auxiliary data with scripts
-        // (7), protocol parameter updates (6)
+        // genesis delegation and MIR certificates before Conway (4),
+        // auxiliary data with scripts (7), protocol parameter updates (6)
         assert_eq!(parsed.extra_body_keys(), extra_keys, "{era}");
         assert_eq!(parsed.undecoded_witness_keys(), &[] as &[u64], "{era}");
         assert_eq!(tx.to_bytes().unwrap(), raw, "{era}");
@@ -390,7 +390,11 @@ fn ledger_golden_transactions() {
         // the fields shown are written anew as they were
         let rebuilt = CardanoTx {
             parsed: None,
-            certificates: Vec::new(),
+            certificates: if extra_keys.contains(&4) {
+                Vec::new()
+            } else {
+                tx.certificates.clone()
+            },
             metadata: Vec::new(),
             ..tx.clone()
         };
@@ -717,7 +721,9 @@ fn builds_and_parses_back() {
     ];
     tx.set_script_data_hash(cost_models).unwrap();
     tx.sign(&[[5; 32]]).unwrap();
-    tx.verify().unwrap();
+    // the bootstrap witness, made up, does not verify: it comes after the
+    // vkey witness
+    assert_eq!(tx.verify(), Err(Error::SignatureVerification(1)));
 
     for format in [CardanoRedeemerFormat::Map, CardanoRedeemerFormat::Array] {
         let mut tx = tx.clone();
@@ -747,7 +753,7 @@ fn builds_and_parses_back() {
         assert_eq!(back.plutus_scripts.len(), 2);
         assert_eq!(back.hash(), tx.hash());
         assert_eq!(back.to_bytes().unwrap(), bytes);
-        back.verify().unwrap();
+        assert_eq!(back.verify(), Err(Error::SignatureVerification(1)));
         // the hash depends on the redeemers' form, which the parsed
         // transaction hashes as written
         assert_eq!(

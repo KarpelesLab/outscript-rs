@@ -512,6 +512,8 @@ pub use cardanotx::{
     CardanoRedeemerTag, CardanoScript, CardanoVote, CardanoVoteChoice, CardanoVoter,
     cardano_language_views, cardano_script_data_hash,
 };
+#[cfg(all(feature = "alloc", feature = "cardano"))]
+pub use cardanotx::{CardanoPoolMetadata, CardanoPoolParams, CardanoRelay};
 #[cfg(all(feature = "alloc", feature = "evm"))]
 pub use evmabi::{AbiBuffer, AbiValue, evm_call};
 #[cfg(feature = "evm")]

@@ -12,7 +12,8 @@
 //! - staking and governance certificates ([`CardanoCertificate`]): stake
 //!   registration, deregistration and delegation to a pool, vote delegation
 //!   to a DRep (or always abstain / always no confidence), the combined
-//!   Conway forms, pool retirement, DRep and committee certificates;
+//!   Conway forms, pool registration ([`CardanoPoolParams`]) and
+//!   retirement, DRep and committee certificates;
 //! - reward withdrawals ([`CardanoWithdrawal`]);
 //! - minting and burning ([`CardanoMint`]), with the minting policies as
 //!   native script witnesses ([`CardanoNativeScript`]);
@@ -26,13 +27,13 @@
 //!   ([`CardanoPlutusData`], [`CardanoRedeemer`]) in the witness set;
 //! - governance: votes ([`CardanoVote`]) and proposals
 //!   ([`CardanoProposal`]), the treasury value and donations;
-//! - Ed25519 vkey witnesses, and bootstrap (Byron) witnesses.
+//! - Ed25519 vkey witnesses, and bootstrap (Byron) witnesses
+//!   ([`CardanoBootstrapWitness`]), whose key can be checked against the
+//!   Byron address of the output it spends.
 //!
 //! Scripts are not run: the execution budgets of the redeemers and the fee
 //! are the caller's, and so are the cost models the script data hash
-//! commits to (see [`CardanoTx::set_script_data_hash`]). Pool registration
-//! certificates are not modelled: they are kept as they are in a
-//! transaction that is parsed (see below), and cannot be built. Sets
+//! commits to (see [`CardanoTx::set_script_data_hash`]). Sets
 //! (inputs, certificates, required signers, witnesses) are written as plain
 //! arrays (the CDDL `set` form without the optional #6.258 tag).
 //!
@@ -191,6 +192,7 @@ use crate::crypto::SignerError;
 use crate::crypto::ed25519;
 use crate::hash::blake2b_256;
 
+mod byron;
 mod fields;
 mod gov;
 mod plutus;
@@ -198,10 +200,13 @@ mod plutus;
 mod tests;
 #[cfg(test)]
 mod tests_plutus;
+#[cfg(test)]
+mod tests_pool_bootstrap;
 
 pub use fields::{
     CardanoAnchor, CardanoCertificate, CardanoCredential, CardanoDrep, CardanoMetadatum,
-    CardanoMint, CardanoNativeScript, CardanoWithdrawal,
+    CardanoMint, CardanoNativeScript, CardanoPoolMetadata, CardanoPoolParams, CardanoRelay,
+    CardanoWithdrawal,
 };
 use fields::{check_unique_keys, metadata_cbor, metadata_from_aux, mint_from_cbor, mint_map};
 pub use gov::{
@@ -304,7 +309,7 @@ pub struct CardanoVkeyWitness {
 ///
 /// - [`extra_body_keys`](Self::extra_body_keys) lists the body fields that
 ///   have no counterpart in [`CardanoTx`], and those that do but could not
-///   be decoded into it (certificates including a pool registration,
+///   be decoded into it (certificates that do not follow the CDDL,
 ///   auxiliary data holding more than metadata, ...). A wallet showing a
 ///   transaction for approval must not present the fields as the whole of
 ///   it when this is not empty.
@@ -377,7 +382,7 @@ impl CardanoParsed {
     /// order. These are the fields it does not model (keys the Conway CDDL
     /// does not have, such as 6, the pre-Conway protocol parameter update),
     /// and those it does but that could not be decoded into it: 4 when a
-    /// certificate is of a kind it does not model (pool registration), 7
+    /// certificate does not follow the CDDL, 7
     /// (the auxiliary data hash) when the auxiliary data holds more than
     /// metadata or does not hash to it, 1 when an output's datum or script
     /// reference is not one this crate writes the same way, 16 likewise for
@@ -1127,8 +1132,15 @@ impl CardanoTx {
         Ok(())
     }
 
-    /// Verifies every vkey witness signature against the transaction body
-    /// digest.
+    /// Verifies every vkey witness signature, then every bootstrap witness
+    /// signature, against the transaction body digest. A signature that
+    /// does not verify fails with [`Error::SignatureVerification`]: the
+    /// index of the vkey witness, or for a bootstrap witness the number of
+    /// vkey witnesses plus its index.
+    ///
+    /// That a bootstrap witness is for the Byron address of the output it
+    /// spends is not checked, as the outputs spent are not in the
+    /// transaction: see [`CardanoBootstrapWitness::check_byron_address`].
     pub fn verify(&self) -> Result<(), Error> {
         let digest = self.sign_bytes()?;
         for (i, w) in self.witnesses.iter().enumerate() {
@@ -1145,6 +1157,14 @@ impl CardanoTx {
             if !ed25519::verify(&pk, &digest, &sig) {
                 return Err(Error::SignatureVerification(i));
             }
+        }
+        for (i, w) in self.bootstrap_witnesses.iter().enumerate() {
+            w.verify(&digest).map_err(|e| match e {
+                Error::SignatureVerification(_) => {
+                    Error::SignatureVerification(self.witnesses.len() + i)
+                }
+                e => e,
+            })?;
         }
         Ok(())
     }
@@ -1277,8 +1297,7 @@ impl CardanoTx {
     /// Every field of the Conway body is decoded into the fields of the
     /// result (outputs in the legacy array form and the post-Alonzo map
     /// form, with their datums and script references in
-    /// [`output_extras`](Self::output_extras)), but for pool registration
-    /// certificates, and so are the metadata of the auxiliary data and every
+    /// [`output_extras`](Self::output_extras)), and so are the metadata of the auxiliary data and every
     /// entry of the witness set. What cannot be decoded is preserved without
     /// being decoded (see [`CardanoParsed::extra_body_keys`] and
     /// [`CardanoParsed::undecoded_witness_keys`]).
@@ -1565,8 +1584,8 @@ fn decode_field_indefinite<T>(value: &[u8], f: impl FnOnce(&Cbor) -> Option<T>) 
 ///
 /// Inputs, outputs, fee and ttl must decode. The fields modelled since
 /// (certificates, withdrawals, ...) are noted as extra keys when they do not,
-/// as before they were modelled: a transaction with a pool registration
-/// certificate still parses, with its certificates kept as they are.
+/// as before they were modelled: a transaction with a certificate that does
+/// not follow the CDDL still parses, with its certificates kept as they are.
 fn parse_body(raw: &[u8]) -> Result<Body, Error> {
     let mut body = Body::default();
     for (key, _, value) in split_uint_map(raw)? {
