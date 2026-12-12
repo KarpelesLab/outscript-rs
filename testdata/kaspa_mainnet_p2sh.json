@@ -1,0 +1,143 @@
+{
+ "_source": "Kaspa mainnet P2SH 2-of-4 multisig spends from kaspa:precqv0krj3r6uyyfa36ga7s0u9jct0v4wg8ctsfde2gkrsgwgw8jgxfzfc98. `rpc`: the transaction as kaspad's RPC returns it, copied verbatim from https://api.kaspa.org/blocks/{blockHash}?includeTransactions=true (fetched 2026-12-13; that API writes zero lockTime, sequence and gas as null, and `mass` repeats `verboseData.computeMass`: these transactions commit to a zero storage mass, as their hashes confirm); `verboseData.transactionId` and `verboseData.hash` are the node's. `utxos`: the spent outputs (amount and script, script version 0), from https://api.kaspa.org/transactions/{previous id}?outputs=true (fetched 2026-12-13).",
+ "transactions": [
+  {
+   "id": "fba6a16bfc70726f6783a6dba257f4434fc1e63d09cc80bcf0af89c67ed4d280",
+   "rpc": {
+    "inputs": [
+     {
+      "previousOutpoint": {
+       "transactionId": "7859ed2315d9ec797b601fb5e3b8d161e54c60279d054694e09382a40c14375e",
+       "index": 1
+      },
+      "signatureScript": "4177203a6b8a485642994071287de5f14da5f9ab58d808721013af7462c65d5158c80a75bae2a68a073c7df0af070e1da617daed0e34bfebaa4c84f5246ca75c070141bded784ca8c59419a7f002c48184ce6070ccc9be50522d5128b2de9ec2d0ba748591075633a862f8a68099eaea1f873447d7bbc3cb2e1ee076829cd88cf15818014c875220961f06aa49b582967d78f4ac41e9553234d8be26790532fe5e43682e90911f8a20cf28e892f9bfa6cba7c66484ab94556dae9cedbdc4a3f090eaf470b55fd813f520e84423417eb99b3a2a4015a88f3c4f8d62ee35bb5ac7538fd79aef98472c080a20718a828e6cdfa297378edb04f41da369e1719a4b6be0531eb68d7fdca2d9a1a954ae",
+      "sigOpCount": 4,
+      "sequence": null,
+      "computeBudget": null
+     }
+    ],
+    "outputs": [
+     {
+      "amount": 17600000000000,
+      "scriptPublicKey": {
+       "scriptPublicKey": "20992be367c150090bbe8302d99c1713637b90296e7ee23d993294087efeaa3d9bac",
+       "version": 0
+      },
+      "verboseData": {
+       "scriptPublicKeyType": "pubkey",
+       "scriptPublicKeyAddress": "kaspa:qzvjhcm8c9gqjza7svpdn8qhzd3hhypfdelwy0vex22qslh74g7ekpn09fpkd"
+      },
+      "covenant": null
+     },
+     {
+      "amount": 19497999980000,
+      "scriptPublicKey": {
+       "scriptPublicKey": "aa20f38031f61ca23d70844f63a477d07f0b2c2decab907c2e096e548b0e08721c7987",
+       "version": 0
+      },
+      "verboseData": {
+       "scriptPublicKeyType": "scripthash",
+       "scriptPublicKeyAddress": "kaspa:precqv0krj3r6uyyfa36ga7s0u9jct0v4wg8ctsfde2gkrsgwgw8jgxfzfc98"
+      },
+      "covenant": null
+     }
+    ],
+    "subnetworkId": "0000000000000000000000000000000000000000",
+    "payload": null,
+    "verboseData": {
+     "transactionId": "fba6a16bfc70726f6783a6dba257f4434fc1e63d09cc80bcf0af89c67ed4d280",
+     "hash": "93ce4ec69cf647f523f257aa9594c9511ccc25dd2353e63984ea28a6aaece275",
+     "computeMass": 5250,
+     "blockHash": "49271f935b1eae554017e97bb4230fbda5cd5d76aa302f44230fc6c08bec0f56",
+     "blockTime": 1710400354763
+    },
+    "lockTime": null,
+    "gas": null,
+    "mass": 5250,
+    "version": 0
+   },
+   "utxos": [
+    {
+     "amount": 37097999990000,
+     "script_public_key": "aa20f38031f61ca23d70844f63a477d07f0b2c2decab907c2e096e548b0e08721c7987"
+    }
+   ]
+  },
+  {
+   "id": "9bc76c17ce6e0a26c3cda6f1a3a18bcc5302e663061da99e81bba17069ae44d8",
+   "rpc": {
+    "inputs": [
+     {
+      "previousOutpoint": {
+       "transactionId": "fba6a16bfc70726f6783a6dba257f4434fc1e63d09cc80bcf0af89c67ed4d280",
+       "index": 1
+      },
+      "signatureScript": "4175bd3fdecd95c8b076367f3c6da27fa3b986ace903851dc89f6aa6782eff859d8966d485d75cc7f483f0265edf3bb8d87f2be19bd5d7e575d82179ed353e98bc0141eebe103438b79c45fd7c5ff74655d90b7f0ed2cc0dee5daed0715bc7bacc0eff94960ade231afaad5bedfe8b982bf69795b4d2398bab956443406d53cc5e4582014c875220961f06aa49b582967d78f4ac41e9553234d8be26790532fe5e43682e90911f8a20cf28e892f9bfa6cba7c66484ab94556dae9cedbdc4a3f090eaf470b55fd813f520e84423417eb99b3a2a4015a88f3c4f8d62ee35bb5ac7538fd79aef98472c080a20718a828e6cdfa297378edb04f41da369e1719a4b6be0531eb68d7fdca2d9a1a954ae",
+      "sigOpCount": 4,
+      "sequence": null,
+      "computeBudget": null
+     },
+     {
+      "previousOutpoint": {
+       "transactionId": "1907fb5bda7863a9bd8452025385424269efd794ecd6a4df5e3cf861162fac11",
+       "index": 0
+      },
+      "signatureScript": "41e046ebcb8f92b6512487b8ddbd77ef3b207d0600211d6ca530b6dfc3099c209960080ef74a02c760e6424895b6aefd62ea2a833b66bd2558b3bb3e82e3968f5e0141ee90bd3adf017e6a4372370fd82c2cf82463fdf2a001798defbc8f7ba7d02c953a73b593f8f8e0b3d8dd9ec7c8dd3ca18047110f97565a0947ac341c658d4e55014c875220961f06aa49b582967d78f4ac41e9553234d8be26790532fe5e43682e90911f8a20cf28e892f9bfa6cba7c66484ab94556dae9cedbdc4a3f090eaf470b55fd813f520e84423417eb99b3a2a4015a88f3c4f8d62ee35bb5ac7538fd79aef98472c080a20718a828e6cdfa297378edb04f41da369e1719a4b6be0531eb68d7fdca2d9a1a954ae",
+      "sigOpCount": 4,
+      "sequence": null,
+      "computeBudget": null
+     }
+    ],
+    "outputs": [
+     {
+      "amount": 10000000000000,
+      "scriptPublicKey": {
+       "scriptPublicKey": "203bded76c7a48b321226596e8767c239a77ad43c775b39b5fa37164a9651a6257ac",
+       "version": 0
+      },
+      "verboseData": {
+       "scriptPublicKeyType": "pubkey",
+       "scriptPublicKeyAddress": "kaspa:qqaaa4mv0fytxgfzvktwsanuywd80t2rca6m8x6l5dckf2t9rf39wddm29u38"
+      },
+      "covenant": null
+     },
+     {
+      "amount": 20145536770418,
+      "scriptPublicKey": {
+       "scriptPublicKey": "aa20f38031f61ca23d70844f63a477d07f0b2c2decab907c2e096e548b0e08721c7987",
+       "version": 0
+      },
+      "verboseData": {
+       "scriptPublicKeyType": "scripthash",
+       "scriptPublicKeyAddress": "kaspa:precqv0krj3r6uyyfa36ga7s0u9jct0v4wg8ctsfde2gkrsgwgw8jgxfzfc98"
+      },
+      "covenant": null
+     }
+    ],
+    "subnetworkId": "0000000000000000000000000000000000000000",
+    "payload": null,
+    "verboseData": {
+     "transactionId": "9bc76c17ce6e0a26c3cda6f1a3a18bcc5302e663061da99e81bba17069ae44d8",
+     "hash": "46d5746a35f99043f97bfda175e34ad0673fb7695c2dc0cd7fb28a63aa7e60a6",
+     "computeMass": 9571,
+     "blockHash": "f459bb015024f843f6a9d80c4844b1926ecc41f2a14c7b9b0617a0f62088671f",
+     "blockTime": 1760771472409
+    },
+    "lockTime": null,
+    "gas": null,
+    "mass": 9571,
+    "version": 0
+   },
+   "utxos": [
+    {
+     "amount": 19497999980000,
+     "script_public_key": "aa20f38031f61ca23d70844f63a477d07f0b2c2decab907c2e096e548b0e08721c7987"
+    },
+    {
+     "amount": 10647536800000,
+     "script_public_key": "aa20f38031f61ca23d70844f63a477d07f0b2c2decab907c2e096e548b0e08721c7987"
+    }
+   ]
+  }
+ ]
+}

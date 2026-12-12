@@ -4,7 +4,10 @@
 //! `crypto/hashes/src/hashers.rs` (the keyed hashers),
 //! `consensus/core/src/hashing/tx.rs` (ids and hashes) and
 //! `consensus/core/src/hashing/sighash.rs` (signature hashes); and Kaspa
-//! mainnet transactions, see `testdata/kaspa_mainnet.json` (`_source`).
+//! mainnet transactions, see `testdata/kaspa_mainnet.json` and
+//! `testdata/kaspa_mainnet_p2sh.json` (`_source`). The P2SH and multisig
+//! tests follow `crypto/txscript/src/standard/multisig.rs` and
+//! `standard.rs` at the same commit.
 
 use super::address::{decode_payload_to_slice, encode_payload_to_slice};
 use super::tx::{B2, B3, Put};
@@ -1215,4 +1218,383 @@ fn json_forms() {
     );
     assert_eq!(KaspaTx::from_json(&tx.to_json()).unwrap(), tx);
     assert_eq!(KaspaTx::from_bytes(&tx.to_bytes()).unwrap(), tx);
+}
+
+// ---------------------------------------------------------------------------
+// P2SH and multisig (`crypto/txscript`)
+// ---------------------------------------------------------------------------
+
+/// `crypto/txscript/src/standard/multisig.rs`, `check_multisig_scenario`:
+/// a version 0 transaction spending one P2SH multisig output, the
+/// signatures of the signing keys (in key order) followed by the redeem
+/// script, run through the engine. `keys` are the redeem script's keys
+/// (`required`), then the keys that sign (`sign`).
+fn multisig_scenario(
+    keys: &[(&crate::crypto::secp256k1::SecpPrivateKey, bool, bool)],
+    required: usize,
+    ecdsa: bool,
+) -> Result<(), Error> {
+    use super::txscript::*;
+    let mut script = [0u8; 1000];
+    let in_script = keys.iter().filter(|(_, req, _)| *req);
+    let n = if ecdsa {
+        let pks: Vec<[u8; 33]> = in_script
+            .map(|(k, _, _)| k.public_key().serialize_compressed())
+            .collect();
+        multisig_ecdsa_redeem_script_to_slice(required, &pks, &mut script).unwrap()
+    } else {
+        let pks: Vec<[u8; 32]> = in_script.map(|(k, _, _)| k.xonly_public_key()).collect();
+        multisig_redeem_script_to_slice(required, &pks, &mut script).unwrap()
+    };
+    let script = &script[..n];
+    let spk = KaspaAddress::p2sh_from_redeem_script(Prefix::Mainnet, script).script();
+    let spent = SpentOutput::new(12793000000000, 0, &spk);
+    let outpoint = Outpoint::new(
+        h32("63020db736215f8b1105a9281f7bcbb6473d965ecc45bb2fb5da59bd35e6ff84"),
+        0,
+    );
+    let unsigned = [TxInputRef::new(outpoint, &[], 0, 4)];
+    let tx = TxRef::new(0, &unsigned, &[]);
+    let mut reused = SigHashReusedValues::new();
+    let mut sigs = Vec::new();
+    for (k, _, sign) in keys {
+        if !*sign {
+            continue;
+        }
+        let s = if ecdsa {
+            let hash = tx
+                .ecdsa_signature_hash(0, &spent, SigHashType::ALL, &mut reused)
+                .unwrap();
+            ecdsa_signature_script(k, &hash, SigHashType::ALL)
+        } else {
+            let hash = tx
+                .signature_hash(0, &spent, SigHashType::ALL, &mut reused)
+                .unwrap();
+            schnorr_signature_script(k, &hash, SigHashType::ALL).unwrap()
+        };
+        sigs.extend_from_slice(&s);
+    }
+    let mut sig_script = [0u8; 2000];
+    let n = p2sh_signature_script_to_slice(&sigs, script, &mut sig_script).unwrap();
+    let inputs = [TxInputRef::new(outpoint, &sig_script[..n], 0, 4)];
+    TxRef::new(0, &inputs, &[]).verify_input(0, &spent, &mut SigHashReusedValues::new())
+}
+
+#[test]
+fn rusty_kaspa_multisig() {
+    use crate::crypto::secp256k1::SecpPrivateKey;
+    let kp1 = SecpPrivateKey::from_bytes(&h32(
+        "1d99c236b1f37b3b845336e6c568ba37e9ced4769d83b7a096eec446b940d160",
+    ))
+    .unwrap();
+    let kp2 = SecpPrivateKey::from_bytes(&h32(
+        "349ca0c824948fed8c2c568ce205e9d9be4468ef099cad76e3e5ec918954aca4",
+    ))
+    .unwrap();
+    // the test's third key is random: any key not in the script will do
+    let kp3 = SecpPrivateKey::from_bytes(&[0x33; 32]).unwrap();
+    for ecdsa in [false, true] {
+        // test_multisig_1_2
+        assert_eq!(
+            multisig_scenario(&[(&kp1, true, false), (&kp2, true, true)], 1, ecdsa),
+            Ok(())
+        );
+        assert_eq!(
+            multisig_scenario(&[(&kp1, true, true), (&kp2, true, false)], 1, ecdsa),
+            Ok(())
+        );
+        // test_multisig_2_2
+        assert_eq!(
+            multisig_scenario(&[(&kp1, true, true), (&kp2, true, true)], 2, ecdsa),
+            Ok(())
+        );
+        // test_multisig_wrong_signer
+        assert_eq!(
+            multisig_scenario(
+                &[
+                    (&kp1, true, false),
+                    (&kp2, true, false),
+                    (&kp3, false, true)
+                ],
+                1,
+                ecdsa
+            ),
+            Err(Error::SignatureVerification(0))
+        );
+        // test_multisig_not_enough
+        assert_eq!(
+            multisig_scenario(
+                &[(&kp1, true, true), (&kp2, true, true), (&kp3, true, false)],
+                3,
+                ecdsa
+            ),
+            Err(Error::SignatureVerification(0))
+        );
+        // the same keys in the other order
+        assert!(multisig_scenario(&[(&kp2, true, true), (&kp1, true, true)], 2, ecdsa).is_ok());
+    }
+    // test_too_many_required_sigs, test_empty_keys
+    let mut buf = [0u8; 100];
+    assert_eq!(
+        txscript::multisig_redeem_script_to_slice(2, &[[0u8; 32]], &mut buf),
+        Err(Error::InvalidData)
+    );
+    assert_eq!(
+        txscript::multisig_ecdsa_redeem_script_to_slice(2, &[[0u8; 33]], &mut buf),
+        Err(Error::InvalidData)
+    );
+    assert_eq!(
+        txscript::multisig_redeem_script_to_slice(0, &[], &mut buf),
+        Err(Error::InvalidData)
+    );
+}
+
+/// `crypto/txscript/src/standard.rs`, `test_helpers::op_true_script`: the
+/// P2SH of the redeem script `OP_TRUE`, spent by a signature script that is
+/// the push of the redeem script alone.
+#[test]
+fn rusty_kaspa_op_true_p2sh() {
+    let redeem = [0x51];
+    let spk = KaspaAddress::p2sh_from_redeem_script(Prefix::Mainnet, &redeem).script();
+    let mut sig_script = [0u8; 8];
+    let n = txscript::p2sh_signature_script_to_slice(&[], &redeem, &mut sig_script).unwrap();
+    assert_eq!(&sig_script[..n], &[0x01, 0x51]);
+    let spent = SpentOutput::new(1000, 0, &spk);
+    let op = Outpoint::new([7; 32], 0);
+    let inputs = [TxInputRef::new(op, &sig_script[..n], u64::MAX, 1)];
+    let tx = TxRef::new(0, &inputs, &[]);
+    let mut reused = SigHashReusedValues::new();
+    tx.verify_input(0, &spent, &mut reused).unwrap();
+    // another redeem script does not hash to the output
+    let inputs = [TxInputRef::new(op, &[0x01, 0x52], u64::MAX, 1)];
+    assert_eq!(
+        TxRef::new(0, &inputs, &[]).verify_input(0, &spent, &mut reused),
+        Err(Error::SignatureVerification(0))
+    );
+    // an opcode outside the subset
+    let redeem = [0x51, 0x61]; // OP_TRUE OP_NOP
+    let spk = KaspaAddress::p2sh_from_redeem_script(Prefix::Mainnet, &redeem).script();
+    let spent = SpentOutput::new(1000, 0, &spk);
+    let inputs = [TxInputRef::new(op, &[0x02, 0x51, 0x61], u64::MAX, 1)];
+    assert_eq!(
+        TxRef::new(0, &inputs, &[]).verify_input(0, &spent, &mut reused),
+        Err(Error::UnsupportedScript)
+    );
+}
+
+/// Two mainnet spends of a P2SH 2-of-4 Schnorr multisig (see
+/// `testdata/kaspa_mainnet_p2sh.json`): rebuilt here, their id and hash are
+/// the node's, every input verifies, and the redeem script, its address and
+/// the signature script are what this module builds from the same parts.
+#[test]
+fn mainnet_p2sh_multisig() {
+    use super::txscript::*;
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("../../testdata/kaspa_mainnet_p2sh.json")).unwrap();
+    let z = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
+    let mut checked = 0;
+    for t in v["transactions"].as_array().unwrap() {
+        let r = &t["rpc"];
+        let sig_scripts: Vec<Vec<u8>> = r["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| h(i["signatureScript"].as_str().unwrap()))
+            .collect();
+        let inputs: Vec<TxInputRef<'_>> = r["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(&sig_scripts)
+            .map(|(i, s)| {
+                TxInputRef::new(
+                    Outpoint::new(
+                        h32(i["previousOutpoint"]["transactionId"].as_str().unwrap()),
+                        z(&i["previousOutpoint"]["index"]) as u32,
+                    ),
+                    s,
+                    z(&i["sequence"]),
+                    z(&i["sigOpCount"]) as u8,
+                )
+            })
+            .collect();
+        let spks: Vec<(u64, Vec<u8>)> = r["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| {
+                (
+                    z(&o["amount"]),
+                    h(o["scriptPublicKey"]["scriptPublicKey"].as_str().unwrap()),
+                )
+            })
+            .collect();
+        let outputs: Vec<TxOutputRef<'_>> = spks
+            .iter()
+            .map(|(a, s)| TxOutputRef::new(*a, 0, s))
+            .collect();
+        let mut tx = TxRef::new(z(&r["version"]) as u16, &inputs, &outputs);
+        tx.lock_time = z(&r["lockTime"]);
+        tx.gas = z(&r["gas"]);
+        assert_eq!(
+            hex::encode(tx.id()),
+            r["verboseData"]["transactionId"].as_str().unwrap()
+        );
+        // these transactions commit to no storage mass: the API's `mass`
+        // repeats `verboseData.computeMass` (the node's hash confirms it)
+        assert_eq!(r["mass"], r["verboseData"]["computeMass"]);
+        assert_eq!(
+            hex::encode(tx.hash()),
+            r["verboseData"]["hash"].as_str().unwrap()
+        );
+        let utxos: Vec<(u64, Vec<u8>)> = t["utxos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| (z(&u["amount"]), h(u["script_public_key"].as_str().unwrap())))
+            .collect();
+        let mut reused = SigHashReusedValues::new();
+        for (i, (amount, spk)) in utxos.iter().enumerate() {
+            let spent = SpentOutput::new(*amount, 0, spk);
+            tx.verify_input(i, &spent, &mut reused).unwrap();
+            let wrong = SpentOutput::new(amount + 1, 0, spk);
+            assert_eq!(
+                tx.verify_input(i, &wrong, &mut reused),
+                Err(Error::SignatureVerification(i))
+            );
+            // the signature script: two signatures, then the redeem script
+            let s = &sig_scripts[i];
+            let (sigs, push) = s.split_at(132);
+            let redeem = &push[2..];
+            assert_eq!(push[..2], [0x4c, redeem.len() as u8]);
+            let ms = MultisigScript::parse(redeem).unwrap();
+            assert_eq!(
+                (ms.required(), ms.key_count(), ms.is_ecdsa()),
+                (2, 4, false)
+            );
+            assert_eq!(ms.sig_op_count(), inputs[i].sig_op_count);
+            let keys: Vec<[u8; 32]> = ms.keys().map(|k| k.try_into().unwrap()).collect();
+            let mut buf = [0u8; 200];
+            let n = multisig_redeem_script_to_slice(2, &keys, &mut buf).unwrap();
+            assert_eq!(&buf[..n], redeem);
+            let addr = ms.address(Prefix::Mainnet);
+            let mut text = [0u8; ADDRESS_MAX_LEN];
+            let n = addr.encode_to_slice(&mut text).unwrap();
+            assert_eq!(
+                core::str::from_utf8(&text[..n]).unwrap(),
+                "kaspa:precqv0krj3r6uyyfa36ga7s0u9jct0v4wg8ctsfde2gkrsgwgw8jgxfzfc98"
+            );
+            assert_eq!(&addr.script()[..], &spk[..]);
+            // the signatures in any order give back the signature script
+            let pair: [[u8; 66]; 2] = [
+                sigs[66..].try_into().unwrap(),
+                sigs[..66].try_into().unwrap(),
+            ];
+            let mut out = [0u8; 400];
+            let n = tx
+                .multisig_signature_script_to_slice(i, &spent, redeem, &pair, &mut reused, &mut out)
+                .unwrap();
+            assert_eq!(&out[..n], &s[..]);
+            assert_eq!(
+                tx.multisig_signature_script_to_slice(
+                    i,
+                    &spent,
+                    redeem,
+                    &pair[..1],
+                    &mut reused,
+                    &mut out
+                ),
+                Err(Error::MissingSignatures)
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 3);
+}
+
+/// Signing a P2SH multisig input, Schnorr and ECDSA, version 0 and 1,
+/// every hash type, through the borrowed and owned transactions.
+#[cfg(feature = "alloc")]
+#[test]
+fn sign_multisig() {
+    use crate::crypto::secp256k1::SecpPrivateKey;
+    let keys: Vec<SecpPrivateKey> = (1u8..=3)
+        .map(|i| SecpPrivateKey::from_bytes(&[i; 32]).unwrap())
+        .collect();
+    let outsider = SecpPrivateKey::from_bytes(&[9; 32]).unwrap();
+    for ecdsa in [false, true] {
+        let mut buf = [0u8; 200];
+        let n = if ecdsa {
+            let pks: Vec<[u8; 33]> = keys
+                .iter()
+                .map(|k| k.public_key().serialize_compressed())
+                .collect();
+            txscript::multisig_ecdsa_redeem_script_to_slice(2, &pks, &mut buf).unwrap()
+        } else {
+            let pks: Vec<[u8; 32]> = keys.iter().map(|k| k.xonly_public_key()).collect();
+            txscript::multisig_redeem_script_to_slice(2, &pks, &mut buf).unwrap()
+        };
+        let redeem = buf[..n].to_vec();
+        let ms = MultisigScript::parse(&redeem).unwrap();
+        assert_eq!(ms.is_ecdsa(), ecdsa);
+        assert_eq!(ms.key_position(&keys[2]), Some(2));
+        assert_eq!(ms.key_position(&outsider), None);
+        let utxo = KaspaUtxo::new(
+            50_000,
+            ScriptPublicKey::from_address(&ms.address(Prefix::Mainnet)),
+        );
+        for version in [0u16, 1] {
+            for t in [0x01, 0x02, 0x04, 0x81, 0x82, 0x84] {
+                let hash_type = SigHashType::from_u8(t).unwrap();
+                let mut input = KaspaInput::new(Outpoint::new([5; 32], 1));
+                input.sig_op_count = ms.sig_op_count();
+                let out = KaspaOutput::new(
+                    40_000,
+                    ScriptPublicKey::from_address(&p2pk_address(Prefix::Mainnet, &outsider)),
+                );
+                let mut tx = KaspaTx::new(version, vec![input], vec![out]);
+                assert_eq!(
+                    tx.sign_multisig_input(0, &utxo, &redeem, &outsider, hash_type),
+                    Err(Error::KeyNotInvolved)
+                );
+                // keys 3 and 1 sign, in that order
+                let sigs = [
+                    tx.sign_multisig_input(0, &utxo, &redeem, &keys[2], hash_type)
+                        .unwrap(),
+                    tx.sign_multisig_input(0, &utxo, &redeem, &keys[0], hash_type)
+                        .unwrap(),
+                ];
+                assert_eq!(
+                    tx.set_multisig_signatures(0, &utxo, &redeem, &sigs[..1]),
+                    Err(Error::MissingSignatures)
+                );
+                tx.set_multisig_signatures(0, &utxo, &redeem, &sigs)
+                    .unwrap();
+                tx.verify(core::slice::from_ref(&utxo)).unwrap();
+                // a third signature is left out
+                let more = [
+                    sigs[0],
+                    sigs[1],
+                    tx.sign_multisig_input(0, &utxo, &redeem, &keys[1], hash_type)
+                        .unwrap(),
+                ];
+                tx.set_multisig_signatures(0, &utxo, &redeem, &more)
+                    .unwrap();
+                assert_eq!(
+                    tx.inputs[0].signature_script.len(),
+                    2 * 66 + 2 + redeem.len()
+                );
+                tx.verify(core::slice::from_ref(&utxo)).unwrap();
+                // the signatures in reverse key order fail
+                let mut s = tx.inputs[0].signature_script.clone();
+                let (a, b) = s.split_at_mut(66);
+                a.swap_with_slice(&mut b[..66]);
+                tx.inputs[0].signature_script = s;
+                assert_eq!(
+                    tx.verify(core::slice::from_ref(&utxo)),
+                    Err(Error::SignatureVerification(0))
+                );
+            }
+        }
+    }
 }

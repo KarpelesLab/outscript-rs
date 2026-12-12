@@ -1,5 +1,5 @@
 //! Kaspa: addresses, keys, transactions, their ids and hashes, signature
-//! hashes and P2PK signing.
+//! hashes, P2PK signing, and P2SH multisig.
 //!
 //! Formats follow rusty-kaspa (`kaspanet/rusty-kaspa`, commit
 //! `eb30fc43b56c33662c45cd3d1ee69c35fc652690`):
@@ -16,6 +16,10 @@
 //!   ECDSA signature hashes for every [`SigHashType`] (with the
 //!   [`SigHashReusedValues`] cache), and P2PK signing and verification
 //!   (`consensus/core/src/hashing`). No heap.
+//! - [`txscript`]: pay-to-script-hash spends and standard multisig
+//!   ([`MultisigScript`]): redeem scripts, signature scripts, signing
+//!   ([`TxRef::sign_multisig_input`]) and verification with the part of
+//!   the script engine they need (`crypto/txscript`). No heap.
 //! - With `alloc`, `KaspaTx`: an owned transaction, decoded from its hashing
 //!   serialization and signed in place; with `serde`, its RPC JSON form.
 //!
@@ -67,6 +71,7 @@ mod owned;
 #[cfg(test)]
 mod tests;
 mod tx;
+pub mod txscript;
 
 pub use address::{ADDRESS_MAX_LEN, AddressVersion, KaspaAddress, Prefix};
 #[cfg(feature = "alloc")]
@@ -77,6 +82,7 @@ pub use tx::{
     TxInputRef, TxOutputRef, TxRef, ecdsa_signature_script, payload_digest,
     schnorr_signature_script,
 };
+pub use txscript::MultisigScript;
 
 /// The P2PK (Schnorr) address of a key: its x-only public key.
 pub fn p2pk_address(prefix: Prefix, key: &SecpPrivateKey) -> KaspaAddress {

@@ -361,7 +361,10 @@ impl<'a> TxRef<'a> {
     /// Verifies the signature script of input `input_index` spending a P2PK
     /// or P2PK-ECDSA output `spent`: `OP_DATA_65 <sig> <hash type>`, with the
     /// signature valid for the script's key over the signature hash of that
-    /// hash type.
+    /// hash type. A P2SH output is verified by running the signature script
+    /// and the redeem script, with the signature-checking subset of the
+    /// script engine of [`txscript`](super::txscript) (any other opcode
+    /// fails with [`Error::UnsupportedScript`]).
     pub fn verify_input(
         &self,
         input_index: usize,
@@ -369,6 +372,9 @@ impl<'a> TxRef<'a> {
         reused: &mut SigHashReusedValues,
     ) -> Result<(), Error> {
         let input = self.inputs.get(input_index).ok_or(Error::InputIndex)?;
+        if let Some(hash) = super::txscript::p2sh_hash(spent) {
+            return super::txscript::verify_p2sh(self, input_index, spent, hash, reused);
+        }
         let (sig, hash_type) = match input.signature_script {
             [OP_DATA_65, rest @ ..] if rest.len() == 65 => {
                 let sig: [u8; 64] = rest[..64].try_into().expect("64 bytes");

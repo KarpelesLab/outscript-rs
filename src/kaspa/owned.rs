@@ -346,8 +346,66 @@ impl KaspaTx {
         Ok(scripts.len())
     }
 
-    /// Verifies the P2PK and P2PK-ECDSA signature of every input against
-    /// its spent output ([`TxRef::verify_input`]).
+    /// Signs input `input_index`, which spends `spent`, the P2SH output of
+    /// the multisig `redeem_script`, with `key`
+    /// ([`TxRef::sign_multisig_input`]): returns the signature push, for
+    /// [`set_multisig_signatures`](Self::set_multisig_signatures) once
+    /// enough signers have signed. A version 0 input commits to its
+    /// signature operation count, which must be set before signing:
+    /// [`MultisigScript::sig_op_count`](super::MultisigScript::sig_op_count).
+    pub fn sign_multisig_input(
+        &self,
+        input_index: usize,
+        spent: &KaspaUtxo,
+        redeem_script: &[u8],
+        key: &SecpPrivateKey,
+        hash_type: SigHashType,
+    ) -> Result<[u8; 66], Error> {
+        let mut reused = SigHashReusedValues::new();
+        self.with_ref(|t| {
+            t.sign_multisig_input(
+                input_index,
+                &spent.as_spent(),
+                redeem_script,
+                key,
+                hash_type,
+                &mut reused,
+            )
+        })
+    }
+
+    /// Sets the signature script of input `input_index`, which spends
+    /// `spent`, the P2SH output of the multisig `redeem_script`, from
+    /// signature pushes in any order: the first `required` valid ones in key
+    /// order, then the redeem script
+    /// ([`TxRef::multisig_signature_script_to_slice`]).
+    pub fn set_multisig_signatures(
+        &mut self,
+        input_index: usize,
+        spent: &KaspaUtxo,
+        redeem_script: &[u8],
+        signatures: &[[u8; 66]],
+    ) -> Result<(), Error> {
+        let mut reused = SigHashReusedValues::new();
+        let len = super::txscript::p2sh_signature_script_len(66 * 20, redeem_script);
+        let mut script = vec![0u8; len];
+        let n = self.with_ref(|t| {
+            t.multisig_signature_script_to_slice(
+                input_index,
+                &spent.as_spent(),
+                redeem_script,
+                signatures,
+                &mut reused,
+                &mut script,
+            )
+        })?;
+        script.truncate(n);
+        self.inputs[input_index].signature_script = script;
+        Ok(())
+    }
+
+    /// Verifies the P2PK, P2PK-ECDSA and P2SH signature scripts of every
+    /// input against its spent output ([`TxRef::verify_input`]).
     pub fn verify(&self, utxos: &[KaspaUtxo]) -> Result<(), Error> {
         if utxos.len() != self.inputs.len() {
             return Err(Error::PrevOutCount);
