@@ -4,8 +4,12 @@
 //! A [`TronTx`] holds the `Transaction.raw` fields of the Tron protocol
 //! (reference block, expiration, timestamp, fee limit, memo) and its one
 //! [`TronContract`]: a TRX transfer, a TRC-10 asset transfer, a smart-contract
-//! call (TRC-20 transfers go through those, see [`trc20_transfer_data`]), or
-//! any other contract as its raw protobuf parameter. It serializes the raw
+//! call (TRC-20 transfers go through those, see [`trc20_transfer_data`]), a
+//! resource or staking contract (Stake 2.0 freezing, unfreezing, withdrawal
+//! and resource delegation, votes for super representatives and the
+//! withdrawal of their rewards: see [`TronTx::freeze_balance_v2`] and the
+//! constructors that follow it), or any other contract as its raw protobuf
+//! parameter. It serializes the raw
 //! data the way java-tron does (fields in ascending order, defaults omitted),
 //! so the id matches the network's, computes that id, signs it, and wraps raw
 //! data and signatures into the `Transaction` message nodes broadcast.
@@ -64,6 +68,16 @@ use crate::hash::sha256_once;
 use crate::prelude::*;
 use crate::sink::{Counter, HashSink, Sink, SliceSink};
 use crate::tron::{ADDRESS_PREFIX, TronAddress, address_from_pubkey};
+
+mod stake;
+#[cfg(test)]
+mod stake_tests;
+
+pub use stake::{
+    TronCancelAllUnfreezeV2, TronDelegateResource, TronFreezeBalanceV2, TronResource,
+    TronUnDelegateResource, TronUnfreezeBalanceV2, TronVote, TronVoteWitness, TronVotes,
+    TronWithdrawBalance, TronWithdrawExpireUnfreeze,
+};
 
 /// A 65-byte recoverable signature: `r || s || v`, with `v` the recovery id
 /// (0 or 1).
@@ -323,7 +337,65 @@ pub enum TronContract<'a> {
     TriggerSmartContract(TronTriggerSmartContract<'a>),
     /// Any other contract, uninterpreted.
     Other(TronOtherContract<'a>),
+    /// Freezing TRX for a resource (Stake 2.0).
+    FreezeBalanceV2(TronFreezeBalanceV2),
+    /// Unfreezing TRX.
+    UnfreezeBalanceV2(TronUnfreezeBalanceV2),
+    /// Withdrawing unfrozen TRX.
+    WithdrawExpireUnfreeze(TronWithdrawExpireUnfreeze),
+    /// Delegating a resource.
+    DelegateResource(TronDelegateResource),
+    /// Taking a delegated resource back.
+    UnDelegateResource(TronUnDelegateResource),
+    /// Cancelling all pending unfreezings.
+    CancelAllUnfreezeV2(TronCancelAllUnfreezeV2),
+    /// Votes for super representatives.
+    VoteWitness(TronVoteWitness<'a>),
+    /// Withdrawing voting or block rewards.
+    WithdrawBalance(TronWithdrawBalance),
 }
+
+/// The contracts this crate decodes, by type and type URL.
+const KNOWN: [(u32, &str); 11] = [
+    (TronTransfer::CONTRACT_TYPE, TronTransfer::TYPE_URL),
+    (
+        TronTransferAsset::CONTRACT_TYPE,
+        TronTransferAsset::TYPE_URL,
+    ),
+    (
+        TronTriggerSmartContract::CONTRACT_TYPE,
+        TronTriggerSmartContract::TYPE_URL,
+    ),
+    (
+        TronFreezeBalanceV2::CONTRACT_TYPE,
+        TronFreezeBalanceV2::TYPE_URL,
+    ),
+    (
+        TronUnfreezeBalanceV2::CONTRACT_TYPE,
+        TronUnfreezeBalanceV2::TYPE_URL,
+    ),
+    (
+        TronWithdrawExpireUnfreeze::CONTRACT_TYPE,
+        TronWithdrawExpireUnfreeze::TYPE_URL,
+    ),
+    (
+        TronDelegateResource::CONTRACT_TYPE,
+        TronDelegateResource::TYPE_URL,
+    ),
+    (
+        TronUnDelegateResource::CONTRACT_TYPE,
+        TronUnDelegateResource::TYPE_URL,
+    ),
+    (
+        TronCancelAllUnfreezeV2::CONTRACT_TYPE,
+        TronCancelAllUnfreezeV2::TYPE_URL,
+    ),
+    (TronVoteWitness::CONTRACT_TYPE, TronVoteWitness::TYPE_URL),
+    (
+        TronWithdrawBalance::CONTRACT_TYPE,
+        TronWithdrawBalance::TYPE_URL,
+    ),
+];
 
 impl<'a> TronContract<'a> {
     /// The `Transaction.Contract.type` value.
@@ -333,7 +405,35 @@ impl<'a> TronContract<'a> {
             TronContract::TransferAsset(_) => TronTransferAsset::CONTRACT_TYPE,
             TronContract::TriggerSmartContract(_) => TronTriggerSmartContract::CONTRACT_TYPE,
             TronContract::Other(c) => c.contract_type,
+            TronContract::FreezeBalanceV2(_) => TronFreezeBalanceV2::CONTRACT_TYPE,
+            TronContract::UnfreezeBalanceV2(_) => TronUnfreezeBalanceV2::CONTRACT_TYPE,
+            TronContract::WithdrawExpireUnfreeze(_) => TronWithdrawExpireUnfreeze::CONTRACT_TYPE,
+            TronContract::DelegateResource(_) => TronDelegateResource::CONTRACT_TYPE,
+            TronContract::UnDelegateResource(_) => TronUnDelegateResource::CONTRACT_TYPE,
+            TronContract::CancelAllUnfreezeV2(_) => TronCancelAllUnfreezeV2::CONTRACT_TYPE,
+            TronContract::VoteWitness(_) => TronVoteWitness::CONTRACT_TYPE,
+            TronContract::WithdrawBalance(_) => TronWithdrawBalance::CONTRACT_TYPE,
         }
+    }
+
+    /// The account the contract acts for, which signs the transaction (under
+    /// its owner permission or an active one), `None` for an
+    /// [`Other`](Self::Other) contract.
+    pub fn owner(&self) -> Option<TronAddress> {
+        Some(match self {
+            TronContract::Transfer(c) => c.owner,
+            TronContract::TransferAsset(c) => c.owner,
+            TronContract::TriggerSmartContract(c) => c.owner,
+            TronContract::Other(_) => return None,
+            TronContract::FreezeBalanceV2(c) => c.owner,
+            TronContract::UnfreezeBalanceV2(c) => c.owner,
+            TronContract::WithdrawExpireUnfreeze(c) => c.owner,
+            TronContract::DelegateResource(c) => c.owner,
+            TronContract::UnDelegateResource(c) => c.owner,
+            TronContract::CancelAllUnfreezeV2(c) => c.owner,
+            TronContract::VoteWitness(c) => c.owner,
+            TronContract::WithdrawBalance(c) => c.owner,
+        })
     }
 
     /// The `google.protobuf.Any` type URL.
@@ -343,6 +443,14 @@ impl<'a> TronContract<'a> {
             TronContract::TransferAsset(_) => TronTransferAsset::TYPE_URL,
             TronContract::TriggerSmartContract(_) => TronTriggerSmartContract::TYPE_URL,
             TronContract::Other(c) => c.type_url,
+            TronContract::FreezeBalanceV2(_) => TronFreezeBalanceV2::TYPE_URL,
+            TronContract::UnfreezeBalanceV2(_) => TronUnfreezeBalanceV2::TYPE_URL,
+            TronContract::WithdrawExpireUnfreeze(_) => TronWithdrawExpireUnfreeze::TYPE_URL,
+            TronContract::DelegateResource(_) => TronDelegateResource::TYPE_URL,
+            TronContract::UnDelegateResource(_) => TronUnDelegateResource::TYPE_URL,
+            TronContract::CancelAllUnfreezeV2(_) => TronCancelAllUnfreezeV2::TYPE_URL,
+            TronContract::VoteWitness(_) => TronVoteWitness::TYPE_URL,
+            TronContract::WithdrawBalance(_) => TronWithdrawBalance::TYPE_URL,
         }
     }
 
@@ -369,6 +477,36 @@ impl<'a> TronContract<'a> {
                 put_uint(s, 6, c.token_id);
             }
             TronContract::Other(c) => s.put(c.parameter),
+            TronContract::FreezeBalanceV2(c) => {
+                put_bytes(s, 1, &c.owner);
+                put_uint(s, 2, c.frozen_balance);
+                put_uint(s, 3, c.resource.code());
+            }
+            TronContract::UnfreezeBalanceV2(c) => {
+                put_bytes(s, 1, &c.owner);
+                put_uint(s, 2, c.unfreeze_balance);
+                put_uint(s, 3, c.resource.code());
+            }
+            TronContract::WithdrawExpireUnfreeze(TronWithdrawExpireUnfreeze { owner })
+            | TronContract::CancelAllUnfreezeV2(TronCancelAllUnfreezeV2 { owner })
+            | TronContract::WithdrawBalance(TronWithdrawBalance { owner }) => {
+                put_bytes(s, 1, owner)
+            }
+            TronContract::DelegateResource(c) => {
+                put_bytes(s, 1, &c.owner);
+                put_uint(s, 2, c.resource.code());
+                put_uint(s, 3, c.balance);
+                put_bytes(s, 4, &c.receiver);
+                put_uint(s, 5, c.lock as u64);
+                put_uint(s, 6, c.lock_period);
+            }
+            TronContract::UnDelegateResource(c) => {
+                put_bytes(s, 1, &c.owner);
+                put_uint(s, 2, c.resource.code());
+                put_uint(s, 3, c.balance);
+                put_bytes(s, 4, &c.receiver);
+            }
+            TronContract::VoteWitness(c) => stake::write_vote_witness(s, c),
         }
     }
 
@@ -393,6 +531,14 @@ impl<'a> TronContract<'a> {
                 c.call_value <= I64_MAX && c.call_token_value <= I64_MAX && c.token_id <= I64_MAX
             }
             TronContract::Other(c) => u64::from(c.contract_type) <= I32_MAX,
+            TronContract::FreezeBalanceV2(c) => c.frozen_balance <= I64_MAX,
+            TronContract::UnfreezeBalanceV2(c) => c.unfreeze_balance <= I64_MAX,
+            TronContract::DelegateResource(c) => c.balance <= I64_MAX && c.lock_period <= I64_MAX,
+            TronContract::UnDelegateResource(c) => c.balance <= I64_MAX,
+            TronContract::VoteWitness(c) => stake::votes_fit(c),
+            TronContract::WithdrawExpireUnfreeze(_)
+            | TronContract::CancelAllUnfreezeV2(_)
+            | TronContract::WithdrawBalance(_) => true,
         };
         if fits { Ok(()) } else { Err(Error::TooLarge) }
     }
@@ -403,28 +549,73 @@ impl<'a> TronContract<'a> {
     /// decodes must come with its exact type URL (and the other way round):
     /// otherwise a transfer could hide as an uninterpreted `Other`.
     fn parse(contract_type: u32, type_url: &'a str, parameter: &'a [u8]) -> Result<Self, Error> {
-        let expected_type = match type_url {
-            TronTransfer::TYPE_URL => TronTransfer::CONTRACT_TYPE,
-            TronTransferAsset::TYPE_URL => TronTransferAsset::CONTRACT_TYPE,
-            TronTriggerSmartContract::TYPE_URL => TronTriggerSmartContract::CONTRACT_TYPE,
-            _ => {
-                if matches!(
-                    contract_type,
-                    TronTransfer::CONTRACT_TYPE
-                        | TronTransferAsset::CONTRACT_TYPE
-                        | TronTriggerSmartContract::CONTRACT_TYPE
-                ) {
-                    return Err(Error::InvalidData);
-                }
-                return Ok(TronContract::Other(TronOtherContract {
-                    contract_type,
-                    type_url,
-                    parameter,
-                }));
+        let Some(&(expected_type, _)) = KNOWN.iter().find(|(_, url)| *url == type_url) else {
+            if KNOWN.iter().any(|&(t, _)| t == contract_type) {
+                return Err(Error::InvalidData);
             }
+            return Ok(TronContract::Other(TronOtherContract {
+                contract_type,
+                type_url,
+                parameter,
+            }));
         };
         if contract_type != expected_type {
             return Err(Error::InvalidData);
+        }
+        if expected_type == TronVoteWitness::CONTRACT_TYPE {
+            return Ok(TronContract::VoteWitness(stake::parse_vote_witness(
+                parameter,
+            )?));
+        }
+        if !matches!(
+            expected_type,
+            TronTransfer::CONTRACT_TYPE
+                | TronTransferAsset::CONTRACT_TYPE
+                | TronTriggerSmartContract::CONTRACT_TYPE
+        ) {
+            let f = stake::parse_fields(expected_type, parameter)?;
+            let owner = f.owner()?;
+            return Ok(match expected_type {
+                TronFreezeBalanceV2::CONTRACT_TYPE => {
+                    TronContract::FreezeBalanceV2(TronFreezeBalanceV2 {
+                        owner,
+                        frozen_balance: f.ints[0],
+                        resource: f.resource(),
+                    })
+                }
+                TronUnfreezeBalanceV2::CONTRACT_TYPE => {
+                    TronContract::UnfreezeBalanceV2(TronUnfreezeBalanceV2 {
+                        owner,
+                        unfreeze_balance: f.ints[0],
+                        resource: f.resource(),
+                    })
+                }
+                TronDelegateResource::CONTRACT_TYPE => {
+                    TronContract::DelegateResource(TronDelegateResource {
+                        owner,
+                        resource: f.resource(),
+                        balance: f.ints[0],
+                        receiver: f.receiver()?,
+                        lock: f.ints[2] != 0,
+                        lock_period: f.ints[3],
+                    })
+                }
+                TronUnDelegateResource::CONTRACT_TYPE => {
+                    TronContract::UnDelegateResource(TronUnDelegateResource {
+                        owner,
+                        resource: f.resource(),
+                        balance: f.ints[0],
+                        receiver: f.receiver()?,
+                    })
+                }
+                TronWithdrawExpireUnfreeze::CONTRACT_TYPE => {
+                    TronContract::WithdrawExpireUnfreeze(TronWithdrawExpireUnfreeze { owner })
+                }
+                TronCancelAllUnfreezeV2::CONTRACT_TYPE => {
+                    TronContract::CancelAllUnfreezeV2(TronCancelAllUnfreezeV2 { owner })
+                }
+                _ => TronContract::WithdrawBalance(TronWithdrawBalance { owner }),
+            });
         }
         let mut r = Reader(parameter);
         let (mut owner, mut to) = (None, None);
@@ -599,6 +790,136 @@ impl<'a> TronTx<'a> {
         };
         tx.validate()?;
         Ok(tx)
+    }
+
+    /// Builds a transaction of `contract`, after checking its addresses and
+    /// its integers.
+    fn checked(contract: TronContract<'a>, addresses: &[&TronAddress]) -> Result<Self, Error> {
+        for address in addresses {
+            check_address(address)?;
+        }
+        let tx = TronTx::new(contract);
+        tx.validate()?;
+        Ok(tx)
+    }
+
+    /// Freezes `amount` sun for `resource` (Stake 2.0), which also grants
+    /// as much tron power to vote with. Every other field is zero or empty:
+    /// as for [`new`](Self::new), set the reference block and the expiration.
+    ///
+    /// ```
+    /// use outscript::tron::address_from_str;
+    /// use outscript::trontx::{TronResource, TronTx, TronVote};
+    ///
+    /// let me = address_from_str("TYBwyJDsfFgt9toLTMuJuZCKrJG4ZCDNCB").unwrap();
+    /// let sr = address_from_str("TDt9YtfuttvxD2Jv8F8v4JEDbnBBb1jVNt").unwrap();
+    /// // stake 100 TRX for energy
+    /// let freeze = TronTx::freeze_balance_v2(me, 100_000_000, TronResource::Energy).unwrap();
+    /// // and vote with the tron power it gives
+    /// let votes = [TronVote { address: sr, count: 100 }];
+    /// let vote = TronTx::vote_witness(me, &votes).unwrap();
+    /// // later, claim the voting rewards
+    /// let claim = TronTx::withdraw_balance(me).unwrap();
+    /// ```
+    ///
+    /// The constructors of the resource and staking contracts fail with
+    /// [`Error::InvalidAddress`] if an address does not start with the
+    /// address prefix, and with [`Error::TooLarge`] if an amount exceeds
+    /// `i64::MAX`.
+    pub fn freeze_balance_v2(
+        owner: TronAddress,
+        amount: u64,
+        resource: TronResource,
+    ) -> Result<Self, Error> {
+        let c = TronFreezeBalanceV2 {
+            owner,
+            frozen_balance: amount,
+            resource,
+        };
+        Self::checked(TronContract::FreezeBalanceV2(c), &[&owner])
+    }
+
+    /// Starts unfreezing `amount` sun frozen for `resource`.
+    pub fn unfreeze_balance_v2(
+        owner: TronAddress,
+        amount: u64,
+        resource: TronResource,
+    ) -> Result<Self, Error> {
+        let c = TronUnfreezeBalanceV2 {
+            owner,
+            unfreeze_balance: amount,
+            resource,
+        };
+        Self::checked(TronContract::UnfreezeBalanceV2(c), &[&owner])
+    }
+
+    /// Withdraws the TRX whose unfreezing period is over.
+    pub fn withdraw_expire_unfreeze(owner: TronAddress) -> Result<Self, Error> {
+        let c = TronWithdrawExpireUnfreeze { owner };
+        Self::checked(TronContract::WithdrawExpireUnfreeze(c), &[&owner])
+    }
+
+    /// Delegates the `resource` of `balance` sun of frozen TRX to
+    /// `receiver`; with a `lock_period` (in blocks of 3 seconds, `Some(0)`
+    /// for the default of 3 days), it cannot be taken back before then.
+    pub fn delegate_resource(
+        owner: TronAddress,
+        receiver: TronAddress,
+        resource: TronResource,
+        balance: u64,
+        lock_period: Option<u64>,
+    ) -> Result<Self, Error> {
+        let c = TronDelegateResource {
+            owner,
+            resource,
+            balance,
+            receiver,
+            lock: lock_period.is_some(),
+            lock_period: lock_period.unwrap_or(0),
+        };
+        Self::checked(TronContract::DelegateResource(c), &[&owner, &receiver])
+    }
+
+    /// Takes back the `resource` of `balance` sun delegated to `receiver`.
+    pub fn undelegate_resource(
+        owner: TronAddress,
+        receiver: TronAddress,
+        resource: TronResource,
+        balance: u64,
+    ) -> Result<Self, Error> {
+        let c = TronUnDelegateResource {
+            owner,
+            resource,
+            balance,
+            receiver,
+        };
+        Self::checked(TronContract::UnDelegateResource(c), &[&owner, &receiver])
+    }
+
+    /// Cancels every pending unfreezing.
+    pub fn cancel_all_unfreeze_v2(owner: TronAddress) -> Result<Self, Error> {
+        let c = TronCancelAllUnfreezeV2 { owner };
+        Self::checked(TronContract::CancelAllUnfreezeV2(c), &[&owner])
+    }
+
+    /// Votes for super representative candidates, replacing the previous
+    /// votes.
+    pub fn vote_witness(owner: TronAddress, votes: &'a [TronVote]) -> Result<Self, Error> {
+        check_address(&owner)?;
+        for vote in votes {
+            check_address(&vote.address)?;
+        }
+        let c = TronVoteWitness {
+            owner,
+            votes: TronVotes::new(votes),
+        };
+        Self::checked(TronContract::VoteWitness(c), &[])
+    }
+
+    /// Withdraws voting (or block production) rewards to the balance.
+    pub fn withdraw_balance(owner: TronAddress) -> Result<Self, Error> {
+        let c = TronWithdrawBalance { owner };
+        Self::checked(TronContract::WithdrawBalance(c), &[&owner])
     }
 
     /// Sets the reference block from a recent block's height and id (the id
@@ -987,12 +1308,7 @@ mod tests {
     }
 
     fn owner(c: &TronContract<'_>) -> TronAddress {
-        match c {
-            TronContract::Transfer(c) => c.owner,
-            TronContract::TransferAsset(c) => c.owner,
-            TronContract::TriggerSmartContract(c) => c.owner,
-            TronContract::Other(_) => unreachable!(),
-        }
+        c.owner().unwrap()
     }
 
     #[test]
@@ -1122,8 +1438,8 @@ mod tests {
         let tx = TronTx {
             expiration: 1,
             ..TronTx::new(TronContract::Other(TronOtherContract {
-                contract_type: 4,
-                type_url: "type.googleapis.com/protocol.VoteWitnessContract",
+                contract_type: 5,
+                type_url: "type.googleapis.com/protocol.WitnessCreateContract",
                 parameter: &[0x0a, 0x01, 0x41],
             }))
         }
@@ -1131,7 +1447,8 @@ mod tests {
         let mut raw = [0u8; 256];
         let n = tx.raw_data_to_slice(&mut raw).unwrap();
         assert_eq!(TronTx::parse(&raw[..n]), Ok(tx));
-        assert_eq!(tx.contract.contract_type(), 4);
+        assert_eq!(tx.contract.contract_type(), 5);
+        assert_eq!(tx.contract.owner(), None);
     }
 
     fn raw_of(tx: &TronTx<'_>) -> ([u8; 256], usize) {
@@ -1192,9 +1509,19 @@ mod tests {
         );
         // other types stay uninterpreted
         assert_eq!(
-            parse_other(4, "type.googleapis.com/protocol.VoteWitnessContract"),
+            parse_other(5, "type.googleapis.com/protocol.WitnessCreateContract"),
             Ok(true)
         );
+        // but not those this crate decodes
+        for contract_type in [4, 13, 54, 55, 56, 57, 58, 59] {
+            assert_eq!(
+                parse_other(
+                    contract_type,
+                    "type.googleapis.com/protocol.WitnessCreateContract"
+                ),
+                Err(Error::InvalidData)
+            );
+        }
         // and the exact pair is decoded
         assert_eq!(parse_other(1, TronTransfer::TYPE_URL), Ok(false));
     }
@@ -1329,7 +1656,7 @@ mod tests {
         let other = |contract_type| {
             TronTx::new(TronContract::Other(TronOtherContract {
                 contract_type,
-                type_url: "type.googleapis.com/protocol.VoteWitnessContract",
+                type_url: "type.googleapis.com/protocol.WitnessCreateContract",
                 parameter: &[0x0a, 0x01, 0x41],
             }))
             .with_ref_block(1, &[1; 32])

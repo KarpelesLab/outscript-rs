@@ -32,7 +32,7 @@ All cryptography is provided by the pure-Rust
 | Cardano | Shelley bech32 (addr / addr_test / stake) | `CardanoTx` |
 | Zcash (transparent) | t1 / t3 base58check (tm / t2 on testnet) | `zcashtx::ZcashTx` (v5 and v6, ZIP-244 / ZIP-229), `zcash_builder::Builder` |
 | Zcash (shielded) | Sapling `zs`, unified `u1` (Orchard, Sapling and transparent receivers) | `sapling` / `orchard` (Orchard and Ironwood pools): keys, notes, scanning, signatures, proofs, bundle builders |
-| Tron | T... base58check | `trontx::TronTx` (TRX, TRC-10, TRC-20 / smart-contract calls) |
+| Tron | T... base58check | `trontx::TronTx` (TRX, TRC-10, TRC-20 / smart-contract calls, Stake 2.0 resources, votes) |
 | Stellar | SEP-23 strkeys: `G...` accounts, `M...` muxed accounts, `S...` seeds and the other key types | `stellar::xdr::TransactionEnvelope` (payments, path payments, trust lines, offers, fee bumps) |
 | Monero | standard, integrated and subaddresses (mainnet, testnet, stagenet) | `monero::Transaction`, `monero::TransactionBuilder` (RingCT, CLSAG, Bulletproofs+) |
 | Zano | standard, integrated and auditable | `zano::Transaction`, offline signing of wallet-prepared transactions |
@@ -781,11 +781,22 @@ let tx = TronTx {
     ..TronTx::trc20_transfer(me, usdt_contract, &data, 30_000_000)?
 }
 .with_ref_block(block_height, &block_id);
+
+// staking (Stake 2.0): freeze for energy, delegate it, vote, claim rewards
+use outscript::trontx::{TronResource, TronVote};
+let freeze = TronTx::freeze_balance_v2(me, 100_000_000, TronResource::Energy)?;
+let lend = TronTx::delegate_resource(me, to, TronResource::Energy, 50_000_000, Some(28_800))?; // locked ~1 day
+let votes = [TronVote { address: sr, count: 100 }];
+let vote = TronTx::vote_witness(me, &votes)?;
+let claim = TronTx::withdraw_balance(me)?;
 ```
 
-Other contracts go through `TronTx::new` with a `TronContract` (a TRC-10
-transfer, any smart-contract call, or a contract as its raw protobuf
-parameter). The integer fields are `int64` on the wire (`int32` for the
+The resource and staking contracts have typed constructors and variants:
+`freeze_balance_v2`, `unfreeze_balance_v2`, `withdraw_expire_unfreeze`,
+`delegate_resource` (with an optional lock period), `undelegate_resource`,
+`cancel_all_unfreeze_v2`, `vote_witness` and `withdraw_balance`. Other
+contracts go through `TronTx::new` with a `TronContract` (a TRC-10 transfer,
+any smart-contract call, or a contract as its raw protobuf parameter). The integer fields are `int64` on the wire (`int32` for the
 permission id and the contract type), so `txid`, `sign`, `signer` and every
 encoder return `Error::TooLarge` for a value above the signed maximum rather
 than the id or signature of a transaction the network would read as negative;
