@@ -5,7 +5,7 @@
 //! and compatible chains), and other blockchains such as Litecoin, Dogecoin,
 //! Namecoin, Monacoin, Electraproto, Dash, Bitcoin Cash, Zcash, Tron, Massa,
 //! Solana, Cardano, Stellar, the XRP Ledger, Kaspa, the Cosmos SDK chains,
-//! Sui and Aptos.
+//! Sui, Aptos and TON.
 //!
 //! This is a Rust port of the Go library `github.com/KarpelesLab/outscript`. All
 //! cryptography is provided by the `purecrypto` crate.
@@ -117,6 +117,11 @@
 //!   transaction hashes, and (with `alloc`) BCS `RawTransaction` and
 //!   `SignedTransaction` with entry-function payloads (APT, fungible asset
 //!   and coin transfers). Implies `ed25519`.
+//! - `ton`: the `ton` module — raw and user-friendly TON addresses and TON
+//!   mnemonics, and (with `alloc`) cells, bags of cells, messages (comments,
+//!   TEP-74 jetton transfers, the TEP-467 normalized hash) and the v4r2 and
+//!   v5r1 wallets: addresses from a public key, signed transfers and
+//!   deployment. Implies `ed25519`.
 //! - `cryptonote`: what the CryptoNote family shares (the `cryptonote`
 //!   module) — Keccak hashing to scalars and points, one-time key derivation,
 //!   key images, the varint, the block-wise base58 and the address framing.
@@ -216,7 +221,8 @@
 //!   [`pushbytes`] and [`BtcVarInt`];
 //! - transports, a part at a time: `bcur` bytewords, UR parsing and
 //!   single-part URs; `bbqr` headers, parts and compression;
-//! - `bip39` mnemonics: entropy to words and back, validation and the seed.
+//! - `bip39` mnemonics: entropy to words and back, validation and the seed;
+//! - `ton` addresses (raw and user-friendly) and TON mnemonics.
 
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 
@@ -308,6 +314,8 @@ pub mod stellar;
 pub mod sui;
 #[cfg(feature = "bitcoin")]
 pub mod taproot;
+#[cfg(feature = "ton")]
+pub mod ton;
 #[cfg(feature = "tron")]
 pub mod tron;
 #[cfg(feature = "tron")]
