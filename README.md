@@ -1055,9 +1055,13 @@ let tx_bytes = tx.to_base64();   // with sig.to_string() (base64), for executeTr
 let digest = tx.digest();        // base58, the transaction id
 ```
 
-Secp256k1 keys sign too (ECDSA over the SHA-256 of the intent digest) when the
-`secp256k1` curve is built; system transactions fail to decode with
-`Error::UnsupportedTxType`.
+Secp256r1 keys sign too (ECDSA over the SHA-256 of the intent digest), and
+secp256k1 ones when the `secp256k1` curve is built (`sui::derive_ecdsa_key`
+derives both, at `m/54'/784'/0'/0/0` and `m/74'/784'/0'/0/0`); system
+transactions fail to decode with `Error::UnsupportedTxType`.
+`sui::multisig` builds, decodes and verifies multisig signatures (and their
+addresses), verifies passkey signatures, and decodes zkLogin ones (with their
+addresses; the proof is not verified), all as a `GenericSignature`.
 
 ### Aptos transactions
 
@@ -1087,8 +1091,12 @@ let body = signed.to_bcs();  // POST /v1/transactions, application/x.aptos.signe
 let hash = signed.hash();
 ```
 
-Scripts, multisig and orderless payloads, and multi-agent, fee-payer and
-multi-key authenticators fail to decode with an error.
+Scripts, multisig-account and orderless (nonce) payloads decode and encode
+too, as do every authenticator: multi-ed25519, `SingleKey` and `MultiKey`
+(ed25519, secp256k1, WebAuthn, keyless, SLH-DSA), multi-agent and fee payer
+(signed over `RawTransactionWithData`), and account abstraction.
+`SignedTransaction::verify` checks the signatures as the chain does; keyless
+and SLH-DSA ones decode but do not verify here.
 
 ### TON
 
