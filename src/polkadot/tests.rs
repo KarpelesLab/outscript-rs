@@ -120,6 +120,18 @@ fn soft_derivation_public_matches_secret() {
 }
 
 #[test]
+fn secret_uri_debug_redacts_all_parts() {
+    for text in [
+        "secret words//hard///password",
+        "0x01020304/soft///password",
+    ] {
+        let uri = SecretUri::parse(text).unwrap();
+        assert_eq!(format!("{uri:?}"), "SecretUri(..)");
+        assert_eq!(format!("{uri:#?}"), "SecretUri(..)");
+    }
+}
+
+#[test]
 fn junction_chain_codes() {
     // sp-core `DeriveJunction::soft`: a SCALE-encoded string, zero-padded.
     let j = DeriveJunction::parse("Alice", true);

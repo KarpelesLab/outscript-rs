@@ -134,7 +134,10 @@ impl Iterator for Junctions<'_> {
 /// A secret URI as `subkey` and `sp-core` read it:
 /// `<phrase or 0x seed><path>///<password>`, where the path is a run of
 /// `/soft` and `//hard` junctions and the password part is optional.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// Debug formatting hides the URI. The caller owns the original string
+/// and is responsible for clearing it after use.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SecretUri<'a> {
     /// The BIP-39 phrase or `0x`-prefixed hex seed; empty for
     /// [`DEV_PHRASE`].
@@ -143,6 +146,12 @@ pub struct SecretUri<'a> {
     pub path: &'a str,
     /// The password, after `///`.
     pub password: Option<&'a str>,
+}
+
+impl core::fmt::Debug for SecretUri<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SecretUri(..)")
+    }
 }
 
 impl<'a> SecretUri<'a> {
