@@ -18,7 +18,7 @@ name = "outscript"
 # codecs); add `--features alloc` for everything else on `no_std` targets.
 # `alloc` is only the heap: the crates behind JSON come with `serde`, in the
 # default set. Big integers need no extra crate: the 256-bit `U256`/`I256` of
-# `evm` and the wide Dash reward arithmetic of `bitcoin` are fixed-width, on
+# `evm` and Bitcoin Cash Schnorr checks use fixed-width integers on
 # purecrypto's `bignum::Uint`, without a heap.
 #
 # Chains are opt-in: each chain feature enables its modules, formats and
@@ -52,8 +52,7 @@ kzg = ["evm", "alloc", "purecrypto/bls"]
 # --- chains ---
 # Bitcoin and Bitcoin-like networks (Litecoin, Dogecoin, Namecoin, Monacoin,
 # Dash, Bitcoin Cash, Electraproto): scripts, addresses, `btcraw`/`BtcTx`,
-# PSBT, script guessing and block rewards (whose Dash formula runs on
-# purecrypto's fixed-width `Uint`).
+# PSBT, script guessing and block rewards.
 bitcoin = ["secp256k1", "purecrypto/bignum"]
 # EVM networks: EIP-55 addresses, `evmraw`, ABI helpers, the 256-bit
 # `U256`/`I256` (on purecrypto's fixed-width `Uint`) and (with `alloc`)

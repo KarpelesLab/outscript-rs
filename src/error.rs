@@ -123,6 +123,9 @@ pub enum Error {
     /// P2WSH, bare scripts): that needs BIP-322.
     UnsupportedMessageAddress,
 
+    /// The subsidy depends on previous block headers that were not supplied.
+    MissingBlockContext,
+
     // --- transactions ---
     /// The input index is out of range.
     InputIndex,
@@ -328,6 +331,7 @@ impl core::fmt::Display for Error {
             Error::UnknownFormat => f.write_str("unknown output-script format"),
             Error::UnsupportedFormat => f.write_str("format has no address form"),
             Error::UnsupportedNetwork => f.write_str("unsupported network"),
+            Error::MissingBlockContext => f.write_str("reward requires previous block data"),
             Error::NetworkMismatch => f.write_str("address is for a different network"),
             Error::InvalidAddress => f.write_str("unsupported or malformed address"),
             Error::BadChecksum => f.write_str("bad checksum"),

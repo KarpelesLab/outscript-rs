@@ -197,7 +197,7 @@
 //! embedded (390 KiB), and `EvmBlobSidecar`s built from blobs.
 //!
 //! There is no arbitrary-precision integer crate: the EVM's 256-bit values
-//! (`U256`, `I256`) and the wide intermediates of the Dash block reward are
+//! (`U256`, `I256`) and the field elements used in Bitcoin Cash Schnorr checks are
 //! fixed-width integers on purecrypto's `bignum::Uint`, with no heap.
 //!
 //! With neither `std` nor `alloc` the crate is `no_std` and never allocates. That core
@@ -533,7 +533,10 @@ pub use out::{Out, get_outs};
 #[cfg(feature = "alloc")]
 pub use pushbytes::push_bytes;
 #[cfg(feature = "bitcoin")]
-pub use reward::{block_reward, cumulative_reward};
+pub use reward::{
+    DashSubsidy, block_reward, cumulative_reward, dash_block_reward, dogecoin_block_reward,
+    reward_in_range,
+};
 #[cfg(feature = "alloc")]
 pub use script::{Script, format_def};
 #[cfg(all(feature = "alloc", feature = "solana"))]
