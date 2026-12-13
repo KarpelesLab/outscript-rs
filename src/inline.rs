@@ -6,7 +6,8 @@ use crate::prelude::*;
 
 /// Up to `N` bytes stored inline with their length. Dereferences to `[u8]`.
 ///
-/// `N` must not exceed 255.
+/// The one-byte length limits the stored value to 255 bytes even when
+/// `N` is larger.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InlineBytes<const N: usize> {
     buf: [u8; N],
@@ -22,7 +23,7 @@ impl<const N: usize> InlineBytes<N> {
         }
     }
 
-    /// Copies `data`, or returns `None` if it is longer than `N`.
+    /// Copies `data`, or returns `None` if it exceeds `N` or 255 bytes.
     pub fn from_slice(data: &[u8]) -> Option<Self> {
         let mut v = Self::new();
         v.extend_from_slice(data)?;
@@ -49,8 +50,9 @@ impl<const N: usize> InlineBytes<N> {
     pub fn extend_from_slice(&mut self, data: &[u8]) -> Option<()> {
         let start = self.len as usize;
         let end = start.checked_add(data.len()).filter(|&e| e <= N)?;
+        let len = u8::try_from(end).ok()?;
         self.buf[start..end].copy_from_slice(data);
-        self.len = end as u8;
+        self.len = len;
         Some(())
     }
 }
@@ -105,6 +107,16 @@ impl<const N: usize> From<InlineBytes<N>> for Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn length_cannot_wrap() {
+        let mut v = InlineBytes::<256>::from_slice(&[1; 255]).unwrap();
+        let before = v;
+        assert_eq!(v.push(2), None);
+        assert_eq!(v, before);
+        assert_eq!(v.len(), 255);
+        assert_eq!(InlineBytes::<256>::from_slice(&[2; 256]), None);
+    }
 
     #[test]
     fn push_and_overflow() {

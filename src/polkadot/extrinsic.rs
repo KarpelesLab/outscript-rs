@@ -185,7 +185,7 @@ impl MultiAddress {
     pub fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(match r.u8()? {
             0 => MultiAddress::Id(AccountId32(r.array()?)),
-            1 => MultiAddress::Index(u32::try_from(r.compact()?).map_err(|_| Error::Overflow)?),
+            1 => MultiAddress::Index(r.compact_u32()?),
             2 => {
                 let len = usize::try_from(r.compact()?).map_err(|_| Error::TooLarge)?;
                 if len > MAX_RAW_ADDRESS_LEN {
@@ -297,24 +297,38 @@ impl Era {
         }
     }
 
+    /// Whether this era can be represented exactly in SCALE, including the
+    /// phase quantization for periods longer than 4096 blocks. Eras created
+    /// with [`Self::mortal`] or [`Self::decode`] are always valid.
+    pub fn is_valid(&self) -> bool {
+        match *self {
+            Era::Immortal => true,
+            Era::Mortal { period, phase } => *self == Self::mortal(period, phase),
+        }
+    }
+
     /// The first block of the window that `current` belongs to: the block
     /// whose hash the transaction signs (0, genesis, when immortal).
+    /// A manually constructed zero period gives an empty window at `phase`.
     pub fn birth(&self, current: u64) -> u64 {
         match *self {
             Era::Immortal => 0,
+            Era::Mortal { period: 0, phase } => phase,
             Era::Mortal { period, phase } => (current.max(phase) - phase) / period * period + phase,
         }
     }
 
-    /// The first block at which the transaction is no longer valid.
+    /// The first block at which the transaction is no longer valid,
+    /// saturating at `u64::MAX`.
     pub fn death(&self, current: u64) -> u64 {
         match *self {
             Era::Immortal => u64::MAX,
-            Era::Mortal { period, .. } => self.birth(current) + period,
+            Era::Mortal { period, .. } => self.birth(current).saturating_add(period),
         }
     }
 
     /// The encoding: one zero byte when immortal, else two bytes.
+    /// For a manually constructed era, check [`Self::is_valid`] first.
     pub fn encode(&self) -> InlineBytes<2> {
         let mut out = InlineBytes::new();
         match *self {
@@ -366,9 +380,9 @@ impl FeeAsset {
         FeeAsset(b)
     }
 
-    /// A location from its SCALE encoding; fails with
-    /// [`Error::InvalidData`] unless `bytes` is exactly one XCM v5
-    /// `Location`.
+    /// Parses exactly one SCALE-encoded XCM v5 `Location` of at most 96
+    /// bytes. A compact integer wider than its declared type returns
+    /// [`Error::Overflow`].
     pub fn from_encoded(bytes: &[u8]) -> Result<Self, Error> {
         let mut r = Reader::new(bytes);
         skip_location(&mut r)?;
@@ -393,7 +407,7 @@ impl FeeAsset {
             return None;
         }
         let mut r = Reader::new(&b[5..]);
-        let id = u32::try_from(r.compact().ok()?).ok()?;
+        let id = r.compact_u32().ok()?;
         r.remaining().is_empty().then_some(id)
     }
 }
@@ -408,7 +422,7 @@ fn skip_network_id(r: &mut Reader<'_>) -> Result<(), Error> {
         }
         2 | 3 | 8 | 9 | 10 => {}
         7 => {
-            r.compact()?;
+            r.compact_u64()?; // Ethereum chain_id
         }
         _ => return Err(Error::InvalidData),
     }
@@ -433,7 +447,7 @@ fn skip_location(r: &mut Reader<'_>) -> Result<(), Error> {
     for _ in 0..n {
         match r.u8()? {
             0 => {
-                r.compact()?;
+                r.compact_u32()?; // Parachain
             }
             1 => {
                 skip_option_network_id(r)?;
@@ -441,7 +455,7 @@ fn skip_location(r: &mut Reader<'_>) -> Result<(), Error> {
             }
             2 => {
                 skip_option_network_id(r)?;
-                r.compact()?;
+                r.compact_u64()?; // AccountIndex64
             }
             3 => {
                 skip_option_network_id(r)?;
@@ -464,18 +478,18 @@ fn skip_location(r: &mut Reader<'_>) -> Result<(), Error> {
                         r.take(4)?;
                     }
                     2 => {
-                        r.compact()?;
+                        r.compact_u32()?; // BodyId::Index
                     }
                     _ => return Err(Error::InvalidData),
                 }
                 match r.u8()? {
                     0 => {}
                     1 => {
-                        r.compact()?;
+                        r.compact_u32()?; // Members
                     }
                     2..=4 => {
-                        r.compact()?;
-                        r.compact()?;
+                        r.compact_u32()?; // numerator
+                        r.compact_u32()?; // denominator
                     }
                     _ => return Err(Error::InvalidData),
                 }
@@ -749,43 +763,53 @@ pub fn assets_transfer(
 /// The bytes a transaction's signer signs: `call || extra || additional`,
 /// or its BLAKE2b-256 when that is longer than 256 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct SigningPayload(InlineBytes<256>);
+pub struct SigningPayload {
+    bytes: [u8; 256],
+    // Exactly 256 bytes are signed verbatim, so the length must fit 256.
+    len: u16,
+}
 
 impl SigningPayload {
-    /// The payload of `call` with the signed extensions' data. Fails with
-    /// [`Error::InvalidData`] if the metadata-hash mode is enabled without
-    /// a metadata hash.
+    /// The payload of `call` with the signed extensions' data. Requires a
+    /// pallet and call index, a [valid era](Era::is_valid), the genesis
+    /// hash as checkpoint for immortal transactions, and a metadata hash
+    /// when metadata-hash mode is enabled.
     pub fn new(call: &[u8], extra: &Extra, additional: &Additional) -> Result<Self, Error> {
+        if call.len() < 2 {
+            return Err(Error::InvalidLength);
+        }
+        if !extra.era.is_valid()
+            || (extra.era == Era::Immortal && additional.checkpoint != additional.genesis_hash)
+        {
+            return Err(Error::InvalidData);
+        }
         let mut c = Count(call.len());
         extra.encode(&mut c);
         additional.encode(extra, &mut c)?;
+        let mut bytes = [0u8; 256];
         if c.0 > 256 {
             let mut h = Hash(Blake2bMac::new_unkeyed(32));
             h.put(call);
             extra.encode(&mut h);
             additional.encode(extra, &mut h)?;
-            let mut d = [0u8; 32];
-            h.0.finalize_into(&mut d);
-            return Ok(SigningPayload(InlineBytes::from_slice(&d).expect("32")));
+            h.0.finalize_into(&mut bytes[..32]);
+            return Ok(SigningPayload { bytes, len: 32 });
         }
-        let mut buf = [0u8; 256];
         let mut s = Slice {
-            out: &mut buf,
+            out: &mut bytes,
             pos: 0,
             overflow: false,
         };
         s.put(call);
         extra.encode(&mut s);
         additional.encode(extra, &mut s)?;
-        let n = s.pos;
-        Ok(SigningPayload(
-            InlineBytes::from_slice(&buf[..n]).expect("at most 256"),
-        ))
+        let len = s.pos as u16;
+        Ok(SigningPayload { bytes, len })
     }
 
     /// The bytes to sign.
     pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
+        &self.bytes[..usize::from(self.len)]
     }
 }
 
@@ -874,8 +898,8 @@ impl<'a> SignedExtrinsic<'a> {
         }
     }
 
-    /// Signs `call` with `signer`. Fails with [`Error::InvalidData`] if
-    /// the metadata-hash mode is enabled without a metadata hash.
+    /// Signs `call` with `signer` after checking the call and signed
+    /// extensions as in [`SigningPayload::new`].
     pub fn sign(
         call: &'a [u8],
         extra: Extra,

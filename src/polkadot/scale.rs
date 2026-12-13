@@ -103,6 +103,11 @@ impl<'a> Reader<'a> {
         Ok(v)
     }
 
+    /// Reads a compact integer that must fit a `u32`.
+    pub fn compact_u32(&mut self) -> Result<u32, Error> {
+        u32::try_from(self.compact()?).map_err(|_| Error::Overflow)
+    }
+
     /// Reads a compact integer that must fit a `u64`.
     pub fn compact_u64(&mut self) -> Result<u64, Error> {
         u64::try_from(self.compact()?).map_err(|_| Error::Overflow)

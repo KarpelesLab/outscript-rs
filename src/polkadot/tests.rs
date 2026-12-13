@@ -297,6 +297,129 @@ fn location_of_assets() {
 }
 
 #[test]
+fn xcm_location_integer_widths() {
+    // paritytech/polkadot-sdk polkadot/xcm/src/v5/junction.rs and
+    // v3/junction.rs (BodyId and BodyPart). Each fixture holds one junction.
+    for (start, end, width) in [
+        (&[0, 1, 0][..], &[][..], 32),  // Parachain
+        (&[0, 1, 2, 0], &[], 64),       // AccountIndex64, no network
+        (&[0, 1, 9, 7], &[], 64),       // GlobalConsensus(Ethereum)
+        (&[0, 1, 8, 2], &[0], 32),      // Plurality: Index, Voice
+        (&[0, 1, 8, 0, 1], &[], 32),    // Unit, Members
+        (&[0, 1, 8, 0, 2], &[4], 32),   // Unit, Fraction numerator
+        (&[0, 1, 8, 0, 4, 4], &[], 32), // Unit, MoreThanProportion denominator
+    ] {
+        let encode = |v| [start, compact(v).as_bytes(), end].concat();
+        let good = encode((1u128 << width) - 1);
+        assert_eq!(FeeAsset::from_encoded(&good).unwrap().as_bytes(), good);
+        let bad = encode(1u128 << width);
+        assert_eq!(FeeAsset::from_encoded(&bad), Err(crate::Error::Overflow));
+        // Extra decodes the same Location embedded between tip and mode.
+        let extra = [&[0, 0, 0, 1][..], &bad, &[0]].concat();
+        assert_eq!(
+            Extra::decode(&mut Reader::new(&extra), PaymentKind::Asset),
+            Err(crate::Error::Overflow)
+        );
+    }
+    let general_index = [&[0, 1, 5][..], compact(u128::MAX).as_bytes()].concat();
+    assert!(FeeAsset::from_encoded(&general_index).is_ok());
+}
+
+#[test]
+fn signing_rejects_unrepresentable_eras_and_missing_indices() {
+    let signer = Signer::Ed25519(&[7; 32]);
+    let additional = Additional::new(1, 1, POLKADOT_GENESIS, POLKADOT_GENESIS);
+    let call = [5, 0];
+    let zero = Era::Mortal {
+        period: 0,
+        phase: 9,
+    };
+    assert_eq!((zero.birth(15), zero.death(15)), (9, 9));
+    assert_eq!(Era::mortal(64, u64::MAX).death(u64::MAX), u64::MAX);
+    for era in [
+        zero,
+        Era::Mortal {
+            period: 3,
+            phase: 1,
+        },
+        Era::Mortal {
+            period: 16,
+            phase: 16,
+        },
+        Era::Mortal {
+            period: 8192,
+            phase: 3,
+        },
+        Era::Mortal {
+            period: 131072,
+            phase: 0,
+        },
+    ] {
+        assert!(!era.is_valid());
+        let extra = Extra::new(era, 0, Payment::Native);
+        assert_eq!(
+            SignedExtrinsic::sign(&call, extra, &additional, &signer),
+            Err(crate::Error::InvalidData)
+        );
+    }
+    let extra = Extra::new(Era::Immortal, 0, Payment::Native);
+    for len in 0..2 {
+        assert_eq!(
+            SignedExtrinsic::sign(&call[..len], extra, &additional, &signer),
+            Err(crate::Error::InvalidLength)
+        );
+    }
+    let wrong = Additional::new(1, 1, POLKADOT_GENESIS, [8; 32]);
+    assert_eq!(
+        SignedExtrinsic::sign(&call, extra, &wrong, &signer),
+        Err(crate::Error::InvalidData)
+    );
+}
+
+#[test]
+fn signed_payload_hash_threshold_and_roundtrip() {
+    let signer = Signer::Ed25519(&[7; 32]);
+    let additional = Additional::new(1, 2, POLKADOT_GENESIS, POLKADOT_GENESIS);
+    let extra = Extra::new(Era::Immortal, 0, Payment::Native);
+    let call = [8; 300];
+    // 4 bytes of extra and 73 implicit bytes. Hash only above 256 bytes.
+    for (len, payload_len) in [(2, 79), (178, 255), (179, 256), (180, 32), (300, 32)] {
+        let call = &call[..len];
+        let mut expected = call.to_vec();
+        expected.extend_from_slice(&[0, 0, 0, 0]); // era, nonce, tip, mode
+        expected.extend_from_slice(&1u32.to_le_bytes());
+        expected.extend_from_slice(&2u32.to_le_bytes());
+        expected.extend_from_slice(&POLKADOT_GENESIS);
+        expected.extend_from_slice(&POLKADOT_GENESIS);
+        expected.push(0);
+        if payload_len == 32 {
+            expected = purecrypto::hash::blake2b256(&expected).to_vec();
+        }
+        let payload = SigningPayload::new(call, &extra, &additional).unwrap();
+        assert_eq!(payload.as_bytes().len(), payload_len);
+        assert_eq!(payload.as_bytes(), expected);
+        let signed = SignedExtrinsic::sign(call, extra, &additional, &signer).unwrap();
+        assert!(signed.signature.verify(&expected, &signer.account()));
+        let mut buf = [0; 420];
+        let n = signed.encode_to_slice(&mut buf).unwrap();
+        assert_eq!(
+            signed.encode_to_slice(&mut buf[..n - 1]),
+            Err(crate::Error::BufferTooSmall)
+        );
+        let n = signed.encode_to_slice(&mut buf[..n]).unwrap();
+        let decoded = SignedExtrinsic::decode(&buf[..n], PaymentKind::Native).unwrap();
+        assert_eq!(decoded, signed);
+        assert!(decoded.verify(&additional));
+        buf[n - 1] ^= 1;
+        assert!(
+            !SignedExtrinsic::decode(&buf[..n], PaymentKind::Native)
+                .unwrap()
+                .verify(&additional)
+        );
+    }
+}
+
+#[test]
 fn sign_encode_decode_all_key_types() {
     let sr = Sr25519Keypair::from_seed(&[1u8; 32]);
     let ed = [2u8; 32];
@@ -330,22 +453,6 @@ fn sign_encode_decode_all_key_types() {
     // mode enabled without a hash
     let no_hash = Additional::new(1, 2, POLKADOT_GENESIS, [4; 32]);
     assert!(SigningPayload::new(call.as_bytes(), &extra, &no_hash).is_err());
-}
-
-#[test]
-fn long_payload_is_hashed() {
-    let call = [7u8; 300];
-    let extra = Extra::new(Era::Immortal, 0, Payment::Native);
-    let add = Additional::new(1, 2, POLKADOT_GENESIS, POLKADOT_GENESIS);
-    let p = SigningPayload::new(&call, &extra, &add).unwrap();
-    let mut full = call.to_vec();
-    full.extend_from_slice(&[0, 0, 0, 0]); // era, nonce, tip, mode
-    full.extend_from_slice(&1u32.to_le_bytes());
-    full.extend_from_slice(&2u32.to_le_bytes());
-    full.extend_from_slice(&POLKADOT_GENESIS);
-    full.extend_from_slice(&POLKADOT_GENESIS);
-    full.push(0);
-    assert_eq!(p.as_bytes(), purecrypto::hash::blake2b256(&full));
 }
 
 /// A signed transfer from Polkadot Asset Hub (spec version 2007001,
