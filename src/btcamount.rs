@@ -327,6 +327,20 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
+    fn json_from_value() {
+        use serde_json::json;
+        for (value, sats) in [
+            (json!(null), 0),
+            (json!(1), 100_000_000),
+            (json!(0.125), 12_500_000),
+            (json!("184467440737.09551615"), u64::MAX),
+        ] {
+            assert_eq!(serde_json::from_value::<BtcAmount>(value).unwrap().0, sats);
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
     fn json_from_quoted_and_null() {
         let b: BtcAmount = serde_json::from_str("\"1.5\"").unwrap();
         assert_eq!(b.0, 150_000_000);

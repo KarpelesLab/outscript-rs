@@ -12,7 +12,8 @@ use crate::pushbytes::parse_push_bytes;
 /// Parsed signature data for a single recognized spend.
 #[derive(Debug, Clone, Default)]
 pub struct BtcInputSig {
-    /// "p2pkh", "p2wpkh", "p2sh-multisig", "p2tr-keypath", "p2tr-scriptpath".
+    /// `p2pkh`, `p2wpkh`, `p2sh:p2wpkh`, `p2sh-multisig`, `p2tr-keypath`
+    /// or `p2tr-scriptpath`.
     pub scheme: String,
     /// 32-byte big-endian r.
     pub r: Vec<u8>,
@@ -22,7 +23,7 @@ pub struct BtcInputSig {
     pub sighash_flag: u32,
     /// Signing pubkey (full compressed/uncompressed for ECDSA, x-only for taproot).
     pub pubkey: Vec<u8>,
-    /// Redeem script (for p2sh-multisig).
+    /// Redeem script (for `p2sh-multisig` or `p2sh:p2wpkh`).
     pub redeem_script: Vec<u8>,
     /// All N pubkeys (for p2sh-multisig).
     pub pubkeys: Vec<Vec<u8>>,
@@ -34,6 +35,9 @@ pub struct BtcInputSig {
 
 /// Extracts signature data from an input's scriptSig and witness. Returns an
 /// empty vector when the input does not match a recognized pattern.
+/// For `p2sh:p2wpkh` the scriptSig must push exactly the witness program
+/// for the supplied public key. This does not verify the signature or
+/// check the spent output.
 pub fn extract_btc_input_sig(
     script_sig: &[u8],
     witness: &[Vec<u8>],
@@ -43,6 +47,18 @@ pub fn extract_btc_input_sig(
     }
     if witness.is_empty() && !script_sig.is_empty() {
         return extract_scriptsig_only(script_sig);
+    }
+    // BIP-141 requires the scriptSig to be the canonical push of the
+    // redeem script (OP_0 and the 20-byte public key hash).
+    if let ([0x16, 0x00, 0x14, pkh @ ..], [signature, pubkey]) = (script_sig, witness)
+        && pkh.len() == 20
+        && matches!(pubkey.len(), 33 | 65)
+        && hash160(pubkey) == pkh
+        && SecpPublicKey::from_sec1(pubkey).is_ok()
+    {
+        let mut parsed = parse_ecdsa_sig(signature, Some(pubkey.clone()), "p2sh:p2wpkh")?;
+        parsed.redeem_script = script_sig[1..].to_vec();
+        return Ok(vec![parsed]);
     }
     Ok(Vec::new())
 }
@@ -299,7 +315,7 @@ impl BtcInputSig {
 
 impl BtcTx {
     /// Recomputes the 32-byte digest the parsed signature at input `n`
-    /// committed to. Supports p2pkh, p2wpkh and p2sh-multisig with
+    /// committed to. Supports p2pkh, p2wpkh, p2sh:p2wpkh and p2sh-multisig with
     /// SIGHASH_ALL, and p2pkh and p2sh-multisig with the Bitcoin Cash
     /// `SIGHASH_FORKID` types other than `SIGHASH_UTXOS` (which needs every
     /// spent output: use [`BtcTx::bch_sighash`]).
@@ -344,7 +360,7 @@ impl BtcTx {
                 }
                 self.legacy_sighash(n, &sig.redeem_script, sig.sighash_flag)
             }
-            "p2wpkh" => {
+            "p2wpkh" | "p2sh:p2wpkh" => {
                 let pk_hash = hash160(&sig.pubkey);
                 let script_code = crate::btctx::p2pkh_script_code(&pk_hash);
                 Ok(self.segwit_v0_midstate().sighash(

@@ -4,7 +4,7 @@
 use crate::prelude::*;
 
 #[cfg(feature = "serde")]
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[cfg(feature = "bitcoin")]
 use crate::address::witness_program;
@@ -17,7 +17,9 @@ use crate::script::{ALL_FORMATS, Script};
 
 /// A generated output script with its format name, hex-encoded script and
 /// optional network flags. With the `serde` feature it implements
-/// `Serialize`.
+/// `Serialize` and `Deserialize`. Deserialization decodes the hex script
+/// to populate [`Out::bytes`]. It takes the format and flags as supplied
+/// without checking whether they match that script.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct Out {
@@ -33,6 +35,29 @@ pub struct Out {
     pub flags: Vec<String>,
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) raw: Vec<u8>,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for Out {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct OutJson {
+            name: String,
+            script: String,
+            #[serde(default)]
+            flags: Vec<String>,
+        }
+        let mut out = OutJson::deserialize(deserializer)?;
+        let raw = crate::hexstr::decode(&out.script)
+            .ok_or_else(|| serde::de::Error::custom("invalid hex script"))?;
+        out.script.make_ascii_lowercase();
+        Ok(Self {
+            name: out.name,
+            script: out.script,
+            flags: out.flags,
+            raw,
+        })
+    }
 }
 
 impl Out {
@@ -60,12 +85,13 @@ impl Out {
     }
 
     /// Extracts the hash part of the output, or `None` if there is no known hash
-    /// (including the formats of chains that are not enabled).
+    /// (including the formats of chains that are not enabled). For a wrapped
+    /// output such as `p2sh:p2wpkh`, returns the outer script hash.
     #[allow(clippy::match_single_binding)]
     pub fn hash(&self) -> Option<Vec<u8>> {
-        match self.name.as_str() {
+        match self.base_name() {
             #[cfg(feature = "bitcoin")]
-            "p2wpkh" | "p2tr" => self
+            "p2wpkh" | "p2wsh" | "p2tr" | "p2sh" | "p2sh32" => self
                 .raw
                 .get(1..)
                 .and_then(parse_push_bytes)
@@ -78,12 +104,6 @@ impl Out {
                 .map(|(d, _)| d.to_vec()),
             #[cfg(feature = "bitcoin")]
             "p2pk" | "p2puk" => parse_push_bytes(&self.raw).map(|(pub_, _)| hash160(pub_).to_vec()),
-            #[cfg(feature = "bitcoin")]
-            "p2sh" | "p2sh32" => self
-                .raw
-                .get(1..)
-                .and_then(parse_push_bytes)
-                .map(|(d, _)| d.to_vec()),
             #[cfg(feature = "evm")]
             "eth" => Some(self.raw.clone()),
             // the account hash behind the address prefix
@@ -253,6 +273,43 @@ pub fn get_outs(pubkey: impl Into<PubKey>) -> Vec<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn deserialize_rebuilds_script_bytes() {
+        let out = Out::make("p2sh:p2wpkh", vec![0xa9, 0x14, 0xaa], &["bitcoin"]);
+        let json = serde_json::to_string(&out).unwrap();
+        let back: Out = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.bytes(), out.bytes());
+        assert_eq!(back.name, out.name);
+        assert_eq!(back.script, out.script);
+        assert_eq!(back.flags, out.flags);
+        let unflagged: Out = serde_json::from_str(r#"{"name":"op_return","script":"6A"}"#).unwrap();
+        assert_eq!(unflagged.bytes(), &[0x6a]);
+        assert_eq!(unflagged.script, "6a");
+        assert!(unflagged.flags.is_empty());
+        for bad in ["zz", "0"] {
+            let json = serde_json::json!({"name":"unknown", "script":bad});
+            assert!(serde_json::from_value::<Out>(json).is_err());
+        }
+    }
+
+    #[cfg(feature = "bitcoin")]
+    #[test]
+    fn hash_of_wrapped_output() {
+        use crate::crypto::secp256k1::SecpPrivateKey;
+        use crate::hash::sha256_once;
+
+        let key = SecpPrivateKey::from_bytes(&[1; 32]).unwrap();
+        let scripts = Script::new(key.public_key());
+        let wpkh = scripts.generate("p2wpkh").unwrap();
+        let sh = scripts.out("p2sh:p2wpkh").unwrap();
+        assert_eq!(sh.hash(), Some(hash160(&wpkh).to_vec()));
+        let pkh = scripts.generate("p2pkh").unwrap();
+        let wsh = scripts.out("p2wsh:p2pkh").unwrap();
+        assert_eq!(wsh.hash(), Some(sha256_once(&pkh).to_vec()));
+        assert_eq!(guess_out(wsh.bytes(), None).hash(), wsh.hash());
+    }
 
     #[test]
     fn hash_returns_none_on_short_raw() {

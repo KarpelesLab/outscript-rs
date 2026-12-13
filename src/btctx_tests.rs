@@ -80,6 +80,8 @@ fn p2pk_and_p2wpkh_bip143() {
 
 #[test]
 fn p2sh_p2wpkh() {
+    use crate::btctxparse::extract_btc_input_sig;
+
     let k = key("eb696a065ef48a2192da5b28b694f87544b30fae8327c4510137a922f32c6dcf");
     let mut tx = parse(
         "0100000001db6b1b20aa0fd7b23880be2ecbd4a98130974cf4748fb66092ac4d3ceb1a54770100000000feffffff02b8b4eb0b000000001976a914a457b684d7f0d539a46a45bbc043f35b59d0d96388ac0008af2f000000001976a914fd270b1ee6abcaea97fea7ad0402e8bd8ad6d77c88ac92040000",
@@ -88,6 +90,42 @@ fn p2sh_p2wpkh() {
         .unwrap();
     let expected = "01000000000101db6b1b20aa0fd7b23880be2ecbd4a98130974cf4748fb66092ac4d3ceb1a5477010000001716001479091972186c449eb1ded22b78e40d009bdf0089feffffff02b8b4eb0b000000001976a914a457b684d7f0d539a46a45bbc043f35b59d0d96388ac0008af2f000000001976a914fd270b1ee6abcaea97fea7ad0402e8bd8ad6d77c88ac02473044022047ac8e878352d3ebbde1c94ce3a10d057c24175747116f8288e5d794d12d482f0220217f36a485cae903c713331d877c1f64677e3622ad4010726870540656fe9dcb012103ad1d8e89212f0b92c74d23bb710c00662ad1470198ac48c43f7d6f93a2a2687392040000";
     assert_eq!(hex::encode(tx.bytes()), expected);
+
+    let input = &tx.inputs[0];
+    let parsed = extract_btc_input_sig(&input.script, &input.witnesses).unwrap();
+    assert_eq!(parsed.len(), 1);
+    let sig = &parsed[0];
+    assert_eq!(sig.scheme, "p2sh:p2wpkh");
+    assert_eq!(sig.redeem_script, input.script[1..]);
+    assert_eq!(sig.pubkey, input.witnesses[1]);
+    let digest = tx
+        .input_sighash(0, sig, &[], crate::BtcAmount(1_000_000_000))
+        .unwrap();
+    assert!(k.public_key().verify(
+        &digest,
+        sig.r.as_slice().try_into().unwrap(),
+        sig.s.as_slice().try_into().unwrap(),
+    ));
+
+    let mut script = input.script.clone();
+    script[3] ^= 1;
+    assert!(
+        extract_btc_input_sig(&script, &input.witnesses)
+            .unwrap()
+            .is_empty()
+    );
+    script[3] ^= 1;
+    script.push(0);
+    assert!(
+        extract_btc_input_sig(&script, &input.witnesses)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        extract_btc_input_sig(&input.script, &input.witnesses[..1])
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -157,6 +195,8 @@ fn compute_size_prefill_ge_signed() {
     let key0 = key("bbc27228ddcb9209d7fd6f36b02f7dfa6252af40bb2f1cbc7a557da8027ff866");
     let key1 = key("619c335025c7f4012e556c2a58b2506e30b8511b53ade95ea316fd8c3286feb9");
     for scheme in [
+        "p2wpkh",
+        "p2sh:p2wpkh",
         "p2wsh",
         "p2wsh:p2pk",
         "p2wsh:p2pkh",

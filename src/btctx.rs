@@ -891,8 +891,13 @@ impl BtcTxInput {
                 self.script = s;
                 self.witnesses.clear();
             }
-            "p2wpkh" => {
-                self.script = Vec::new();
+            "p2wpkh" | "p2sh:p2wpkh" => {
+                self.script.clear();
+                if scheme == "p2sh:p2wpkh" {
+                    // Push the 22-byte witness program with a placeholder key hash.
+                    self.script.extend_from_slice(&[0x16, 0x00, 0x14]);
+                    self.script.resize(23, 0);
+                }
                 self.witnesses = vec![empty_sig, comp_key];
             }
             "p2wsh:p2pk" => {
