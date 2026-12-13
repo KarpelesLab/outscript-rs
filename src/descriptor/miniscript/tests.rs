@@ -486,20 +486,18 @@ fn bip379_vectors() {
 }
 
 /// Runs the whole BIP-379 vector files from the directory in
-/// `BIP379_VECTORS` (a checkout of bitcoin/bips `bip-0379/`). Without that
-/// variable there is nothing to run: CI runs the ignored tests too, and the
-/// whole files are not in the repository.
+/// `BIP379_VECTORS` (a checkout of bitcoin/bips `bip-0379/`).
 #[test]
-#[ignore]
+#[ignore = "needs BIP379_VECTORS, the full BIP-379 vector directory"]
 fn bip379_full() {
-    let Ok(dir) = std::env::var("BIP379_VECTORS") else {
-        return;
-    };
+    let dir = std::env::var("BIP379_VECTORS").expect("set BIP379_VECTORS to bips/bip-0379");
     for (file, _) in BIP379_FILES {
         let path = format!("{dir}/{file}");
         let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.trim().is_empty(), "empty vector file {path}");
         bip379_file(&path, &text);
     }
+    check_bip379_redeem(&std::fs::read_to_string(format!("{dir}/redeem.json")).unwrap());
 }
 
 const CORE_FIXED: &[V] = &[
@@ -1704,8 +1702,11 @@ impl Satisfier for RedeemSatisfier {
 /// exists, given the keys that sign, the preimage and the sequence (P2WSH).
 #[test]
 fn bip379_redeem() {
-    let v: serde_json::Value =
-        serde_json::from_str(include_str!("../testdata/bip379/redeem.json")).unwrap();
+    check_bip379_redeem(include_str!("../testdata/bip379/redeem.json"));
+}
+
+fn check_bip379_redeem(text: &str) {
+    let v: serde_json::Value = serde_json::from_str(text).unwrap();
     let ids = v["identifiers"].as_object().unwrap();
     let mut names: Vec<&String> = ids.keys().collect();
     names.sort_by_key(|n| core::cmp::Reverse(n.len()));

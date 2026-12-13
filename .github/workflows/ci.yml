@@ -177,6 +177,46 @@ jobs:
             fi
           done
 
+  vectors:
+    name: Full reference vectors (BCH, BIP-379, KZG)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: vectors
+
+      # Pin the same versions as the small samples in testdata/.
+      - uses: actions/checkout@v6
+        with:
+          repository: bitjson/libauth
+          ref: 0534f9bb063c438ffac0880bc5413feae6f66b77
+          path: vectors/libauth
+          sparse-checkout: src/lib/vmb-tests/generated
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: bitcoin/bips
+          ref: a7f91321f25b5be8d93e901775621c21519e80b7
+          path: vectors/bips
+          sparse-checkout: bip-0379
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: ethereum/c-kzg-4844
+          ref: a751e2d92abcd63b01d1400789789f5ea289a8b0
+          path: vectors/c-kzg-4844
+          sparse-checkout: tests
+          persist-credentials: false
+
+      - name: Check pinned corpora and run the three suites
+        env:
+          BCH_VMB_DIR: vectors/libauth/src/lib/vmb-tests/generated
+          BIP379_VECTORS: vectors/bips/bip-0379
+          KZG_VECTORS_DIR: vectors/c-kzg-4844/tests
+        run: bash scripts/test-vectors.sh
+
   slow:
     name: Slow tests (provers, release)
     runs-on: ubuntu-latest
@@ -207,10 +247,11 @@ jobs:
           curl -fsSL --retry 3 -o ~/.zcash-params/sapling-spend.params https://download.z.cash/downloads/sapling-spend.params
           curl -fsSL --retry 3 -o ~/.zcash-params/sapling-output.params https://download.z.cash/downloads/sapling-output.params
 
-      # Everything, including the tests ignored by default for their run time
-      # or their need for the parameters.
+      # The three external corpora have a dedicated job above.
       - name: Test (release, with ignored tests)
-        run: cargo test --release --features zcash-sapling-prover,zcash-orchard-prover,kzg -- --include-ignored
+        run: >-
+          cargo test --release --features zcash-sapling-prover,zcash-orchard-prover,kzg --
+          --include-ignored --skip vmb_full_suite --skip bip379_full --skip kzg_vectors_full
 
   msrv:
     name: MSRV (1.95)

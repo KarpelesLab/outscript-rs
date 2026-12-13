@@ -372,10 +372,7 @@ fn yaml_cases(dir: &Path, out: &mut Vec<(String, std::path::PathBuf)>) {
 #[test]
 #[ignore = "needs KZG_VECTORS_DIR, the consensus-spec-tests KZG vectors"]
 fn kzg_vectors_full() {
-    // CI runs the ignored tests too: without the vectors there is nothing to run
-    let Ok(dir) = std::env::var("KZG_VECTORS_DIR") else {
-        return;
-    };
+    let dir = std::env::var("KZG_VECTORS_DIR").expect("set KZG_VECTORS_DIR to c-kzg-4844/tests");
     let filter = std::env::var("KZG_VECTORS_FILTER").unwrap_or_default();
     let mut cases = Vec::new();
     yaml_cases(Path::new(&dir), &mut cases);
@@ -396,6 +393,7 @@ fn kzg_vectors_full() {
         failed.len()
     );
     assert!(failed.is_empty(), "{failed:#?}");
+    assert_eq!(skipped, 0, "unrecognized KZG cases in {dir}");
     assert!(passed > 0, "no vectors in {dir}");
 }
 
