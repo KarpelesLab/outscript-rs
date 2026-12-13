@@ -35,8 +35,15 @@ use super::AccountAddress;
 use super::keyless::KeylessVerifier;
 pub use crate::Error;
 
+/// Maximum signatures from the sender and all secondary signers combined.
+/// Aptos Core checks the fee payer separately.
+pub const MAX_TRANSACTION_SIGNATURES: usize = 32;
 /// The most keys in a multi-ed25519 or multi-key account.
-pub const MAX_MULTI_KEYS: usize = 32;
+pub const MAX_MULTI_KEYS: usize = MAX_TRANSACTION_SIGNATURES;
+
+// aptos_bitvec::BitVec addresses bits by u16. Padded bitmaps are accepted
+// by Aptos Core up to this size, even when a key set is much smaller.
+const MAX_BITMAP_BYTES: usize = 65536 / 8;
 
 /// The authentication key scheme of a multi-ed25519 account.
 pub const MULTI_ED25519_SCHEME: u8 = 1;
@@ -356,7 +363,7 @@ pub enum AnyPublicKey {
     /// A federated keyless key (variant 4): the BCS of its
     /// `FederatedKeylessPublicKey` (JWK address and keyless key).
     FederatedKeyless(Vec<u8>),
-    /// An SLH-DSA-SHA2-128s key (variant 5): its bytes.
+    /// An SLH-DSA-SHA2-128s key (variant 5), 32 bytes.
     SlhDsaSha2_128s(Vec<u8>),
 }
 
@@ -463,7 +470,7 @@ impl Bcs for AnyPublicKey {
                 })?
                 .to_vec(),
             ),
-            5 => AnyPublicKey::SlhDsaSha2_128s(r.bytes()?.to_vec()),
+            5 => AnyPublicKey::SlhDsaSha2_128s(read_sized::<32>(r)?.to_vec()),
             _ => return Err(Error::UnsupportedKeyType),
         })
     }
@@ -483,7 +490,7 @@ pub enum AnySignature {
     /// (ephemeral certificate, JWT header, expiry, ephemeral key and
     /// signature).
     Keyless(Vec<u8>),
-    /// An SLH-DSA-SHA2-128s signature (variant 4): its bytes.
+    /// An SLH-DSA-SHA2-128s signature (variant 4), 7856 bytes.
     SlhDsaSha2_128s(Vec<u8>),
 }
 
@@ -520,7 +527,13 @@ impl Bcs for AnySignature {
             1 => AnySignature::Secp256k1Ecdsa(read_sized(r)?),
             2 => AnySignature::WebAuthn(WebAuthnSignature::decode(r)?),
             3 => AnySignature::Keyless(span(r, skip_keyless_signature)?.to_vec()),
-            4 => AnySignature::SlhDsaSha2_128s(r.bytes()?.to_vec()),
+            4 => {
+                let sig = r.bytes()?;
+                if sig.len() != purecrypto::slhdsa::ParamSet::Sha2_128s.signature_size() {
+                    return Err(Error::InvalidLength);
+                }
+                AnySignature::SlhDsaSha2_128s(sig.to_vec())
+            }
             _ => return Err(Error::UnsupportedKeyType),
         })
     }
@@ -634,9 +647,12 @@ pub struct MultiEd25519Signature {
 
 impl MultiEd25519Signature {
     /// The signatures of the keys at `indices` (each signature with its
-    /// key index, in any order); fails with [`Error::InvalidData`] for an
-    /// index of 32 or more, or a repeated one.
+    /// key index, in any order). Fails with [`Error::InvalidData`] for no
+    /// signatures, an index of 32 or more, or a repeated index.
     pub fn new(mut signatures: Vec<(u8, [u8; 64])>) -> Result<Self, Error> {
+        if signatures.is_empty() || signatures.len() > MAX_MULTI_KEYS {
+            return Err(Error::InvalidData);
+        }
         signatures.sort_by_key(|(i, _)| *i);
         let mut bitmap = [0u8; 4];
         for (i, _) in &signatures {
@@ -669,11 +685,13 @@ impl MultiEd25519Signature {
         v
     }
 
-    /// Parses the bytes; fails with [`Error::InvalidLength`] for a wrong
-    /// length and [`Error::InvalidData`] unless the bitmap has a bit per
-    /// signature.
+    /// Parses 1 to 32 signatures and a four-byte bitmap. Fails with
+    /// [`Error::InvalidLength`] for a wrong length and [`Error::InvalidData`]
+    /// unless the bitmap has a bit per signature.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() < 4 || !(bytes.len() - 4).is_multiple_of(64) || bytes.len() > 4 + 64 * 32 {
+        if !(68..=4 + 64 * MAX_MULTI_KEYS).contains(&bytes.len())
+            || !(bytes.len() - 4).is_multiple_of(64)
+        {
             return Err(Error::InvalidLength);
         }
         let (sigs, bitmap) = bytes.split_at(bytes.len() - 4);
@@ -853,10 +871,16 @@ impl Bcs for MultiKeyAuthenticator {
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        let public_keys = MultiKey::decode(r)?;
+        let signatures = Vec::decode(r)?;
+        let bitmap = r.bytes()?;
+        if bitmap.len() > MAX_BITMAP_BYTES {
+            return Err(Error::InvalidLength);
+        }
         Ok(MultiKeyAuthenticator {
-            public_keys: MultiKey::decode(r)?,
-            signatures: Vec::decode(r)?,
-            bitmap: r.bytes()?.to_vec(),
+            public_keys,
+            signatures,
+            bitmap: bitmap.to_vec(),
         })
     }
 }
@@ -1021,6 +1045,15 @@ impl AccountAuthenticator {
         keyless: &KeylessVerifier<'_>,
     ) -> Result<(), Error> {
         self.verify_ctx(message, Some(keyless))
+    }
+
+    fn signature_count(&self) -> usize {
+        match self {
+            Self::Ed25519 { .. } | Self::SingleKey { .. } => 1,
+            Self::MultiEd25519 { signature, .. } => signature.signatures.len(),
+            Self::MultiKey(m) => m.signatures.len(),
+            Self::NoAccountAuthenticator | Self::Abstract(_) => 0,
+        }
     }
 
     /// The number of keyless signatures.
@@ -1192,6 +1225,30 @@ impl TransactionAuthenticator {
             TransactionAuthenticator::MultiAgent { sender, .. }
             | TransactionAuthenticator::FeePayer { sender, .. }
             | TransactionAuthenticator::SingleSender(sender) => sender.clone(),
+        }
+    }
+
+    /// The count checked against [`MAX_TRANSACTION_SIGNATURES`]. Every
+    /// signature of a multi-key signer counts, including those above its
+    /// threshold. The fee payer is excluded.
+    pub fn signature_count(&self) -> usize {
+        match self {
+            Self::Ed25519 { .. } => 1,
+            Self::MultiEd25519 { signature, .. } => signature.signatures.len(),
+            Self::SingleSender(sender) => sender.signature_count(),
+            Self::MultiAgent {
+                sender,
+                secondary_signers,
+                ..
+            }
+            | Self::FeePayer {
+                sender,
+                secondary_signers,
+                ..
+            } => core::iter::once(sender)
+                .chain(secondary_signers)
+                .map(AccountAuthenticator::signature_count)
+                .sum(),
         }
     }
 

@@ -1071,7 +1071,9 @@ impl SignedTransaction {
     /// fee-payer address). The keys are not checked against the accounts,
     /// whose keys may have been rotated.
     ///
-    /// Fails with [`Error::InvalidSignature`] for a bad signature, with
+    /// Fails with [`Error::TooLarge`] if the sender and secondary signers
+    /// exceed [`MAX_TRANSACTION_SIGNATURES`](super::auth::MAX_TRANSACTION_SIGNATURES),
+    /// with [`Error::InvalidSignature`] for a bad signature, with
     /// [`Error::InvalidData`] if the secondary signers and their addresses
     /// differ in number, and otherwise as [`AccountAuthenticator::verify`]
     /// does (keyless signatures need the chain's keyless state:
@@ -1100,6 +1102,9 @@ impl SignedTransaction {
         &self,
         keyless: Option<&super::keyless::KeylessVerifier<'_>>,
     ) -> Result<(), Error> {
+        if self.authenticator.signature_count() > super::auth::MAX_TRANSACTION_SIGNATURES {
+            return Err(Error::TooLarge);
+        }
         let raw = &self.raw_txn;
         match &self.authenticator {
             TransactionAuthenticator::Ed25519 { .. }

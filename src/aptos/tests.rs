@@ -863,6 +863,117 @@ mod authenticators {
     }
 
     #[test]
+    fn multi_ed25519_wire_lengths_and_bitmap_boundaries() {
+        // aptos-crypto's MultiEd25519Signature needs at least one signature,
+        // even when its four-byte bitmap has no set bits.
+        assert_eq!(MultiEd25519Signature::new(vec![]), Err(Error::InvalidData));
+        assert_eq!(
+            MultiEd25519Signature::from_bytes(&[0; 4]),
+            Err(Error::InvalidLength)
+        );
+        for n in 1..=32 {
+            let signatures = (0..n).rev().map(|i| (i, [i; 64])).collect();
+            let multi = MultiEd25519Signature::new(signatures).unwrap();
+            assert_eq!(multi.bitmap(), (u32::MAX << (32 - n)).to_be_bytes());
+            let bytes = multi.to_bytes();
+            assert_eq!(MultiEd25519Signature::from_bytes(&bytes).unwrap(), multi);
+            assert_eq!(
+                MultiEd25519Signature::from_bcs(&multi.to_bcs()).unwrap(),
+                multi
+            );
+            assert!(MultiEd25519Signature::from_bytes(&bytes[1..]).is_err());
+        }
+    }
+
+    #[test]
+    fn signed_transaction_counts_all_sender_and_secondary_signatures() {
+        let keys: Vec<_> = (1..=32).map(|i| PrivateKey::new([i; 32])).collect();
+        let public_key =
+            MultiEd25519PublicKey::new(keys.iter().map(PrivateKey::public_key).collect(), 2)
+                .unwrap();
+        let secondary = PrivateKey::new([33; 32]);
+        let fee_payer = PrivateKey::new([34; 32]);
+        let raw = RawTransaction::new(
+            public_key.address(),
+            10,
+            EntryFunction::apt_transfer(AccountAddress::ONE, 10).into(),
+            100,
+            100,
+            1,
+            TESTNET_CHAIN_ID,
+        );
+        let addresses = vec![secondary.address()];
+        let message = raw
+            .clone()
+            .fee_payer(addresses.clone(), fee_payer.address())
+            .signing_message();
+        let signatures: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| (i as u8, key.sign(&message)))
+            .collect();
+        for n in [31, 32] {
+            let tx = SignedTransaction::new(
+                raw.clone(),
+                TransactionAuthenticator::FeePayer {
+                    sender: AccountAuthenticator::MultiEd25519 {
+                        public_key: public_key.clone(),
+                        signature: MultiEd25519Signature::new(signatures[..n].to_vec()).unwrap(),
+                    },
+                    secondary_signer_addresses: addresses.clone(),
+                    secondary_signers: vec![secondary.single_key_authenticator(&message)],
+                    fee_payer_address: fee_payer.address(),
+                    fee_payer_signer: fee_payer.authenticator(&message),
+                },
+            );
+            // Aptos Core counts the actual signatures above the threshold.
+            // Only the fee payer is excluded from the total.
+            assert_eq!(tx.authenticator.signature_count(), n + 1);
+            let wire = tx.to_bcs();
+            let decoded = SignedTransaction::from_bcs(&wire).unwrap();
+            assert_eq!(decoded.to_bcs(), wire);
+            assert_eq!(
+                decoded.verify(),
+                if n == 31 {
+                    Ok(())
+                } else {
+                    Err(Error::TooLarge)
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn reject_out_of_range_authenticator_lengths() {
+        for n in [0, 31, 33] {
+            let key = AnyPublicKey::SlhDsaSha2_128s(vec![0; n]);
+            assert_eq!(
+                AnyPublicKey::from_bcs(&key.to_bcs()),
+                Err(Error::InvalidLength)
+            );
+        }
+        for n in [0, 7855, 7857] {
+            let sig = AnySignature::SlhDsaSha2_128s(vec![0; n]);
+            assert_eq!(
+                AnySignature::from_bcs(&sig.to_bcs()),
+                Err(Error::InvalidLength)
+            );
+        }
+        let public_keys = MultiKey::new(vec![AnyPublicKey::Ed25519([7; 32])], 1).unwrap();
+        for n in [8192, 8193] {
+            let mut bytes = public_keys.to_bcs();
+            bytes.push(0); // empty signature list
+            bytes.extend(vec![0u8; n].to_bcs());
+            let decoded = MultiKeyAuthenticator::from_bcs(&bytes);
+            if n == 8192 {
+                assert_eq!(decoded.unwrap().to_bcs(), bytes);
+            } else {
+                assert_eq!(decoded, Err(Error::InvalidLength));
+            }
+        }
+    }
+
+    #[test]
     fn multi_ed25519_and_multi_agent() {
         let keys: Vec<PrivateKey> = (1..=3).map(|i| PrivateKey::new([i; 32])).collect();
         let pk =
