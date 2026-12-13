@@ -1620,6 +1620,9 @@ fn sign_multisig() {
 /// introspection and covenant opcodes, and a KRC-20 inscription reveal.
 /// Rebuilt here, their id and hash are the node's, and every input passes
 /// the full engine, which fails with another amount or covenant.
+// The covenant contract computes stack elements longer than the engine keeps
+// inline without a heap, so without `alloc` it ends in `UnsupportedScript`.
+#[cfg(feature = "alloc")]
 #[test]
 fn mainnet_nonstandard_spends() {
     use super::txscript::*;
