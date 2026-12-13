@@ -62,53 +62,91 @@ pub mod coin {
     pub const ETHEREUM: u32 = 60;
     /// Ether Classic (ETC).
     pub const ETHEREUM_CLASSIC: u32 = 61;
+    /// Cosmos Hub (ATOM).
+    pub const COSMOS: u32 = 118;
     /// Monero (XMR).
     pub const MONERO: u32 = 128;
     /// Zcash (ZEC).
     pub const ZCASH: u32 = 133;
+    /// XRP Ledger (XRP).
+    pub const XRP: u32 = 144;
     /// Bitcoin Cash (BCH).
     pub const BITCOIN_CASH: u32 = 145;
     /// Stellar Lumens (XLM).
     pub const STELLAR: u32 = 148;
     /// Tron (TRX).
     pub const TRON: u32 = 195;
+    /// Polkadot (DOT).
+    pub const POLKADOT: u32 = 354;
+    /// Kusama (KSM).
+    pub const KUSAMA: u32 = 434;
     /// Solana (SOL).
     pub const SOLANA: u32 = 501;
     /// Electra Protocol (XEP).
     pub const ELECTRA_PROTOCOL: u32 = 597;
+    /// The Open Network (TON).
+    pub const TON: u32 = 607;
     /// Massa (MAS).
     pub const MASSA: u32 = 632;
+    /// Aptos (APT).
+    pub const APTOS: u32 = 637;
     /// Sui (SUI).
     pub const SUI: u32 = 784;
     /// Zano (ZANO).
     pub const ZANO: u32 = 1018;
     /// Cardano (ADA), under the CIP-1852 purpose.
     pub const CARDANO: u32 = 1815;
+    /// Kaspa (KAS).
+    pub const KASPA: u32 = 111_111;
 }
 
 /// The SLIP-44 coin type of one of this crate's network names, or `None`.
 ///
-/// Every test network (`bitcoin-testnet`, `bitcoin-regtest`) maps to
-/// [`coin::TESTNET`]; `evm`, `eth` and `ethereum` map to [`coin::ETHEREUM`].
+/// This registry lookup is available independently of chain features.
+/// Recognized test networks map to [`coin::TESTNET`] per SLIP-44. A wallet
+/// may use a different path, such as retaining the mainnet path for testing.
+/// `evm`, `eth` and `ethereum` map to [`coin::ETHEREUM`]. `cosmos` identifies
+/// Cosmos Hub.
 pub fn coin_type(network: &str) -> Option<u32> {
     Some(match network {
         "bitcoin" => coin::BITCOIN,
-        "bitcoin-testnet" | "bitcoin-regtest" => coin::TESTNET,
+        "bitcoin-testnet"
+        | "bitcoin-regtest"
+        | "bitcoin-cash-testnet"
+        | "bitcoin-cash-regtest"
+        | "litecoin-testnet"
+        | "cardano-testnet"
+        | "zcash-testnet"
+        | "xrp-testnet"
+        | "ton-testnet"
+        | "kaspa-testnet"
+        | "kaspa-simnet"
+        | "kaspa-devnet" => coin::TESTNET,
         "litecoin" => coin::LITECOIN,
         "dogecoin" => coin::DOGECOIN,
         "dash" => coin::DASH,
         "namecoin" => coin::NAMECOIN,
         "monacoin" => coin::MONACOIN,
         "electraproto" => coin::ELECTRA_PROTOCOL,
-        "bitcoin-cash" => coin::BITCOIN_CASH,
+        "bitcoin-cash" | "bitcoincash" => coin::BITCOIN_CASH,
         "evm" | "eth" | "ethereum" => coin::ETHEREUM,
+        "ethereum-classic" => coin::ETHEREUM_CLASSIC,
         "tron" => coin::TRON,
         "solana" => coin::SOLANA,
-        "cardano" => coin::CARDANO,
+        "cardano" | "cardano-mainnet" => coin::CARDANO,
         "zcash" => coin::ZCASH,
         "monero" => coin::MONERO,
         "zano" => coin::ZANO,
         "massa" => coin::MASSA,
+        "stellar" => coin::STELLAR,
+        "sui" => coin::SUI,
+        "aptos" => coin::APTOS,
+        "xrp" => coin::XRP,
+        "cosmos" => coin::COSMOS,
+        "kaspa" => coin::KASPA,
+        "ton" => coin::TON,
+        "polkadot" => coin::POLKADOT,
+        "kusama" => coin::KUSAMA,
         _ => return None,
     })
 }
@@ -325,13 +363,63 @@ mod tests {
 
     #[test]
     fn network_coin_types() {
-        assert_eq!(coin_type("bitcoin"), Some(0));
-        assert_eq!(coin_type("bitcoin-regtest"), Some(1));
-        assert_eq!(coin_type("dash"), Some(5));
-        assert_eq!(coin_type("bitcoin-cash"), Some(145));
-        assert_eq!(coin_type("evm"), Some(60));
-        assert_eq!(coin_type("solana"), Some(501));
-        assert_eq!(coin_type("cardano"), Some(1815));
+        for (network, expected) in [
+            ("bitcoin", 0),
+            ("litecoin", 2),
+            ("dogecoin", 3),
+            ("dash", 5),
+            ("namecoin", 7),
+            ("monacoin", 22),
+            ("evm", 60),
+            ("eth", 60),
+            ("ethereum", 60),
+            ("ethereum-classic", 61),
+            ("cosmos", 118),
+            ("monero", 128),
+            ("zcash", 133),
+            ("xrp", 144),
+            ("bitcoin-cash", 145),
+            ("bitcoincash", 145),
+            ("stellar", 148),
+            ("tron", 195),
+            ("polkadot", 354),
+            ("kusama", 434),
+            ("solana", 501),
+            ("electraproto", 597),
+            ("ton", 607),
+            ("massa", 632),
+            ("aptos", 637),
+            ("sui", 784),
+            ("zano", 1018),
+            ("cardano", 1815),
+            ("cardano-mainnet", 1815),
+            ("kaspa", 111_111),
+        ] {
+            assert_eq!(coin_type(network), Some(expected), "{network}");
+        }
+        for network in [
+            "bitcoin-testnet",
+            "bitcoin-regtest",
+            "bitcoin-cash-testnet",
+            "bitcoin-cash-regtest",
+            "litecoin-testnet",
+            "cardano-testnet",
+            "zcash-testnet",
+            "xrp-testnet",
+            "ton-testnet",
+            "kaspa-testnet",
+            "kaspa-simnet",
+            "kaspa-devnet",
+        ] {
+            assert_eq!(coin_type(network), Some(1), "{network}");
+        }
+        #[cfg(feature = "sui")]
+        assert_eq!(coin::SUI, crate::sui::COIN_TYPE);
+        #[cfg(feature = "aptos")]
+        assert_eq!(coin::APTOS, crate::aptos::COIN_TYPE);
+        #[cfg(feature = "cosmos")]
+        assert_eq!(coin::COSMOS, crate::cosmos::COIN_TYPE);
+        assert_eq!(coin_type("nope-testnet"), None);
         assert_eq!(coin_type("nope"), None);
     }
 }
