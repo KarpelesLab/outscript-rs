@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+See the [migration notes](MIGRATION.md) for compatibility changes and
+steps to recheck pending Polkadot signatures.
+
+### Security
+
+- Fix Polkadot signing and verification of exactly 256 payload bytes.
+  The old length wrapped to zero and both operations used empty input.
+  Rebuild and re-sign affected pending transactions.
+- Redact `polkadot::SecretUri` in debug output. Prior logs may contain
+  mnemonics, raw seeds, derivation paths and passwords.
+
 ### Changed
 
 - `BtcTx::add_output` and `add_net_output("auto", …)` reject Base58 versions
@@ -18,22 +29,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dogecoin's early rewards require a previous hash. Dash's height-only
   `block_reward` is a lower bound for heights 1 through 1,987,775 and
   excludes treasury reserves. Use `dogecoin_block_reward` or
-  `dash_block_reward` with the previous header data. For both networks,
-  `cumulative_reward` returns `MissingBlockContext` past genesis. Use
-  `reward_in_range` to extend a verified total over the fixed schedule.
+  `dash_block_reward` with the previous header data. `cumulative_reward`
+  supports Dogecoin genesis, block 99,999 and every height from 144,999.
+  Dash totals past genesis still need header data.
 - Solana, Cardano and Massa address encoders reject malformed payloads.
   Bitcoin payment requests reject mixed on-chain networks.
+- Reject reserved and noncanonical SS58 prefixes, invalid Polkadot eras
+  and inconsistent immortal checkpoints. `InlineBytes` rejects lengths
+  over 255 without modifying the buffer.
+- Check Aptos signature counts and authenticator sizes, Sui transaction
+  references and type tags, and Cardano transaction fields and bounds.
+- Require matching Monero change view keys, consistent recipient networks
+  and payment IDs, and uniform RingCT input ring widths.
+- Validate TON cell hashes, depths and cache bits, message encodings and
+  signed V5R1 extension actions.
 
 ### Added
 
 - Solana v0 transaction compilation from resolved address lookup tables
   with `new_solana_tx_v0_with_tables`.
-- Typed EVM ABI encoding of booleans, fixed and dynamic arrays, and tuples.
+- Typed EVM ABI encoding and canonical decoding of nested arrays, tuples
+  and primitives with `decode_abi` and selector-checked `decode_evm_call`.
+- Explicit opt-in for legacy and SegWit v0 PSBT `NONE`, `SINGLE` and
+  `ANYONECANPAY`. Finalization verifies the corresponding signatures.
+- Fallible Cardano and Sui transaction builder methods for runtime indices.
+- `dogecoin_reward_with_hashes` and `dash_reward_with_bits` for inclusive
+  historical ranges from caller-supplied headers.
 - Bitcoin URI network selection, wrapped P2SH-P2WPKH signature extraction
   and fee estimation, P2WSH and wrapped output hashes, and `Out` JSON input.
 - More Bitcoin-family address formats in network discovery and SLIP-44
   lookups for Stellar, Sui, Aptos and other supported networks.
 - CI tests for complete README examples and a missing documentation check.
+- Generated transaction, address, amount and payment URI round trips.
+  CI runs the pinned BCH, BIP-379 and KZG suites and replays Dogecoin
+  mainnet subsidy checkpoints.
 
 ### Fixed
 
@@ -45,6 +74,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without panics, format high-decimal Solana Pay amounts and allocate
   distinct indices for multiple Zcash payments.
 - Unsigned Solana transactions still report `NoSignature` after decoding.
+- Preserve original Cardano body bytes with indefinite CBOR containers
+  and retain existing witnesses if a signer fails.
+- Preserve exotic TON bodies when embedding external messages.
+- Check the requested Zcash and Bitcoin Cash address formats against the
+  supplied scripts. Validate manually built ZIP-321 payment fields.
 - Correct Dogecoin halving amounts and Dash difficulty eras, integer
   reductions and treasury accounting.
 

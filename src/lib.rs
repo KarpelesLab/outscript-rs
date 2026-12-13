@@ -46,14 +46,15 @@
 //!   `btcmessage` (`signmessage`/`verifymessage` signed messages
 //!   with BIP-137 headers, and BIP-322 generic signed messages, which sign
 //!   and verify with `alloc`), `btcguess`, `BtcAmount`, (with
-//!   `alloc`) `BtcTx` and `btcscript` (script verification: a port of
-//!   Bitcoin Core's interpreter, P2SH, segwit and taproot included) and
-//!   block rewards (`block_reward`, `cumulative_reward`). Implies
-//!   `secp256k1`.
+//!   `alloc`) `BtcTx` and `btcscript` (Bitcoin Core script verification
+//!   and Bitcoin Cash's CashVM), and block rewards (`block_reward`,
+//!   `cumulative_reward` and historical ranges from previous headers).
+//!   Implies `secp256k1`.
 //! - `evm`: EIP-55 addresses, `evmraw`, `evmabi`, the fixed-width 256-bit
 //!   `U256` and `I256`, `evmmessage` (EIP-191 `personal_sign` and EIP-712
 //!   typed data; with `serde`, typed data from its JSON form), and (with
-//!   `alloc`) `EvmTx` and the dynamic ABI encoder. Implies `secp256k1`.
+//!   `alloc`) `EvmTx`, dynamic ABI encoding and canonical decoding.
+//!   Implies `secp256k1`.
 //! - `solana`: addresses, program-derived addresses and (with `alloc`)
 //!   `SolanaTx`. Implies `ed25519`.
 //! - `cardano`: Shelley addresses, BIP32-Ed25519 derivation and (with

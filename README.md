@@ -13,6 +13,9 @@ This is a Rust port of the Go library
 All cryptography is provided by the pure-Rust
 [`purecrypto`](https://crates.io/crates/purecrypto) crate.
 
+Upgrading from 0.4.1? Read the [migration notes](MIGRATION.md), especially
+if you sign Polkadot extrinsics or log secret URIs.
+
 ## Supported Networks
 
 | Network | Address Formats | Transactions |
@@ -321,16 +324,22 @@ Signing covers P2PKH, P2PK, multisig, P2WPKH, P2WSH, their P2SH-nested forms
 and P2TR, through the `PsbtSigner` trait for external signers. The
 implementation reproduces the BIP-174 test vectors byte for byte.
 
-Taproot inputs are signed on the key path, including outputs that commit to a
-script tree, and on the script path for every tapscript leaf the key appears
-in. The signer follows the input's `PSBT_IN_SIGHASH_TYPE`, which comes from
-whoever built the PSBT: by default only `DEFAULT`, `ALL` and `ALL|UNIFIED` are
-signed and anything else returns `UnsupportedSighash`. Pass an explicit
-allow-list to `sign_to_vec_with_sighash_types` (or the `_to_slice_` forms) to
-sign `NONE`, `SINGLE` or `ANYONECANPAY` types. The finalizer verifies each
-signature before using it; it uses the key-path signature
-when there is one, and otherwise spends through a `<key> OP_CHECKSIG` or
-`multi_a` leaf that has enough signatures:
+The PSBT creator supplies `PSBT_IN_SIGHASH_TYPE`. The default policy permits
+`ALL`, `ALL|UNIFIED` and Taproot `DEFAULT`. Legacy, SegWit v0 and Taproot
+can also sign `NONE`, `SINGLE` and types with `ANYONECANPAY` when explicitly
+allowed. For example, `psbt.sign_to_vec_with_sighash_types(&key, &[0x01, 0x83])`
+permits only `ALL` and `SINGLE|ANYONECANPAY`. The list replaces the defaults.
+It does not change the type requested by the input.
+
+Use these modes only when the protocol requires them. `NONE` leaves all
+outputs unsigned, `SINGLE` covers only the output at the input's index, and
+`ANYONECANPAY` allows other inputs to change. PSBT signing and finalization
+reject `SINGLE` without a corresponding output. Review amounts and outputs
+before signing.
+
+Taproot supports both the key path and the script path. The finalizer
+verifies signatures before using them. It prefers the key path and otherwise
+spends through a `<key> OP_CHECKSIG` or `multi_a` leaf with enough signatures.
 
 ```rust
 // updater: what a signer needs for an output that commits to a script tree
@@ -570,9 +579,10 @@ if let Err((index, err)) = pre.verify_all(STANDARD_SCRIPT_VERIFY_FLAGS) { /* ...
 ```
 
 `MANDATORY_SCRIPT_VERIFY_FLAGS` applies the consensus rules only.
-`eval_script` runs a script on a stack for tooling. Other networks' script
-dialects (Bitcoin Cash and BSV's `SIGHASH_FORKID`, re-enabled opcodes) are not
-covered.
+`eval_script` runs a script on a stack for tooling. For Bitcoin Cash, use
+`btcscript::bch::verify_bch_tx` or `verify_bch_input`. The CashVM supports
+`SIGHASH_FORKID`, CashTokens, P2SH32 and the May 2025 and May 2026 upgrades.
+BSV rules are outside these interpreters' scope.
 
 ### EVM transactions
 
@@ -618,15 +628,24 @@ can nest up to 32 levels. The selector expands `uint` and `int` to their
 
 <!-- test-readme -->
 ```rust
-use outscript::{AbiValue::{Array, Bool, Tuple, Uint64}, evm_call};
+use outscript::{AbiValue::{Array, Bool, Tuple, Uint64}, decode_evm_call, evm_call};
 
 let flags = Array(vec![
     Tuple(vec![Uint64(7), Bool(true)]),
     Tuple(vec![Uint64(8), Bool(false)]),
 ]);
-let calldata = evm_call("setFlags((uint,bool)[])", &[flags])?;
+let method = "setFlags((uint,bool)[])";
+let calldata = evm_call(method, &[flags])?;
 assert_eq!(calldata.len(), 4 + 6 * 32); // selector, offset, length and four fields
+let args = decode_evm_call(method, &calldata)?;
+assert_eq!(evm_call(method, &args)?, calldata);
 ```
+
+`decode_evm_call` checks the selector. Use `decode_abi(&["bool", "uint64"], &data)`
+for return data or arguments without a selector. Both require canonical
+offsets, padding and complete consumption of the input. The limit is 65,536
+values including containers and their elements. Integers decode to `Uint` or
+`Int256` at every width, addresses to 20-byte `Bytes` and UTF-8 strings to `Str`.
 
 Use `EvmTx::legacy`, `eip2930`, `eip1559`, `eip4844` or `eip7702` to select
 the transaction type. Set additional fields by assignment or with helpers
@@ -1388,7 +1407,8 @@ purecrypto's ristretto255, with Merlin transcripts) under Substrate's
 hard and soft derivation as `sp-core` does it; mnemonics follow
 `substrate-bip39` (PBKDF2 of the BIP-39 *entropy*, not BIP-39's seed) and need
 the `bip39` feature. `polkadot::ss58` encodes and decodes SS58 addresses
-under any prefix. `polkadot::extrinsic` builds the signed extrinsics (format
+with canonical prefixes from 0 through 16,383, excluding reserved values
+46 and 47. `polkadot::extrinsic` builds the signed extrinsics (format
 4) of the `Balances` transfers and Asset Hub's `Assets.transfer` (USDT is
 asset 1984, USDC 1337): the signed extensions (mortality, nonce, tip, the
 fee asset of `ChargeAssetTxPayment`, `CheckMetadataHash`, and the
@@ -1460,8 +1480,8 @@ Use `parse_for_network` or `check_network` on `BitcoinUri` and `ZcashUri`
 to check the intended network. Bitcoin's path and SegWit alternatives
 must agree. Lightning, BOLT 12 and silent payment instructions need
 separate validation. `ZcashUri::new` assigns free indices to subsequent
-unindexed payments. Call `check` before formatting to catch duplicate or
-out-of-range indices.
+unindexed payments. Call `check` before formatting to verify indices,
+addresses, amount and memo limits, asset constraints and custom parameters.
 
 Bitcoin and Zcash reject unknown `req-` parameters. The EVM, Monero and
 Solana parsers preserve unknown fields, including those starting with `req-`.
@@ -1568,19 +1588,28 @@ assert_eq!(block_reward("bitcoin", 840_000)?, 312_500_000);
 let total = cumulative_reward("bitcoin", 840_000)?;
 assert_eq!(total - cumulative_reward("bitcoin", 839_999)?, 312_500_000);
 assert_eq!(reward_in_range("dogecoin", 199_999, 200_000)?, 375_000 * 100_000_000);
+assert_eq!(cumulative_reward("dogecoin", 144_999)?, 61_226_986_837u128 * 100_000_000);
 ```
 
 - Dogecoin heights 1 through 144,999 require
   `dogecoin_block_reward(height, &previous_hash)` with the hash in display
   order. For those heights `block_reward` returns `Error::MissingBlockContext`.
+  `cumulative_reward` includes verified mainnet totals at genesis, 99,999
+  and every height from 144,999 onward. `reward_in_range` can include
+  either randomized era in full. For partial eras use
+  `dogecoin_reward_with_hashes(first, last, previous_hashes)`.
 - **Dash heights 1 through 1,987,775 give a lower bound with `block_reward`.**
   Use `dash_block_reward(height, previous_bits)` with the previous header's
   compact target for the difficulty-dependent result. Its `regular` field
   covers miners and masternodes. The `treasury` reserve is separate.
-- `cumulative_reward` returns `Error::MissingBlockContext` past genesis on
-  both chains. Add `reward_in_range` to a known historical total, starting
-  at 145,000 for Dogecoin or 1,987,776 for Dash. Ranges include both
-  endpoints and exclude Dash treasury reserves.
+  `cumulative_reward` returns `Error::MissingBlockContext` past genesis
+  for Dash. Use `dash_reward_with_bits(first, last, previous_bits)` or
+  extend a verified total with `reward_in_range` from height 1,987,776.
+
+Both header iterators take one `(previous_height, value)` per requested
+block in the header-dependent interval, in order, including complete eras.
+For example, blocks 1 and 2 need headers 0 and 1. Supply validated mainnet
+headers. All ranges include both endpoints and exclude Dash treasury reserves.
 
 ## Cargo features
 
@@ -1591,7 +1620,7 @@ from `purecrypto`. All chains are enabled by default.
 | Feature | Enables | Curve |
 |---------|---------|-------|
 | `bitcoin` | Bitcoin-family scripts and addresses, `btcraw`, `BtcTx`, PSBT, MuSig2 (`musig2`), signed messages (`btcmessage`), silent payments (`silentpayments`), script guessing, `BtcAmount`, block rewards | `secp256k1` |
-| `evm` | EIP-55 addresses, `evmraw`, ABI helpers, the 256-bit `U256`/`I256`, signed messages and typed data (`evmmessage`: EIP-191, EIP-712), and with `alloc` `EvmTx` and the dynamic ABI encoder (`AbiValue`, `AbiBuffer`, `evm_call`) | `secp256k1` |
+| `evm` | EIP-55 addresses, `evmraw`, ABI helpers, the 256-bit `U256`/`I256`, signed messages and typed data (`evmmessage`: EIP-191, EIP-712), and with `alloc` `EvmTx` and the dynamic ABI codec (`AbiValue`, `AbiBuffer`, `evm_call`, `decode_abi`, `decode_evm_call`) | `secp256k1` |
 | `solana` | addresses, program-derived addresses, `SolanaTx` | `ed25519` |
 | `cardano` | Shelley addresses, BIP32-Ed25519 derivation, `CardanoTx` | `ed25519` |
 | `massa` | addresses | `ed25519` |
@@ -1775,6 +1804,33 @@ let len = tx.encode_signed_to_slice(&sig, &mut raw).unwrap();
   flags; converts to/from human-readable addresses.
 - **Transactions** — `BtcTx`, `EvmTx`, `SolanaTx`, `CardanoTx`, `ZcashTx`,
   `TronTx` with binary serialization, signing and hashing.
+
+## Testing
+
+Run `cargo test` for the default suite, including the deterministic
+round-trip cases in [tests/roundtrips.rs](tests/roundtrips.rs). Run
+`bash scripts/test-readme.sh` for the self-contained examples.
+
+The [CI workflow](.github/workflows/ci.yml) pins the reference repositories
+and downloads the Dogecoin headers and Sapling parameters. To reproduce the
+external suites locally, use the revisions and directory layout from the
+`vectors` job and run from the project root.
+
+```sh
+export BCH_VMB_DIR=vectors/libauth/src/lib/vmb-tests/generated
+export BIP379_VECTORS=vectors/bips/bip-0379
+export KZG_VECTORS_DIR=vectors/c-kzg-4844/tests
+bash scripts/test-vectors.sh
+export OUTSCRIPT_DOGE_HEADERS_CSV=vectors/doge_headers.csv
+cargo test --release --lib --no-default-features --features std,bitcoin -- \
+  --ignored --exact reward::tests::dogecoin_mainnet_headers
+```
+
+The script checks the sizes of the supported libauth and KZG suites before
+running. The Dogecoin test verifies the archive digest, header links and
+checkpoints before comparing subsidy totals. The separate `slow` job runs
+the shielded transaction proofs. For local proof tests set `ZCASH_PARAMS`
+to the directory containing `sapling-spend.params` and `sapling-output.params`.
 
 ## License
 

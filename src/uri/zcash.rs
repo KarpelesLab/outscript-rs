@@ -29,8 +29,8 @@ pub enum ZcashAddressKind {
     Sapling,
     /// A unified address (`u1`, `utest1`, `uregtest1`).
     Unified,
-    /// Another kind (a format newer than this crate). It is accepted by
-    /// [`ZcashUri::parse_unchecked`] only, with no limit on its parameters.
+    /// Another kind (a format newer than this crate). Only
+    /// [`ZcashUri::parse_unchecked`] accepts it. General payment limits still apply.
     Unknown,
 }
 

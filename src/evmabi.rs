@@ -1,7 +1,7 @@
-//! EVM ABI encoding (port of `evmabi.go`).
+//! EVM ABI encoding and canonical decoding.
 //!
 //! The fixed-size helpers ([`function_selector`], [`address_word`],
-//! [`uint_word`], [`erc20_transfer_calldata`]) never allocate; the dynamic
+//! [`uint_word`], [`erc20_transfer_calldata`]) never allocate. The dynamic
 //! `AbiBuffer` encoder and the `decode_abi` and `decode_evm_call` decoders
 //! need `alloc`. Integers wider than 64 bits are
 //! [`crate::U256`] (`uint256`) and [`crate::I256`] (`int256`).
