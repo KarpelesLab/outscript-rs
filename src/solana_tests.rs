@@ -466,6 +466,34 @@ fn seed2() -> [u8; 32] {
     [0x17; 32]
 }
 
+/// A second signature cannot give a transaction an id while the payer's
+/// slot is empty, including after serialization as 64 zero bytes.
+#[test]
+fn transaction_id_needs_payer_signature() {
+    let payer = SolanaKey(public_from_seed(&seed()));
+    let other = SolanaKey(public_from_seed(&seed2()));
+    let ixs = [transfer_instruction(other, key(2), 1)];
+    for mut tx in [
+        new_solana_tx(payer, key(9), &ixs).unwrap(),
+        new_solana_tx_v0(payer, key(9), vec![], &ixs).unwrap(),
+        new_solana_tx_v1(payer, key(9), SolanaTxConfig::new(), &ixs).unwrap(),
+    ] {
+        for seeds in [vec![], vec![seed2()]] {
+            tx.sign(&seeds).unwrap();
+            assert_eq!(tx.hash(), Err(Error::NoSignature));
+            let bytes = tx.to_bytes().unwrap();
+            tx = SolanaTx::from_bytes(&bytes).unwrap();
+            assert_eq!(tx.to_bytes().unwrap(), bytes);
+            assert_eq!(tx.hash(), Err(Error::NoSignature));
+        }
+        tx.sign(&[seed()]).unwrap();
+        tx.verify().unwrap();
+        assert_eq!(tx.hash().unwrap(), tx.signatures[0]);
+        tx.signatures[0].pop();
+        assert_eq!(tx.hash(), Err(Error::InvalidSignature));
+    }
+}
+
 /// An unsigned wire transaction (no signatures at all) parses, and signing it
 /// creates the slots instead of indexing past them.
 #[test]

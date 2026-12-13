@@ -29,6 +29,8 @@ fn put_len(buf: &mut Vec<u8>, v: usize) -> Result<(), Error> {
     Ok(())
 }
 
+/// An account and the permissions an instruction requests for it. Compiling
+/// a transaction combines the signer and writable flags across instructions.
 #[derive(Debug, Clone)]
 pub struct SolanaAccountMeta {
     /// The account public key.
@@ -446,7 +448,8 @@ pub struct SolanaMessageV1 {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct SolanaTx {
-    /// Signatures (64 bytes each; empty = unsigned slot).
+    /// Signatures (64 bytes each). An unsigned slot is empty in a new
+    /// transaction and holds 64 zero bytes when parsed from the wire.
     pub signatures: Vec<Vec<u8>>,
     /// Legacy message.
     pub message: SolanaMessage,
@@ -715,12 +718,18 @@ impl SolanaTx {
         Ok(())
     }
 
-    /// Returns the transaction id (the first signature).
+    /// Returns the transaction id (the fee payer's signature). An absent,
+    /// empty or all-zero first slot gives [`Error::NoSignature`]. Use
+    /// [`verify`](Self::verify) to check all the signatures.
     pub fn hash(&self) -> Result<Vec<u8>, Error> {
-        if self.signatures.is_empty() || self.signatures[0].is_empty() {
+        let sig = self.signatures.first().ok_or(Error::NoSignature)?;
+        if sig.is_empty() || sig.as_slice() == [0; 64] {
             return Err(Error::NoSignature);
         }
-        Ok(self.signatures[0].clone())
+        if sig.len() != 64 {
+            return Err(Error::InvalidSignature);
+        }
+        Ok(sig.clone())
     }
 
     /// Serializes the transaction. A v1 transaction carries exactly

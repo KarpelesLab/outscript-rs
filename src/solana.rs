@@ -1,5 +1,5 @@
 //! Solana keys, program-derived addresses and compact-u16 encoding, plus (with
-//! `alloc`) instructions and transactions (legacy + v0). Port of
+//! `alloc`) instructions and transactions (legacy, v0 and v1). Port of
 //! `solanatx.go`, `solana_instructions.go`, `solana_pda.go`.
 
 pub use crate::Error;
