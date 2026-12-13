@@ -259,6 +259,36 @@ fn ss58_roundtrip_and_errors() {
 }
 
 #[test]
+fn ss58_all_prefixes() {
+    let mut out = [0; ss58::MAX_LEN];
+    for prefix in 0..=ss58::MAX_PREFIX {
+        let account = AccountId32([prefix as u8; 32]);
+        let encoded = ss58::encode_to_slice(prefix, &account, &mut out);
+        if matches!(prefix, 46 | 47) {
+            assert_eq!(encoded, Err(crate::Error::UnsupportedNetwork));
+            assert!(account.to_ss58(prefix).is_err());
+        } else {
+            assert_eq!(ss58::decode(encoded.unwrap()).unwrap(), (prefix, account));
+        }
+    }
+}
+
+#[test]
+fn ss58_reserved_and_overlong_prefixes() {
+    // Valid checksums for account [0x11; 32], computed with Python's
+    // hashlib.blake2b(b"SS58PRE" + prefix + account).digest()[:2].
+    for address in [
+        "5bbimuLqhsRYryJa4KvhGBPJuZ49Tn1Ntbb3otRjjKnvuJpS", // 46
+        "5hPP2ttF6AJH22i2xroie5ejZ3CSWxdu5Y9BRa53CBPRBi7D", // 47
+        "VBoSjtjHxqGeWbzqdtpnkaxRv79QLA3TCjteBUwktXcbWwqhr", // 0 as 40 00
+        "Zp1XphUfhuKaERnGaVwUbbDJ9MRnjgfzHnBm7ECUD84vDSQSt", // 42 as 4a 80
+        "c87aN6rMaSM36Lfz3oVpX6LjFyZywSzFqJLKa6ppsRJ5ZggVa", // 63 as 4f c0
+    ] {
+        assert_eq!(ss58::decode(address), Err(crate::Error::InvalidAddress));
+    }
+}
+
+#[test]
 fn location_of_assets() {
     let usdt = FeeAsset::asset_hub_asset(USDT_ASSET_ID);
     assert_eq!(usdt.asset_hub_asset_id(), Some(1984));

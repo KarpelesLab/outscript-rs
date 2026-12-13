@@ -1,6 +1,8 @@
 //! SS58 addresses: a network prefix (one byte below 64, two bytes up to
 //! 16383), a 32-byte account id and a 2-byte checksum (the first bytes of
 //! BLAKE2b-512 of `"SS58PRE" || prefix || account`), in base58. No heap.
+//! Prefixes 46 and 47 are reserved by the
+//! [SS58 registry](https://github.com/paritytech/ss58-registry/blob/main/ss58-registry.json).
 
 use core::fmt;
 use core::str::FromStr;
@@ -68,6 +70,7 @@ fn checksum(prefix: &[u8], body: &[u8; 32]) -> [u8; 2] {
 /// The encoded prefix bytes and their count.
 fn prefix_bytes(prefix: u16) -> Result<([u8; 2], usize), Error> {
     match prefix {
+        46 | 47 => Err(Error::UnsupportedNetwork),
         0..=63 => Ok(([prefix as u8, 0], 1)),
         64..=MAX_PREFIX => {
             let first = ((prefix & 0b1111_1100) as u8 >> 2) | 0b0100_0000;
@@ -80,7 +83,7 @@ fn prefix_bytes(prefix: u16) -> Result<([u8; 2], usize), Error> {
 
 /// Writes the SS58 string of `account` under `prefix` into `out`,
 /// returning it. [`MAX_LEN`] bytes always suffice. Fails with
-/// [`Error::UnsupportedNetwork`] for a prefix above [`MAX_PREFIX`].
+/// [`Error::UnsupportedNetwork`] for 46, 47 or a prefix above [`MAX_PREFIX`].
 pub fn encode_to_slice<'a>(
     prefix: u16,
     account: &AccountId32,
@@ -99,8 +102,8 @@ pub fn encode_to_slice<'a>(
 
 /// Decodes an SS58 address of a 32-byte account id into its prefix and
 /// account. Fails with [`Error::InvalidAddress`] for bad base58, a
-/// reserved prefix byte or a wrong length, and with [`Error::BadChecksum`]
-/// for a bad checksum.
+/// reserved prefix, a two-byte encoding of a prefix below 64 or a wrong
+/// length, and with [`Error::BadChecksum`] for a bad checksum.
 pub fn decode(s: &str) -> Result<(u16, AccountId32), Error> {
     if s.len() > MAX_LEN {
         return Err(Error::InvalidAddress);
@@ -118,7 +121,10 @@ pub fn decode(s: &str) -> Result<(u16, AccountId32), Error> {
         }
         _ => return Err(Error::InvalidAddress),
     };
-    if raw.len() != plen + 34 {
+    // Check against the encoder so reserved identifiers and non-minimal
+    // two-byte aliases cannot parse as valid network addresses.
+    let (_, canonical_len) = prefix_bytes(prefix).map_err(|_| Error::InvalidAddress)?;
+    if plen != canonical_len || raw.len() != plen + 34 {
         return Err(Error::InvalidAddress);
     }
     let mut body = [0u8; 32];
@@ -139,7 +145,7 @@ pub struct Ss58Address {
 
 impl Ss58Address {
     /// The address of `account` under `prefix`; fails with
-    /// [`Error::UnsupportedNetwork`] for a prefix above [`MAX_PREFIX`].
+    /// [`Error::UnsupportedNetwork`] for 46, 47 or a prefix above [`MAX_PREFIX`].
     pub fn new(prefix: u16, account: AccountId32) -> Result<Self, Error> {
         prefix_bytes(prefix)?;
         Ok(Ss58Address { prefix, account })
