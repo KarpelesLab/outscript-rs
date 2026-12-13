@@ -116,6 +116,20 @@ fn standard_payment() {
     let built = builder.build(&mut rng).unwrap();
     let tx = check_built(&built, &inputs);
     assert_eq!(tx.prefix.inputs.len(), 2);
+    // A prunable RingCT signature has no per-input ring-length field.
+    let mut malformed = tx.clone();
+    let Input::ToKey { key_offsets, .. } = &mut malformed.prefix.inputs[1] else {
+        unreachable!()
+    };
+    key_offsets.pop();
+    assert_eq!(
+        Transaction::parse(&malformed.serialize()).unwrap_err(),
+        Error::InvalidRing
+    );
+    assert_eq!(
+        Transaction::parse_pruned(&malformed.serialize_pruned()).unwrap_err(),
+        Error::InvalidRing
+    );
     assert_eq!(tx.prefix.outputs.len(), 2);
     assert_eq!(tx.rct.fee, 100_000_000);
     assert!(built.additional_secret_keys.is_empty());
@@ -482,7 +496,58 @@ fn rejections() {
         Error::InvalidAmounts
     );
 
+    // A different view secret would produce change that the intended
+    // wallet cannot recognize. Check both kinds of change derivation.
+    for address in [
+        home,
+        sender.subaddress(Network::Mainnet, SubaddressIndex::new(2, 3)),
+    ] {
+        assert_eq!(
+            build(&|b| {
+                b.input(input.clone())
+                    .destination(to, 10)
+                    .change(address, recipient.view_secret());
+            }),
+            Error::KeyMismatch
+        );
+    }
+    assert_eq!(
+        build(&|b| {
+            b.input(input.clone())
+                .destination(to, 10)
+                .change(sender.address(Network::Testnet), sender.view_secret());
+        }),
+        Error::InvalidAddress
+    );
+    assert_eq!(
+        build(&|b| {
+            b.input(input.clone())
+                .destination(to, 10)
+                .change(home.with_payment_id([3; 8]).unwrap(), sender.view_secret());
+        }),
+        Error::InvalidAddress
+    );
+    // An integrated payment id must never be encrypted for a different recipient.
+    assert_eq!(
+        build(&|b| {
+            b.input(input.clone())
+                .destination(home.with_payment_id([4; 8]).unwrap(), 0)
+                .destination(to, 1_000);
+        }),
+        Error::InvalidAddress
+    );
+
     // Rings.
+    let longer = fake_input(&mut rng, 10, 3, 0);
+    assert_eq!(
+        build(&|b| {
+            b.input(input.clone())
+                .input(longer.clone())
+                .destination(to, 10)
+                .change(home, sender.view_secret());
+        }),
+        Error::InvalidRing
+    );
     let with = |edit: &dyn Fn(&mut TransactionInput)| {
         let mut bad = input.clone();
         edit(&mut bad);

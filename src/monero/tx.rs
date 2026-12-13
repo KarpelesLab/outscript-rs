@@ -473,13 +473,13 @@ impl TransactionPrefix {
         cn_fast_hash(&self.serialize())
     }
 
-    /// The ring size the RingCT data is laid out for: that of the first
-    /// input.
-    fn ring_size(&self) -> usize {
-        self.inputs.first().map_or(0, |input| match input {
-            Input::Gen { .. } => 1,
-            Input::ToKey { key_offsets, .. } => key_offsets.len(),
-        })
+    /// Non-null RingCT encodes a single ring width implicitly for every input.
+    fn ringct_ring_size(&self) -> Result<usize, Error> {
+        let width = self.inputs.first().ok_or(Error::InvalidRing)?.ring_size();
+        if width == 0 || self.inputs.iter().any(|i| i.ring_size() != width) {
+            return Err(Error::InvalidRing);
+        }
+        Ok(width)
     }
 }
 
@@ -836,7 +836,8 @@ impl Transaction {
     /// input or output; [`Error::UnexpectedEof`], [`Error::TrailingData`],
     /// [`Error::InvalidTransaction`] or [`Error::CryptoNote`] (a bad varint)
     /// for malformed data. Parsing checks the structure only: keys,
-    /// signatures and proofs are not validated.
+    /// signatures and proofs are not validated. Non-null RingCT inputs
+    /// with empty or unequal ring sizes give [`Error::InvalidRing`].
     pub fn parse(data: &[u8]) -> Result<Self, Error> {
         let mut r = Reader { data };
         let tx = Self::read(&mut r)?;
@@ -867,7 +868,7 @@ impl Transaction {
             let outputs = tx.prefix.outputs.len();
             tx.rct = RctSignatures::read_base(r, inputs, outputs)?;
             if tx.rct.rct_type != RCT_TYPE_NULL {
-                let ring_size = tx.prefix.ring_size();
+                let ring_size = tx.prefix.ringct_ring_size()?;
                 tx.rct.read_prunable(r, inputs, outputs, ring_size)?;
             }
         }
@@ -895,6 +896,9 @@ impl Transaction {
             let inputs = tx.prefix.inputs.len();
             let outputs = tx.prefix.outputs.len();
             tx.rct = RctSignatures::read_base(&mut r, inputs, outputs)?;
+            if tx.rct.rct_type != RCT_TYPE_NULL {
+                tx.prefix.ringct_ring_size()?;
+            }
         }
         if !r.data.is_empty() {
             return Err(Error::TrailingData);
@@ -1077,6 +1081,7 @@ impl Transaction {
         if self.prefix.version != 2 || rct_type == RCT_TYPE_NULL || !is_known_rct_type(rct_type) {
             return Err(Error::Unsupported);
         }
+        self.prefix.ringct_ring_size()?;
         let ring_signatures = if has_clsags(rct_type) {
             rct.clsags.len()
         } else {

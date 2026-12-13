@@ -227,7 +227,9 @@ impl TransactionBuilder {
 
     /// Sends what is left of the inputs after the destinations and the fee
     /// to `address`, an address (or subaddress) of the account whose secret
-    /// view key is `view_secret`.
+    /// view key is `view_secret`. The builder checks that the secret
+    /// matches the address's public view key. The caller must still
+    /// ensure that the spend key belongs to the account.
     ///
     /// Without this, the inputs must equal the destinations plus the fee
     /// exactly. With it, a change output is always made, even of zero: a
@@ -312,7 +314,10 @@ impl TransactionBuilder {
     /// than one payment id, or one with several recipients;
     /// [`Error::CryptoNote`] for keys that are not curve points or secrets
     /// that are not reduced scalars; [`Error::BadRandomness`] if `rng`
-    /// yields only zeros.
+    /// yields only zeros. All input rings must have the same length.
+    /// Mixed address networks, an integrated change address or a payment
+    /// ID for another recipient give [`Error::InvalidAddress`]. A change
+    /// view key mismatch gives [`Error::KeyMismatch`].
     pub fn build(&self, rng: &mut dyn FnMut(&mut [u8])) -> Result<BuiltTransaction, Error> {
         // --- the amounts ---
         let mut total_in = 0u64;
@@ -355,7 +360,10 @@ impl TransactionBuilder {
         let mut inputs = Vec::with_capacity(self.inputs.len());
         for input in &self.inputs {
             let real = input.ring.get(input.real_index).ok_or(Error::InvalidRing)?;
-            if input.global_indices.len() != input.ring.len() {
+            // RingCT encodes every signature using the first ring's width.
+            if input.global_indices.len() != input.ring.len()
+                || input.ring.len() != self.inputs[0].ring.len()
+            {
                 return Err(Error::InvalidRing);
             }
             let key_offsets = relative_offsets(&input.global_indices)?;
@@ -544,6 +552,33 @@ impl TransactionBuilder {
         tx_secret: &[u8; 32],
         additional_secrets: &[Zeroizing<[u8; 32]>],
     ) -> Result<OutputSet, Error> {
+        let first = payments.first().ok_or(Error::InvalidAmounts)?;
+        if payments
+            .iter()
+            .any(|p| p.address.network != first.address.network)
+        {
+            return Err(Error::InvalidAddress);
+        }
+        // A wallet file may use a placeholder when there is no change.
+        // Only validate the secret when an output will use it.
+        if let Some(change) = &self.change
+            && payments
+                .iter()
+                .any(|p| p.is_change || same(&p.address, &change.address))
+        {
+            if change.address.payment_id().is_some() {
+                return Err(Error::InvalidAddress);
+            }
+            let secret = scalar_from_bytes(&change.view_secret)?;
+            let view = if change.address.is_subaddress() {
+                point_from_bytes(&change.address.spend_public)?.mul(&secret)
+            } else {
+                EdwardsPoint::mul_base(&secret)
+            };
+            if view.compress() != change.address.view_public {
+                return Err(Error::KeyMismatch);
+            }
+        }
         let change_address = self.change.as_ref().map(|change| change.address);
         let is_change_address =
             |address: &Address| change_address.is_some_and(|change| same(&change, address));
@@ -611,15 +646,14 @@ impl TransactionBuilder {
         if need_additional {
             push_additional_public_keys(&mut extra, &additional_publics);
         }
-        let mut payment_ids = payments
-            .iter()
-            .filter_map(|payment| payment.address.payment_id());
-        let payment_id = payment_ids.next();
+        let mut integrated = payments.iter().filter(|p| p.address.payment_id().is_some());
+        let recipient = integrated.next();
+        let payment_id = recipient.and_then(|p| p.address.payment_id());
         let payment_id = match (self.payment_id, payment_id) {
             (Some(_), Some(_)) => return Err(Error::InvalidAddress),
             (set, found) => set.or(found),
         };
-        if payment_ids.next().is_some() {
+        if integrated.next().is_some() {
             return Err(Error::InvalidAddress);
         }
         // The view key the payment id is encrypted for: that of the only
@@ -646,6 +680,9 @@ impl TransactionBuilder {
         };
         match (payment_id, id_view_key) {
             (Some(id), Some(view_public)) => {
+                if recipient.is_some_and(|p| p.address.view_public != view_public) {
+                    return Err(Error::InvalidAddress);
+                }
                 let derivation = Zeroizing::new(generate_key_derivation(&view_public, tx_secret)?);
                 let encrypted = encrypt_payment_id(&derivation, &id);
                 push_payment_id(&mut extra, &PaymentId::Encrypted(encrypted));

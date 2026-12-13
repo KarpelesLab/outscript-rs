@@ -1341,6 +1341,9 @@ impl MultisigAccount {
         let mut inputs = Vec::with_capacity(sources.len());
         let mut key_images = Vec::with_capacity(sources.len());
         for source in &sources {
+            if source.outputs.len() != sources[0].outputs.len() {
+                return Err(Error::InvalidRing);
+            }
             total_in = total_in
                 .checked_add(source.amount)
                 .ok_or(Error::InvalidAmounts)?;
