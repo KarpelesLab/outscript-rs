@@ -7,6 +7,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2](https://github.com/KarpelesLab/outscript-rs/compare/v0.4.1...v0.4.2) - 2026-12-13
+
+### Other
+
+- explain signature and log migration, validation changes and reference tests
+- exercise generated transaction, address, amount and URI round trips
+- check built ZIP-321 payments and match Zcash and BCH scripts to address formats
+- check Dogecoin mainnet totals and sum historical ranges from headers
+- preserve exotic bodies and check message and signed wallet action constraints
+- redact secret URIs from Debug output
+- cardano, sui: offer fallible transaction builder helpers for runtime indices
+- validate change view keys, payment recipients and RingCT widths
+- check stored cell hashes, depths and cache bits in bags of cells
+- sign exactly 256 payload bytes without wrapping and validate SCALE fields
+- check signature counts and authenticator lengths against chain limits
+- validate programmable transaction references and Sui type tags before signing
+- reject reserved and noncanonical SS58 prefixes
+- run pinned Bitcoin Cash, BIP-379 and KZG suites and require real vectors
+- decode canonical ABI values and selector-checked calls
+- support opted-in ECDSA sighash modes and verify them before finalization
+- validate transaction fields, preserve indefinite bodies and sign atomically
+- explain payment validation, lookup tables, signature checks and reward limits
+- run complete README examples in CI and enforce public API docs
+- account for Dogecoin and Dash history and separate treasury reserves
+- list supported network formats and SLIP-44 coin types
+- reject malformed Solana, Cardano and Massa payloads during encoding
+- handle wrapped key spends, expose outer hashes and deserialize Out
+- encode typed booleans, arrays and tuples with nested ABI offsets
+- compile v0 instructions against resolved address lookup tables
+- preserve exact JSON amounts and Core witness and coinbase fields
+- preserve payment targets and amounts and validate networks and indices
+- preserve unsigned legacy chain ids and JSON calldata
+- require a network for ambiguous outputs and enforce witness consistency
+- keep unsigned transactions without an id across wire round trips
+- the covenant mainnet spend is tested where alloc is built
+- a mainnet multi-ed25519 transaction
+- mainnet multi-agent and script transactions
+- mainnet multisig fixtures, current and legacy format
+- mainnet keyless configuration and training-wheels key
+- a mainnet legacy token Transfer
+- mainnet CheckCancel, EscrowCancel, payment channel and MPT transactions
+- a mainnet Token-2022 TransferCheckedWithFee transaction
+- a mainnet LegacyAminoPubKey multisig transaction, verified
+- mainnet AMMBid, AMMVote, NFTokenBurn, SignerListSet and multi-signed transactions
+- a mainnet restore_footprint envelope, every signer key filled in
+- kusama asset hub mainnet transfers at the current runtime
+- mainnet icarus bootstrap witnesses checked against the addresses they spend
+- mainnet covenant contract and krc-20 reveal spends through the full engine
+- kusama relay mainnet transfers, with the metadata hash and call indices confirmed
+- script data hash of the repository mainnet transaction with its epoch's cost models
+- readme note on the script engine
+- the full txscript engine, with kip-10 and covenant opcodes
+- rusty-kaspa script_tests.json vectors
+- pool registration certificates and bootstrap witness verification
+- sui, aptos: module docs for the new verification
+- aptos function types and signed integer type tags
+- keyless and slh-dsa verification
+- zklogin verification, ml-dsa-65 signatures and legacy multisig
+- readme section and ci entries
+- eip-4844 and eip-7594 commitments and proofs, with the trusted setup
+- v5r1 extended actions and requests, and message parsing with any address
+- extrinsic format 5 (general and bare) and multiaddress raw
+- hash160 and xchainbridge fields, and the xchain transaction types
+- curve25519 and nist p-256 derivation
+- pwd base64, pwd base85 and dice applications
+- plutus scripts, datums, redeemers, script data hash and conway governance fields
+- decode indefinite-length items on request
+
 See the [migration notes](MIGRATION.md) for compatibility changes and
 steps to recheck pending Polkadot signatures.
 
