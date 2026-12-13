@@ -9,7 +9,7 @@ use purecrypto::hash::{Digest, Sha256};
 use crate::base58;
 #[cfg(feature = "bitcoin")]
 use crate::bech32;
-#[cfg(any(feature = "bitcoin", feature = "massa"))]
+#[cfg(feature = "bitcoin")]
 use crate::hash::dsha256;
 #[cfg(feature = "evm")]
 use crate::hash::keccak256_once;
@@ -197,17 +197,6 @@ pub(crate) fn witness_program(script: &[u8]) -> Option<(u8, &[u8])> {
     }
 }
 
-/// Writes `prefix` followed by the base58 of `data || dsha256(data)[..4]`.
-#[cfg(feature = "massa")]
-fn prefixed_base58check(prefix: &[u8], data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    let chk = dsha256(data);
-    let body = out.get_mut(prefix.len()..).ok_or(Error::BufferTooSmall)?;
-    let n =
-        base58::encode_iter_to_slice(data.iter().copied().chain(chk[..4].iter().copied()), body)?;
-    out[..prefix.len()].copy_from_slice(prefix);
-    Ok(prefix.len() + n)
-}
-
 /// Renders the human-readable address of an output script into `out`,
 /// returning the number of (ASCII) bytes written.
 ///
@@ -218,6 +207,11 @@ fn prefixed_base58check(prefix: &[u8], data: &[u8], out: &mut [u8]) -> Result<us
 /// (e.g. `bitcoin`, `litecoin`, `bitcoin-cash`, `cardano-testnet`).
 /// [`MAX_ADDRESS_LEN`] bytes always suffice for built-in formats. Formats of
 /// chains that are not enabled fail with [`Error::UnsupportedFormat`].
+///
+/// `solana` expects a 32-byte key. `massa` expects a type byte (0 for users,
+/// 1 for contracts), version 0 and a 32-byte hash. `massa_pubkey` takes
+/// version 0 and a 32-byte key. `cardano` accepts the raw base, enterprise
+/// and reward payloads produced by the Shelley address decoder.
 ///
 /// `witness_unknown` is a native segwit output of a version and length with
 /// no named format (witness version 1 with a program other than 32 bytes,
@@ -278,7 +272,11 @@ pub fn encode_address_to_slice(
     let base = format.split_once(':').map_or(format, |(b, _)| b);
     match base {
         #[cfg(feature = "solana")]
-        "solana" => Ok(base58::encode_to_slice(script, out)?),
+        "solana" => {
+            let key =
+                crate::solana::SolanaKey(script.try_into().map_err(|_| Error::InvalidScript)?);
+            Ok(key.to_base58_slice(out)?)
+        }
         #[cfg(feature = "cardano")]
         "cardano" => crate::cardano::cardano_address_from_raw_to_slice(script, network, out),
         #[cfg(feature = "evm")]
@@ -430,13 +428,7 @@ pub fn encode_address_to_slice(
             )?)
         }
         #[cfg(feature = "massa")]
-        "massa_pubkey" => prefixed_base58check(b"P", script, out),
-        #[cfg(feature = "massa")]
-        "massa" => match script.split_first() {
-            Some((0, rest)) => prefixed_base58check(b"AU", rest, out),
-            Some((1, rest)) => prefixed_base58check(b"AS", rest, out),
-            _ => Err(Error::InvalidScript),
-        },
+        "massa" | "massa_pubkey" => crate::massa::encode_to_slice(base, script, out),
         #[cfg(feature = "zcash")]
         "p2pkh" | "p2sh" if network.starts_with("zcash") => {
             let (p2sh, hash) = match script {
@@ -1597,19 +1589,33 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(all(feature = "bitcoin", feature = "massa"))]
+    #[cfg(feature = "solana")]
+    #[test]
+    fn render_solana_requires_32_bytes() {
+        let mut out = [0u8; MAX_ADDRESS_LEN];
+        for len in [0, 1, 31, 33, 64] {
+            assert_eq!(
+                encode_address_to_slice("solana", &[0; 64][..len], "solana", &mut out),
+                Err(Error::InvalidScript)
+            );
+        }
+        for key in [[0; 32], [0xff; 32]] {
+            let n = encode_address_to_slice("solana", &key, "solana", &mut out).unwrap();
+            let addr = core::str::from_utf8(&out[..n]).unwrap();
+            assert_eq!(crate::solana_addr::decode_solana_key(addr), Ok(key));
+        }
+    }
+
+    #[cfg(feature = "bitcoin")]
     #[test]
     fn render_rejects_short_scripts() {
         let mut out = [0u8; MAX_ADDRESS_LEN];
-        for fmt in ["p2pkh", "p2sh", "p2wpkh", "p2tr", "massa"] {
+        for fmt in ["p2pkh", "p2sh", "p2wpkh", "p2tr"] {
             assert_eq!(
                 encode_address_to_slice(fmt, &[], "bitcoin", &mut out),
                 Err(Error::InvalidScript),
                 "{fmt}"
             );
-            if fmt == "massa" {
-                continue; // any non-empty payload is renderable
-            }
             for len in 1..4 {
                 let r = encode_address_to_slice(fmt, &[0u8; 3][..len], "bitcoin", &mut out);
                 assert!(r.is_err(), "{fmt} {len}");

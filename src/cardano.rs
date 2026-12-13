@@ -59,11 +59,30 @@ fn cardano_hrp(typ: u8, net: u8) -> &'static str {
     }
 }
 
+/// Checks the network id and credential layout and returns the header fields.
+fn validate_payload(payload: &[u8]) -> Result<(u8, u8), Error> {
+    let header = *payload.first().ok_or(Error::InvalidLength)?;
+    let typ = header >> 4;
+    let net = header & 0x0f;
+    if net != NET_MAINNET && net != NET_TESTNET {
+        return Err(Error::UnsupportedNetwork);
+    }
+    let want_len = match typ {
+        TYPE_BASE => 1 + 28 + 28,
+        TYPE_ENTERPRISE | TYPE_REWARD => 1 + 28,
+        _ => return Err(Error::UnsupportedVersion(typ)),
+    };
+    if payload.len() != want_len {
+        return Err(Error::InvalidLength);
+    }
+    Ok((typ, net))
+}
+
 /// Bech32-encodes a full address payload (header byte followed by credentials)
 /// into `out`. The header byte determines the human-readable prefix.
 fn cardano_encode_payload(payload: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    let header = *payload.first().ok_or(Error::InvalidScript)?;
-    let hrp = cardano_hrp(header >> 4, header & 0x0f);
+    let (typ, net) = validate_payload(payload).map_err(|_| Error::InvalidScript)?;
+    let hrp = cardano_hrp(typ, net);
     Ok(bech32::encode_to_slice(hrp, payload, Variant::Bech32, out)?)
 }
 
@@ -119,8 +138,9 @@ pub fn cardano_reward_address_to_slice(
     cardano_encode_parts(TYPE_REWARD, network, &[stake_key_hash], out)
 }
 
-/// Renders a Cardano address for a raw payload ("header byte + credentials",
-/// at most 57 bytes) into `out`. The network flag overrides the header's
+/// Renders a raw base (type 0, 57 bytes), enterprise (type 6, 29 bytes) or
+/// reward (type 14, 29 bytes) address into `out`. Other types and lengths
+/// give [`Error::InvalidScript`]. The network flag overrides the header's
 /// network nibble so the same payload can produce mainnet or testnet forms.
 pub fn cardano_address_from_raw_to_slice(
     raw: &[u8],
@@ -188,33 +208,14 @@ pub fn decode_cardano_address(address: &str) -> Result<DecodedAddress, Error> {
         return Err(Error::UnsupportedNetwork);
     }
     let payload = &buf[..n];
-    let header = *payload.first().ok_or(Error::InvalidLength)?;
-    let typ = header >> 4;
-    let net = header & 0x0f;
-    if net != NET_MAINNET && net != NET_TESTNET {
-        return Err(Error::UnsupportedNetwork);
-    }
-
-    let want_len = match typ {
-        TYPE_BASE => 1 + 28 + 28,
-        TYPE_ENTERPRISE | TYPE_REWARD => 1 + 28,
-        _ => return Err(Error::UnsupportedVersion(typ)),
-    };
-    if payload.len() != want_len {
-        return Err(Error::InvalidLength);
-    }
+    let (typ, net) = validate_payload(payload)?;
 
     // Cross-check that the human-readable prefix agrees with the header byte, so a
     // checksum-valid address can't claim a different network/kind than its HRP.
     // "stake"/"stake_test" must wrap a reward address; "addr"/"addr_test" must
     // wrap a payment (base/enterprise) address. The "_test" suffix must match the
     // testnet network id and its absence the mainnet id.
-    let hrp_is_stake = hrp_is("stake") || hrp_is("stake_test");
-    if hrp_is_stake != (typ == TYPE_REWARD) {
-        return Err(Error::NetworkMismatch);
-    }
-    let hrp_is_test = hrp_is("addr_test") || hrp_is("stake_test");
-    if (net == NET_TESTNET) != hrp_is_test {
+    if !hrp_is(cardano_hrp(typ, net)) {
         return Err(Error::NetworkMismatch);
     }
 
@@ -241,4 +242,35 @@ pub fn parse_cardano_address(address: &str) -> Result<Out, Error> {
 /// network nibble so the same `Out` can produce mainnet or testnet forms.
 pub fn cardano_address_from_out(raw: &[u8], network: &str) -> Result<String, Error> {
     to_string_with(|out| cardano_address_from_raw_to_slice(raw, network, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::address::encode_address_to_slice;
+
+    #[test]
+    fn raw_payload_requires_supported_type_and_exact_length() {
+        let mut out = [0u8; MAX_CARDANO_ADDRESS_LEN];
+        let mut raw = [0x5au8; 58];
+        for typ in 0..=15 {
+            raw[0] = (typ << 4) | NET_MAINNET;
+            for len in [0, 1, 28, 29, 30, 56, 57, 58] {
+                let result =
+                    encode_address_to_slice("cardano", &raw[..len], "cardano-testnet", &mut out);
+                if matches!((typ, len), (0, 57) | (6 | 14, 29)) {
+                    let address = core::str::from_utf8(&out[..result.unwrap()]).unwrap();
+                    let decoded = decode_cardano_address(address).unwrap();
+                    assert_eq!(decoded.script[0], typ << 4);
+                    assert_eq!(&decoded.script[1..], &raw[1..len]);
+                } else {
+                    assert_eq!(
+                        result,
+                        Err(Error::InvalidScript),
+                        "type {typ}, length {len}"
+                    );
+                }
+            }
+        }
+    }
 }
