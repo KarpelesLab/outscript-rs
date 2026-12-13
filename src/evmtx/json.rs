@@ -16,9 +16,8 @@
 //! and leaves the commitments and proofs to the node
 //! (`src/utils/formatters/transactionRequest.ts` at wevm/viem
 //! `d6b460a2d258fad5d6e6bdb9d2caedec3e8a2f67`), and ethers v6 leaves the
-//! blobs out of its JSON (`Transaction.toJSON`): computing them needs a KZG
-//! library, which this crate does not have, so blobs without their
-//! commitments and proofs are refused.
+//! blobs out of its JSON (`Transaction.toJSON`). Deserialization requires
+//! commitments and proofs even with the `kzg` feature enabled.
 
 use super::*;
 use crate::hexstr;
@@ -66,10 +65,16 @@ struct EvmTxJson {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     hash: String,
     #[serde(default)]
-    input: String,
+    input: Option<String>,
+    #[serde(default, skip_serializing)]
+    data: Option<String>,
     #[serde(default)]
     nonce: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "destination",
+        skip_serializing_if = "String::is_empty"
+    )]
     to: String,
     #[serde(default)]
     value: String,
@@ -118,6 +123,13 @@ struct EvmTxJson {
     /// alloy's name for the proofs of an EIP-7594 sidecar; read only.
     #[serde(rename = "cellProofs", default, skip_serializing)]
     cell_proofs: Option<Vec<String>>,
+}
+
+/// Nodes use null for contract creation. A missing field keeps the
+/// uninitialized default, so a request without a destination cannot
+/// accidentally become a contract creation.
+fn destination<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_else(|| "0x".into()))
 }
 
 /// `0x` and the hex of `bytes`.
@@ -286,7 +298,7 @@ impl Serialize for EvmTx {
             tx_type: hex0x_u64(u64::from(self.tx_type.type_value())),
             access_list: access_list_to_json(&self.access_list).map_err(S::Error::custom)?,
             gas: hex0x_u64(self.gas),
-            input: format!("0x{}", hexstr::encode(&self.data)),
+            input: Some(hex0x_bytes(&self.data)),
             nonce: hex0x_u64(self.nonce),
             to: self.to.clone(),
             value: hex0x_big(&self.value),
@@ -420,12 +432,18 @@ impl<'de> Deserialize<'de> for EvmTx {
                 .collect::<Result<_, _>>()
                 .map_err(D::Error::custom)?;
         }
-        if !o.input.is_empty() {
-            let h = o
-                .input
-                .strip_prefix("0x")
-                .ok_or_else(|| D::Error::custom("input must start with 0x"))?;
-            tx.data = hexstr::decode(h).ok_or_else(|| D::Error::custom("input is not hex"))?;
+        let calldata = |s: &str| {
+            bytes_hex0x(s).map_err(|_| D::Error::custom("calldata must be 0x-prefixed hex"))
+        };
+        if let Some(input) = o.input {
+            tx.data = calldata(&input)?;
+            if let Some(data) = o.data
+                && tx.data != calldata(&data)?
+            {
+                return Err(D::Error::custom("conflicting input and data"));
+            }
+        } else if let Some(data) = o.data {
+            tx.data = calldata(&data)?;
         }
         if !o.nonce.is_empty() {
             tx.nonce = parse_u64_auto(&o.nonce).map_err(D::Error::custom)?;
@@ -433,6 +451,9 @@ impl<'de> Deserialize<'de> for EvmTx {
         if !o.to.is_empty() {
             // "0x" or a full 20-byte address, never a shorter one
             to_item(&o.to).map_err(D::Error::custom)?;
+            if o.to == "0x" && matches!(tx.tx_type, EvmTxType::Eip4844 | EvmTxType::Eip7702) {
+                return Err(D::Error::custom(crate::Error::InvalidAddress));
+            }
             tx.to = o.to;
         }
         if !o.value.is_empty() {
@@ -472,6 +493,59 @@ mod tests {
     use super::*;
     use crate::crypto::secp256k1::SecpPrivateKey;
     use serde_json::{Value, json};
+
+    #[test]
+    fn rpc_calldata_aliases() {
+        let key = SecpPrivateKey::from_bytes(&[7; 32]).unwrap();
+        let mut expected = EvmTx::legacy(1, 0, TO, 0u64, 50_000, 1u64).with_data([0xab, 0xcd]);
+        expected.sign(&key).unwrap();
+        for mut request in [
+            json!({"data": "0xabcd"}),
+            json!({"input": "0xabcd"}),
+            json!({"input": "0xabcd", "data": "0xABCD"}),
+        ] {
+            request["chainId"] = json!("0x1");
+            request["to"] = json!(TO);
+            request["gas"] = json!("0xc350");
+            request["gasPrice"] = json!("0x1");
+            let mut tx: EvmTx = serde_json::from_value(request).unwrap();
+            tx.sign(&key).unwrap();
+            assert_eq!(tx.to_bytes().unwrap(), expected.to_bytes().unwrap());
+            let node = serde_json::to_value(tx).unwrap();
+            assert_eq!(node["input"], "0xabcd");
+            assert!(node.get("data").is_none());
+        }
+        for invalid in [
+            json!({"input":"0xab", "data":"0xac"}),
+            json!({"input":"0x", "data":"0xab"}),
+            json!({"input":"0xab", "data":"ab"}),
+            json!({"data":"0x1"}),
+            json!({"data":"xyz"}),
+        ] {
+            assert!(serde_json::from_value::<EvmTx>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn rpc_contract_creation() {
+        for kind in ["0x0", "0x1", "0x2"] {
+            let tx: EvmTx = serde_json::from_value(
+                json!({"type":kind, "chainId":"0x1", "to":null, "input":"0x010203"}),
+            )
+            .unwrap();
+            assert_eq!(tx.to, "0x");
+            let parsed = EvmTx::from_bytes(&tx.to_bytes().unwrap()).unwrap();
+            assert_eq!(parsed.to, "0x");
+            assert_eq!(parsed.data, [1, 2, 3]);
+        }
+        for kind in ["0x3", "0x4"] {
+            for to in [Value::Null, json!("0x")] {
+                assert!(serde_json::from_value::<EvmTx>(json!({"type":kind, "to":to})).is_err());
+            }
+        }
+        let missing: EvmTx = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.sign_bytes(), Err(Error::InvalidAddress));
+    }
 
     const TO: &str = "0x2aeb8add8337360e088b7d9ce4e857b9be60f3a7";
 

@@ -8,9 +8,8 @@
 //! carries the blobs, their KZG commitments and proofs, in an
 //! [`EvmBlobSidecar`] (the EIP-4844 wrapper, or the EIP-7594 one with cell
 //! proofs from Osaka on): [`EvmTx::to_network_bytes`] and
-//! [`EvmTx::parse_network_transaction`] use it. The commitments and proofs
-//! come from a KZG library: computing them needs the trusted setup, which
-//! this crate does not have.
+//! [`EvmTx::parse_network_transaction`] use it. The optional `kzg` feature
+//! includes the trusted setup for computing commitments and proofs.
 
 pub use crate::Error;
 
@@ -39,6 +38,11 @@ pub use sidecar::{BLOB_SIZE, CELL_PROOFS_PER_BLOB, EvmBlobSidecar};
 /// [`EvmTx::eip4844`] or [`EvmTx::eip7702`] (plus the `with_*` methods), or start from [`EvmTx::default`] and set the
 /// fields you need, the chain id among them: [`EvmTx::sign`] refuses a
 /// transaction without one.
+///
+/// With `serde`, JSON accepts calldata as `input` or `data`. When both are
+/// present their bytes must agree. A null `to` means contract creation on
+/// transaction types that support it. Serialization writes `input` and
+/// represents contract creation as `"to":"0x"`.
 ///
 /// ```
 /// use outscript::EvmTx;
@@ -600,7 +604,11 @@ impl EvmTx {
         }
     }
 
-    /// Parses a transaction from its binary encoding.
+    /// Parses a signed transaction or an unsigned signing payload.
+    ///
+    /// A legacy transaction with six fields is unsigned and unprotected.
+    /// With nine fields and zero `r` and `s`, it is an unsigned EIP-155
+    /// payload. Its seventh field must be a nonzero chain ID fitting a `u64`.
     ///
     /// The encoding must be well formed, so that the parsed transaction
     /// serializes back to the same bytes: integer fields have no leading zero
@@ -646,7 +654,7 @@ impl EvmTx {
             EvmTxType::Eip7702 => 10,
             _ => 9,
         };
-        let signed = match list.len() {
+        let has_trailer = match list.len() {
             n if n == unsigned_len => false,
             n if n == unsigned_len + 3 => true,
             _ => return Err(Error::InvalidFieldCount),
@@ -655,7 +663,6 @@ impl EvmTx {
         let mut next = || fields.next().ok_or(Error::InvalidFieldCount);
         let mut tx = EvmTx {
             tx_type,
-            signed,
             ..Default::default()
         };
         if tx_type != EvmTxType::Legacy {
@@ -695,11 +702,21 @@ impl EvmTx {
             return Err(Error::InvalidAddress);
         }
         tx.check_type_fields()?;
-        if signed {
-            // a v of more than 32 bytes is no recovery id
-            tx.y = U256::from_be_bytes(field_int(next()?)?).map_err(|_| Error::InvalidV)?;
+        if has_trailer {
+            let v = next()?;
             tx.r = field_sig(next()?)?;
             tx.s = field_sig(next()?)?;
+            // EIP-155 appends [chain_id, 0, 0] to the signing payload.
+            // Treating chain_id as a signature v would change the network.
+            if tx_type == EvmTxType::Legacy && tx.r.is_zero() && tx.s.is_zero() {
+                tx.chain_id = field_u64(v)?;
+                if tx.chain_id == 0 {
+                    return Err(Error::MissingChainId);
+                }
+                return Ok(tx);
+            }
+            tx.signed = true;
+            tx.y = U256::from_be_bytes(field_int(v)?).map_err(|_| Error::InvalidV)?;
             // Derive chain id from v (EIP-155) so SignBytes reconstructs
             // the same preimage during sender recovery.
             if tx_type == EvmTxType::Legacy
@@ -911,6 +928,29 @@ mod tests {
             hex::encode(tx.hash().unwrap()),
             "bac4cb10f95b37dab2c8a78e880d39661cc53f87386ded2fb721ac2304113ea3"
         );
+    }
+
+    #[test]
+    fn unsigned_legacy_chain_id_survives_parsing_and_signing() {
+        for chain_id in [0, 1, 27, 35, 37, 137, (u64::MAX - 36) / 2] {
+            let mut original = EvmTx::legacy(chain_id, 7, TO, 1u64, 21_000, 2u64);
+            let payload = original.to_bytes().unwrap();
+            let mut parsed = EvmTx::from_bytes(&payload).unwrap();
+            assert_eq!((parsed.signed, parsed.chain_id), (false, chain_id));
+            assert_eq!(parsed.y, U256::ZERO);
+            assert_eq!(parsed.sender_address(), Err(Error::NotSigned));
+            assert_eq!(parsed.sign_bytes().unwrap(), payload);
+            sign_any(&mut parsed);
+            sign_any(&mut original);
+            assert_eq!(parsed.to_bytes().unwrap(), original.to_bytes().unwrap());
+            assert_eq!(parsed.sender_address().unwrap(), SENDER);
+        }
+        // A zero chain ID would re-encode as six fields and lose the trailer.
+        for id in [bytes(&[]), bytes(&[1; 9]), bytes(&[0, 1])] {
+            let mut fields = legacy_fields();
+            fields.extend([id, bytes(&[]), bytes(&[])]);
+            assert!(parse_list(&[], fields).is_err());
+        }
     }
 
     #[test]
