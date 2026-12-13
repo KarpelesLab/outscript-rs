@@ -144,22 +144,26 @@ impl<'de> Deserialize<'de> for BtcTxOutput {
 
 impl Serialize for BtcTxInput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut st = serializer.serialize_struct("BtcTxInput", 5)?;
-        st.serialize_field("txid", &hexstr::encode(self.txid))?;
-        st.serialize_field("vout", &self.vout)?;
-        st.serialize_field(
-            "scriptSig",
-            &ScriptHexOut {
-                hex: hexstr::encode(&self.script),
-            },
-        )?;
-        st.serialize_field("sequence", &self.sequence)?;
-        let witnesses: Vec<String> = self.witnesses.iter().map(hexstr::encode).collect();
-        if witnesses.is_empty() {
-            st.skip_field("witnesses")?;
+        let coinbase = self.txid == [0; 32] && self.vout == u32::MAX;
+        let fields = if coinbase { 2 } else { 4 } + usize::from(!self.witnesses.is_empty());
+        let mut st = serializer.serialize_struct("BtcTxInput", fields)?;
+        if coinbase {
+            st.serialize_field("coinbase", &hexstr::encode(&self.script))?;
         } else {
-            st.serialize_field("witnesses", &witnesses)?;
+            st.serialize_field("txid", &hexstr::encode(self.txid))?;
+            st.serialize_field("vout", &self.vout)?;
+            st.serialize_field(
+                "scriptSig",
+                &ScriptHexOut {
+                    hex: hexstr::encode(&self.script),
+                },
+            )?;
         }
+        if !self.witnesses.is_empty() {
+            let witnesses: Vec<String> = self.witnesses.iter().map(hexstr::encode).collect();
+            st.serialize_field("txinwitness", &witnesses)?;
+        }
+        st.serialize_field("sequence", &self.sequence)?;
         st.end()
     }
 }
@@ -169,18 +173,26 @@ struct ScriptHexOut {
     hex: String,
 }
 
-#[allow(dead_code)]
+// Distinguish a missing field from a supplied value, rejecting JSON null.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 struct BtcTxInputDe {
-    #[serde(default)]
-    txid: String,
-    #[serde(default)]
-    vout: u32,
+    #[serde(default, deserialize_with = "present")]
+    coinbase: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    txid: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    vout: Option<u32>,
     #[serde(rename = "scriptSig", default)]
     script_sig: Option<ScriptHexJson>,
     #[serde(default)]
     sequence: u32,
-    #[serde(default)]
+    #[serde(rename = "txinwitness", alias = "witnesses", default)]
     witnesses: Vec<String>,
 }
 
@@ -188,26 +200,31 @@ impl<'de> Deserialize<'de> for BtcTxInput {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let de = BtcTxInputDe::deserialize(deserializer)?;
         let mut txid = [0u8; 32];
-        if !de.txid.is_empty() {
-            let raw = hexstr::decode(&de.txid).ok_or_else(|| de::Error::custom(INVALID_HEX))?;
-            if raw.len() != 32 {
-                return Err(de::Error::custom("txid must be 32 bytes"));
+        let (vout, script_hex) = if let Some(coinbase) = de.coinbase {
+            if de.txid.is_some() || de.vout.is_some() || de.script_sig.is_some() {
+                return Err(de::Error::custom(
+                    "coinbase conflicts with txid, vout or scriptSig",
+                ));
             }
-            txid.copy_from_slice(&raw);
-        }
-        let script = match de.script_sig {
-            Some(s) if !s.hex.is_empty() => {
-                hexstr::decode(&s.hex).ok_or_else(|| de::Error::custom(INVALID_HEX))?
+            (u32::MAX, coinbase)
+        } else {
+            if let Some(id) = de.txid.filter(|s| !s.is_empty()) {
+                hexstr::decode_to_slice(&id, &mut txid)
+                    .ok_or_else(|| de::Error::custom("txid must be 32 hex bytes"))?;
             }
-            _ => Vec::new(),
+            (
+                de.vout.unwrap_or_default(),
+                de.script_sig.map(|s| s.hex).unwrap_or_default(),
+            )
         };
+        let script = hexstr::decode(&script_hex).ok_or_else(|| de::Error::custom(INVALID_HEX))?;
         let mut witnesses = Vec::with_capacity(de.witnesses.len());
         for w in de.witnesses {
             witnesses.push(hexstr::decode(&w).ok_or_else(|| de::Error::custom(INVALID_HEX))?);
         }
         Ok(BtcTxInput {
             txid,
-            vout: de.vout,
+            vout,
             script,
             sequence: de.sequence,
             witnesses,
@@ -247,5 +264,65 @@ impl<'de> Deserialize<'de> for BtcTx {
             outputs: de.vout,
             locktime: de.locktime,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_coinbase_preserves_transaction_bytes() {
+        let json = r#"{
+            "version":2,
+            "vin":[{
+                "coinbase":"03000001",
+                "txinwitness":["0000000000000000000000000000000000000000000000000000000000000000"],
+                "sequence":4294967295
+            }],
+            "vout":[{"value":0.00000001,"n":0,"scriptPubKey":{"hex":"6a"}}],
+            "locktime":0
+        }"#;
+        let tx: BtcTx = serde_json::from_str(json).unwrap();
+        let raw = concat!(
+            "02000000000101",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "ffffffff0403000001ffffffff",
+            "010100000000000000016a",
+            "01200000000000000000000000000000000000000000000000000000000000000000",
+            "00000000"
+        );
+        assert_eq!(hex::encode(tx.bytes()), raw);
+        let encoded = serde_json::to_string(&tx).unwrap();
+        let before: serde_json::Value = serde_json::from_str(json).unwrap();
+        let after: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(after["vin"], before["vin"]);
+        let back: BtcTx = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(hex::encode(back.bytes()), raw);
+    }
+
+    #[test]
+    fn core_and_legacy_witness_fields() {
+        let json = r#"{
+            "txid":"1111111111111111111111111111111111111111111111111111111111111111",
+            "vout":1, "scriptSig":{"hex":"00"}, "txinwitness":["","0102"], "sequence":1
+        }"#;
+        let expected: serde_json::Value = serde_json::from_str(json).unwrap();
+        for text in [json.to_string(), json.replace("txinwitness", "witnesses")] {
+            let input: BtcTxInput = serde_json::from_str(&text).unwrap();
+            assert_eq!(input.witnesses, [vec![], vec![1, 2]]);
+            assert_eq!(serde_json::to_value(&input).unwrap(), expected);
+        }
+        for bad in [
+            r#"{"txinwitness":["00"],"witnesses":["01"]}"#,
+            r#"{"txinwitness":["zz"]}"#,
+            r#"{"coinbase":null}"#,
+            r#"{"coinbase":"zz"}"#,
+            r#"{"coinbase":"00","txid":""}"#,
+            r#"{"coinbase":"00","vout":0}"#,
+            r#"{"coinbase":"00","scriptSig":{"hex":"00"}}"#,
+        ] {
+            assert!(serde_json::from_str::<BtcTxInput>(bad).is_err(), "{bad}");
+        }
     }
 }

@@ -5,17 +5,17 @@ pub use crate::Error;
 #[cfg(feature = "alloc")]
 use crate::prelude::*;
 #[cfg(feature = "serde")]
-use core::fmt;
-#[cfg(feature = "serde")]
-use serde::de::{self, Visitor};
-#[cfg(feature = "serde")]
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 /// A Bitcoin amount in satoshis (1 BTC = 100,000,000 satoshis).
 ///
 /// With the `serde` feature, serializes to JSON as an unquoted decimal number
 /// with 8 decimal places (e.g. `1.00000000`), and deserializes from JSON
 /// numbers, decimal strings, integer strings, and `0x`-prefixed hex strings.
+/// JSON numbers may use exponents and must represent a whole number of
+/// satoshis. Parse directly from the original JSON to preserve precision,
+/// since an intermediate floating-point value may have already rounded it.
+/// JSON `null` is treated as zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct BtcAmount(pub u64);
 
@@ -125,47 +125,54 @@ impl Serialize for BtcAmount {
     }
 }
 
+/// Scales a non-negative JSON number directly from its decimal digits.
 #[cfg(feature = "serde")]
-struct BtcAmountVisitor;
-
-#[cfg(feature = "serde")]
-impl Visitor<'_> for BtcAmountVisitor {
-    type Value = BtcAmount;
-
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a bitcoin amount as number or string")
+fn parse_json_number(s: &str) -> Result<BtcAmount, Error> {
+    let (mantissa, exponent) = s.split_once(['e', 'E']).unwrap_or((s, "0"));
+    // Remove insignificant zeros before parsing into u64. Even a very long
+    // mantissa can fit exactly once we account for the exponent.
+    let significant = mantissa.trim_end_matches(['0', '.']);
+    if significant.is_empty() {
+        return Ok(BtcAmount(0));
     }
-
-    fn visit_u64<E: de::Error>(self, v: u64) -> Result<BtcAmount, E> {
-        BtcAmount::from_text(&v.to_string()).map_err(de::Error::custom)
+    let point = mantissa.find('.');
+    let value = parse_digits(significant.as_bytes(), point)?;
+    // The decimal point follows `whole` digits. Move it by the exponent
+    // and another eight places to convert BTC to satoshis.
+    let whole = point.unwrap_or(mantissa.len());
+    let digits = significant.len() - usize::from(significant.len() > whole);
+    let exponent = exponent.parse::<i64>().map_err(|_| Error::Overflow)?;
+    let shift = exponent
+        .saturating_add(whole as i64 - digits as i64)
+        .saturating_add(8);
+    if shift < 0 {
+        return Err(Error::TooManyDecimals);
     }
-
-    fn visit_i64<E: de::Error>(self, v: i64) -> Result<BtcAmount, E> {
-        BtcAmount::from_text(&v.to_string()).map_err(de::Error::custom)
-    }
-
-    fn visit_f64<E: de::Error>(self, v: f64) -> Result<BtcAmount, E> {
-        // Format with shortest round-trip representation, then parse as decimal.
-        BtcAmount::from_text(&format!("{v}")).map_err(de::Error::custom)
-    }
-
-    fn visit_str<E: de::Error>(self, v: &str) -> Result<BtcAmount, E> {
-        BtcAmount::from_text(v).map_err(de::Error::custom)
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<BtcAmount, E> {
-        Ok(BtcAmount(0))
-    }
-
-    fn visit_none<E: de::Error>(self) -> Result<BtcAmount, E> {
-        Ok(BtcAmount(0))
-    }
+    let shift = u32::try_from(shift).map_err(|_| Error::Overflow)?;
+    10u64
+        .checked_pow(shift)
+        .and_then(|scale| value.checked_mul(scale))
+        .map(BtcAmount)
+        .ok_or(Error::Overflow)
 }
 
 #[cfg(feature = "serde")]
 impl<'de> Deserialize<'de> for BtcAmount {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(BtcAmountVisitor)
+        // Keep the number's original spelling through serde_json. A visitor
+        // receiving f64 cannot tell adjacent satoshi amounts apart.
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let s = raw.get();
+        match s.as_bytes().first() {
+            Some(b'0'..=b'9') => parse_json_number(s),
+            Some(b'"') => {
+                let text = serde_json::from_str::<String>(s).map_err(de::Error::custom)?;
+                Self::from_text(&text)
+            }
+            _ if s == "null" => Ok(Self(0)),
+            _ => Err(Error::InvalidAmount),
+        }
+        .map_err(de::Error::custom)
     }
 }
 
@@ -282,6 +289,40 @@ mod tests {
         assert_eq!(j, "1.50000000");
         let b: BtcAmount = serde_json::from_str(&j).unwrap();
         assert_eq!(a, b);
+        for amount in [0, 1, 10_000_000_000_000_001, u64::MAX - 1, u64::MAX] {
+            let json = serde_json::to_string(&BtcAmount(amount)).unwrap();
+            let back: BtcAmount = serde_json::from_slice(json.as_bytes()).unwrap();
+            assert_eq!(back.0, amount);
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn json_numbers_are_exact() {
+        for (text, sats) in [
+            ("100000000.00000001", 10_000_000_000_000_001),
+            ("1e-8", 1),
+            ("10.00e-9", 1),
+            ("1.5E+2", 15_000_000_000),
+            ("0.000000010", 1),
+            ("18446744073709551615000e-11", u64::MAX),
+            ("0e999", 0),
+        ] {
+            assert_eq!(serde_json::from_str::<BtcAmount>(text).unwrap().0, sats);
+        }
+        for text in [
+            "1.00000000000000001",
+            "184467440737.09551616",
+            "1e-9",
+            "1e-99999",
+            "1e99999",
+            "-1",
+            "true",
+            "{}",
+            "[]",
+        ] {
+            assert!(serde_json::from_str::<BtcAmount>(text).is_err(), "{text}");
+        }
     }
 
     #[cfg(feature = "serde")]
@@ -289,6 +330,8 @@ mod tests {
     fn json_from_quoted_and_null() {
         let b: BtcAmount = serde_json::from_str("\"1.5\"").unwrap();
         assert_eq!(b.0, 150_000_000);
+        let hex: BtcAmount = serde_json::from_str(r#""0x\u0031f""#).unwrap();
+        assert_eq!(hex.0, 31);
         let n: BtcAmount = serde_json::from_str("null").unwrap();
         assert_eq!(n.0, 0);
     }

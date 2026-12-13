@@ -96,6 +96,11 @@ impl Signer for crate::crypto::secp256k1::SecpPrivateKey {
 }
 
 /// A single transaction input.
+///
+/// With `serde`, the witness stack is written as `txinwitness`. The older
+/// `witnesses` spelling is also accepted on input. A null outpoint (all-zero
+/// transaction id, index `u32::MAX`) uses Bitcoin Core's `coinbase` field for
+/// the script in place of `txid`, `vout` and `scriptSig`.
 #[derive(Debug, Clone, Default)]
 pub struct BtcTxInput {
     /// Transaction id of the spent output, in display (big-endian) byte order.
