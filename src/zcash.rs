@@ -232,6 +232,11 @@ mod tests {
             // and back through the generic renderer
             let n = encode_address_to_slice(decoded.format, script, network, &mut out).unwrap();
             assert_eq!(core::str::from_utf8(&out[..n]).unwrap(), want);
+            let wrong = if p2sh { "p2pkh" } else { "p2sh" };
+            assert_eq!(
+                encode_address_to_slice(wrong, script, network, &mut out),
+                Err(Error::InvalidScript)
+            );
 
             let auto = decode_zcash_address("auto", want).unwrap();
             assert_eq!(auto.networks, &[network]);

@@ -245,6 +245,44 @@ fn empty_bundles() {
 }
 
 #[test]
+fn transparent_script_length_boundaries() {
+    for (version, consensus_branch_id) in
+        [(TxVersion::V5, branch::NU5), (TxVersion::V6, branch::NU7)]
+    {
+        for len in [0, 1, 75, 76, 252, 253, 254, 65_535, 65_536] {
+            let script: Vec<_> = (0..len).map(|i| i as u8).collect();
+            let input = ZcashTxIn {
+                txid: [len as u8; 32],
+                vout: len,
+                script_sig: &script,
+                sequence: !len,
+            };
+            let output = ZcashTxOut {
+                amount: u64::from(len),
+                script: &script,
+            };
+            let tx = ZcashTx {
+                version,
+                consensus_branch_id,
+                inputs: &[input],
+                outputs: &[output],
+                ..Default::default()
+            };
+            let raw = tx.serialize();
+            assert_eq!(raw.len(), tx.serialized_len());
+            let mut inputs = [ZcashTxIn::default()];
+            let mut outputs = [ZcashTxOut::default()];
+            let parsed = ZcashTx::parse_into(&raw, &mut inputs, &mut outputs).unwrap();
+            assert_eq!(parsed.serialize(), raw);
+            assert_eq!(parsed.txid().unwrap(), tx.txid().unwrap());
+            assert_eq!(parsed.auth_digest().unwrap(), tx.auth_digest().unwrap());
+            assert_eq!(parsed.outputs[0].amount, output.amount);
+            assert!(ZcashTx::parse_into(&raw[..raw.len() - 1], &mut inputs, &mut outputs).is_err());
+        }
+    }
+}
+
+#[test]
 fn signs_p2pkh_inputs() {
     let keys: Vec<SecpPrivateKey> = (1u8..=3)
         .map(|k| SecpPrivateKey::from_bytes(&[k; 32]).unwrap())

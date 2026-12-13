@@ -431,38 +431,25 @@ pub fn encode_address_to_slice(
         "massa" | "massa_pubkey" => crate::massa::encode_to_slice(base, script, out),
         #[cfg(feature = "zcash")]
         "p2pkh" | "p2sh" if network.starts_with("zcash") => {
-            let (p2sh, hash) = match script {
-                [0x76, 0xa9, 0x14, hash @ .., 0x88, 0xac] if hash.len() == 20 => (false, hash),
-                [0xa9, 0x14, hash @ .., 0x87] if hash.len() == 20 => (true, hash),
-                _ => return Err(Error::InvalidScript),
-            };
-            crate::zcash::encode_to_slice(p2sh, hash, network, out)
+            let hash = checked_script_hash(base, script)?;
+            crate::zcash::encode_to_slice(base == "p2sh", hash, network, out)
         }
         #[cfg(feature = "bitcoin")]
-        "p2pkh" | "p2pukh" | "p2sh" => {
-            // The script must be the exact template of the claimed format.
-            let p2sh = base == "p2sh";
-            let hash = match script {
-                [0x76, 0xa9, 0x14, hash @ .., 0x88, 0xac] if !p2sh && hash.len() == 20 => hash,
-                [0xa9, 0x14, hash @ .., 0x87] if p2sh && hash.len() == 20 => hash,
-                _ => return Err(Error::InvalidScript),
-            };
+        "p2pkh" | "p2pukh" | "p2sh" | "p2sh32" => {
+            let hash = checked_script_hash(base, script)?;
             if cashaddr_network(network).is_some() {
                 return encode_cashaddr_to_slice(script, network, false, out);
             }
+            if base == "p2sh32" {
+                return Err(Error::UnsupportedNetwork);
+            }
             let (pkh, sh) = base58_versions(network).ok_or(Error::UnsupportedNetwork)?;
             Ok(encode_base58_addr_to_slice(
-                if p2sh { sh } else { pkh },
+                if base == "p2sh" { sh } else { pkh },
                 hash,
                 out,
             )?)
         }
-        #[cfg(feature = "bitcoin")]
-        "p2sh32" => match cashaddr_network(network) {
-            Some(_) => encode_cashaddr_to_slice(script, network, false, out),
-            None if cashaddr_script(script).is_some() => Err(Error::UnsupportedNetwork),
-            None => Err(Error::InvalidScript),
-        },
         #[cfg(feature = "bitcoin")]
         "p2wpkh" | "p2wsh" | "p2tr" => {
             // The script must be the exact template of the claimed format:
@@ -498,13 +485,25 @@ pub fn encode_address_to_slice(
 
 /// The CashAddr type (0 for P2PKH, 1 for P2SH) and hash of a P2PKH, P2SH
 /// or P2SH32 output script.
-#[cfg(feature = "bitcoin")]
+#[cfg(any(feature = "bitcoin", feature = "zcash"))]
 fn cashaddr_script(script: &[u8]) -> Option<(u8, &[u8])> {
     match script {
         [0x76, 0xa9, 0x14, hash @ .., 0x88, 0xac] if hash.len() == 20 => Some((0, hash)),
         [0xa9, 0x14, hash @ .., 0x87] if hash.len() == 20 => Some((1, hash)),
         [0xaa, 0x20, hash @ .., 0x87] if hash.len() == 32 => Some((1, hash)),
         _ => None,
+    }
+}
+
+/// Check the claimed template before using the hash in any address encoding.
+#[cfg(any(feature = "bitcoin", feature = "zcash"))]
+fn checked_script_hash<'a>(base: &str, script: &'a [u8]) -> Result<&'a [u8], Error> {
+    match (base, cashaddr_script(script)) {
+        ("p2pkh" | "p2pukh", Some((0, hash))) => Ok(hash),
+        ("p2sh", Some((1, hash))) if hash.len() == 20 => Ok(hash),
+        ("p2sh32", Some((1, hash))) if hash.len() == 32 => Ok(hash),
+        ("p2pkh" | "p2pukh" | "p2sh" | "p2sh32", _) => Err(Error::InvalidScript),
+        _ => Err(Error::UnsupportedFormat),
     }
 }
 
@@ -1426,16 +1425,7 @@ impl Out {
     /// the template of its format with [`Error::InvalidScript`].
     #[cfg(feature = "bitcoin")]
     pub fn token_aware_address(&self, flags: &[&str]) -> Result<String, Error> {
-        let template_ok = match (self.base_name(), cashaddr_script(&self.raw)) {
-            ("p2pkh" | "p2pukh", Some((typ, _))) => typ == 0,
-            ("p2sh", Some((typ, hash))) => typ == 1 && hash.len() == 20,
-            ("p2sh32", Some((typ, hash))) => typ == 1 && hash.len() == 32,
-            ("p2pkh" | "p2pukh" | "p2sh" | "p2sh32", None) => false,
-            _ => return Err(Error::UnsupportedFormat),
-        };
-        if !template_ok {
-            return Err(Error::InvalidScript);
-        }
+        checked_script_hash(self.base_name(), &self.raw)?;
         encode_cashaddr(&self.raw, self.address_network(flags), true)
     }
 }
@@ -2239,6 +2229,10 @@ pub(crate) mod tests {
             assert_eq!((d.format, d.networks), ("p2pkh", &[net][..]));
         }
         // p2sh32 has no address outside Bitcoin Cash
+        assert_eq!(
+            encode_address_to_slice("p2sh32", &p2pkh_script, "bitcoin-cash", &mut out),
+            Err(Error::InvalidScript)
+        );
         let mut p2sh32 = [0u8; 35];
         p2sh32[..2].copy_from_slice(&[0xaa, 0x20]);
         p2sh32[34] = 0x87;

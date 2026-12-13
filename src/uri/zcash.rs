@@ -1,6 +1,6 @@
 //! ZIP-321 payment request URIs (`zcash:`).
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use core::fmt::{self, Write};
 
 use super::{
@@ -105,6 +105,46 @@ impl ZcashPayment {
             message: None,
             params: Vec::new(),
         }
+    }
+
+    // Both the parser and callers constructing payments directly must
+    // obey the same rules before the address is decoded.
+    fn check_fields(&self) -> Result<ZcashAddressKind, Error> {
+        if self.amount.is_some_and(|v| v > MAX_AMOUNT)
+            || self.memo.as_ref().is_some_and(|m| m.len() > MAX_MEMO_LEN)
+        {
+            return Err(Error::TooLarge);
+        }
+        let kind = ZcashAddressKind::of(&self.address)?;
+        if self.memo.is_some() && !kind.allows_memo() {
+            return Err(Error::InvalidData);
+        }
+        if self.asset.is_some() {
+            if self.amount.is_some() {
+                return Err(Error::InvalidData);
+            }
+            if !matches!(kind, ZcashAddressKind::Unified | ZcashAddressKind::Unknown) {
+                return Err(Error::InvalidAddress);
+            }
+        }
+        let mut names = BTreeSet::new();
+        for (name, _) in &self.params {
+            let n = name.as_str();
+            if matches!(
+                n,
+                "address" | "amount" | "req-asset" | "memo" | "label" | "message"
+            ) || !names.insert(n)
+            {
+                return Err(Error::DuplicateKey);
+            }
+            if !is_param_name(n.strip_prefix("req-").unwrap_or(n)) {
+                return Err(Error::InvalidData);
+            }
+            if n.starts_with("req-") {
+                return Err(Error::UnsupportedField);
+            }
+        }
+        Ok(kind)
     }
 
     /// The parts of a version 0 `req-asset`: the amount in the asset's
@@ -290,16 +330,16 @@ impl ZcashUri {
             Some((p, q)) => (p, Some(q)),
             None => (rest, None),
         };
-        let mut slots: Vec<(Option<u16>, Slot)> = Vec::new();
+        let mut slots = BTreeMap::new();
         if !path.is_empty() {
             check_address_chars(path)?;
-            slots.push((
+            slots.insert(
                 None,
                 Slot {
                     address: Some(path.to_string()),
                     ..Slot::default()
                 },
-            ));
+            );
         } else if query.is_none() {
             return Err(Error::NoOutputs);
         }
@@ -309,14 +349,7 @@ impl ZcashUri {
                 None => (param, None),
             };
             let (name, index) = split_index(key)?;
-            let pos = match slots.iter().position(|(i, _)| *i == index) {
-                Some(p) => p,
-                None => {
-                    slots.push((index, Slot::default()));
-                    slots.len() - 1
-                }
-            };
-            let slot = &mut slots[pos].1;
+            let slot = slots.entry(index).or_default();
             let required = || value.ok_or(Error::InvalidData);
             match name {
                 "address" => {
@@ -326,54 +359,25 @@ impl ZcashUri {
                 }
                 "amount" => {
                     let v = parse_decimal(required()?, 8, DecimalSyntax::Strict)?;
-                    if v > MAX_AMOUNT {
-                        return Err(Error::TooLarge);
-                    }
                     set_once(&mut slot.amount, v)?;
                 }
                 "req-asset" => set_once(&mut slot.asset, base64url_decode(required()?)?)?,
                 "memo" => {
                     let memo = base64url_decode(required()?)?;
-                    if memo.len() > MAX_MEMO_LEN {
-                        return Err(Error::TooLarge);
-                    }
                     set_once(&mut slot.memo, memo)?;
                 }
                 "label" => set_once(&mut slot.label, qchars(required()?)?)?,
                 "message" => set_once(&mut slot.message, qchars(required()?)?)?,
                 n => {
-                    let other = n.strip_prefix("req-").unwrap_or(n);
-                    if !is_param_name(other) {
-                        return Err(Error::InvalidData);
-                    }
-                    if n.starts_with("req-") {
-                        return Err(Error::UnsupportedField);
-                    }
-                    if slot.params.iter().any(|(k, _)| k == n) {
-                        return Err(Error::DuplicateKey);
-                    }
                     let v = qchars(value.unwrap_or(""))?;
                     slot.params.push((n.to_string(), v));
                 }
             }
         }
-        slots.sort_by_key(|(i, _)| *i);
         let mut payments = Vec::with_capacity(slots.len());
         for (index, slot) in slots {
             let address = slot.address.ok_or(Error::EmptyAddress)?;
-            let kind = ZcashAddressKind::of(&address)?;
-            if slot.memo.is_some() && !kind.allows_memo() {
-                return Err(Error::InvalidData);
-            }
-            if slot.asset.is_some() {
-                if slot.amount.is_some() {
-                    return Err(Error::InvalidData);
-                }
-                if !matches!(kind, ZcashAddressKind::Unified | ZcashAddressKind::Unknown) {
-                    return Err(Error::InvalidAddress);
-                }
-            }
-            payments.push(ZcashPayment {
+            let payment = ZcashPayment {
                 index,
                 address,
                 amount: slot.amount,
@@ -382,7 +386,9 @@ impl ZcashUri {
                 label: slot.label,
                 message: slot.message,
                 params: slot.params,
-            });
+            };
+            payment.check_fields()?;
+            payments.push(payment);
         }
         if payments.is_empty() {
             return Err(Error::NoOutputs);
@@ -393,7 +399,7 @@ impl ZcashUri {
         })
     }
 
-    /// Checks every address with the crate's decoders and returns their
+    /// Checks payment fields and decodes every address, returning their
     /// network (`zcash`, or `zcash-testnet` for testnet and regtest).
     ///
     /// Transparent addresses go through
@@ -405,6 +411,9 @@ impl ZcashUri {
     /// receiver for a `req-asset` (else their bech32m checksum and prefix
     /// are checked).
     ///
+    /// Applies the same amount, memo, asset and parameter rules as
+    /// [`parse_unchecked`](Self::parse_unchecked). Custom parameters must
+    /// use distinct names and cannot override built-in fields.
     /// Fails with [`Error::TooLarge`] for over 10,000 payments,
     /// [`Error::DuplicateKey`] for a repeated index, [`Error::InvalidData`]
     /// for an explicit index outside 1 to 9999, the decoders' errors,
@@ -424,7 +433,8 @@ impl ZcashUri {
             if self.payments.len() > 1 && !indices.insert(p.index) {
                 return Err(Error::DuplicateKey);
             }
-            let net = check_address(&p.address, p.asset.is_some())?;
+            let kind = p.check_fields()?;
+            let net = check_address(&p.address, kind, p.asset.is_some())?;
             if network.is_some_and(|n| n != net) {
                 return Err(Error::NetworkMismatch);
             }
@@ -451,9 +461,13 @@ impl ZcashUri {
 }
 
 /// Decodes `address` and returns its network.
-fn check_address(address: &str, asset: bool) -> Result<&'static str, Error> {
+fn check_address(
+    address: &str,
+    kind: ZcashAddressKind,
+    asset: bool,
+) -> Result<&'static str, Error> {
     let testnet = |main: bool| if main { "zcash" } else { "zcash-testnet" };
-    match ZcashAddressKind::of(address)? {
+    match kind {
         ZcashAddressKind::Transparent => {
             let d = decode_zcash_address("auto", address)?;
             Ok(testnet(d.networks.contains(&"zcash")))

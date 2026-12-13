@@ -828,6 +828,48 @@ mod zcash {
     }
 
     #[test]
+    fn check_built_payments() {
+        let mut p = ZcashPayment::new(TRANSPARENT);
+        let check = |p: &ZcashPayment| ZcashUri::new(vec![p.clone()]).check();
+        p.memo = Some(vec![]);
+        assert_eq!(check(&p), Err(Error::InvalidData));
+        p.address = SAPLING.into();
+        p.memo = Some(vec![0; 513]);
+        assert_eq!(check(&p), Err(Error::TooLarge));
+        p.memo = None;
+        p.amount = Some(2_100_000_000_000_001);
+        assert_eq!(check(&p), Err(Error::TooLarge));
+        p.amount = Some(1);
+        p.asset = Some(vec![0]);
+        assert_eq!(check(&p), Err(Error::InvalidData));
+        p.amount = None;
+        assert_eq!(check(&p), Err(Error::InvalidAddress));
+        p.asset = None;
+        for (name, error) in [
+            ("memo", Error::DuplicateKey),
+            ("amount", Error::DuplicateKey),
+            ("req-asset", Error::DuplicateKey),
+            ("req-custom", Error::UnsupportedField),
+            ("custom.1", Error::InvalidData),
+            ("x&label", Error::InvalidData),
+        ] {
+            p.params = vec![(name.into(), "1".into())];
+            assert_eq!(check(&p), Err(error));
+        }
+        p.params = vec![("custom".into(), "a&b".into()); 2];
+        assert_eq!(check(&p), Err(Error::DuplicateKey));
+        p.params.pop();
+        p.memo = Some(vec![0; 512]);
+        p.amount = Some(2_100_000_000_000_000);
+        assert_eq!(check(&p), Ok("zcash-testnet"));
+        let uri = ZcashUri::new(vec![p]);
+        assert_eq!(
+            ZcashUri::parse(&uri.to_string()).unwrap().payments,
+            uri.payments
+        );
+    }
+
+    #[test]
     fn build() {
         let payment = ZcashPayment::new(TRANSPARENT);
         let mut reserved = payment.clone();
