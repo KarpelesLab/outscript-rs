@@ -87,9 +87,11 @@ fn store_init_and_body(
             b.store_bit(false)?;
         }
     }
+    // Inlining copies only bits and references. An exotic body would lose
+    // its cell type and change the normalized external message hash.
     let inline = b.available_bits() > body.bit_len()
         && b.refs_len() + body.refs().len() <= 4
-        && (external || !body.is_exotic());
+        && !body.is_exotic();
     if inline {
         b.store_bit(false)?.store_cell(body)?;
     } else {
@@ -598,7 +600,8 @@ fn load_bits(s: &mut CellSlice<'_>, n: usize) -> Result<Vec<u8>, Error> {
 impl MsgAddress {
     /// The standard address, for `addr_std`: with anycast, the account id
     /// with its first `depth` bits replaced by the rewrite prefix (as
-    /// ton-core's `loadAddress` reads it). `None` for the other kinds.
+    /// ton-core's `loadAddress` reads it). `None` for the other kinds or
+    /// invalid anycast fields.
     pub fn address(&self) -> Option<Address> {
         let MsgAddress::Std {
             anycast,
@@ -610,6 +613,7 @@ impl MsgAddress {
         };
         let mut hash = *hash;
         if let Some(a) = anycast {
+            Anycast::new(a.depth, a.rewrite_pfx).ok()?;
             for i in 0..a.depth as usize {
                 let bit = a.rewrite_pfx >> (a.depth as usize - 1 - i) & 1 != 0;
                 let mask = 0x80 >> (i % 8);
@@ -657,17 +661,22 @@ impl MsgAddress {
         })
     }
 
-    /// Appends the address. Fails with [`Error::InvalidLength`] if a bit
-    /// count does not fit 9 bits or its bytes.
+    /// Appends the address. A variable-length address needs exactly
+    /// `ceil(bit_len / 8)` bytes and zero padding in the final byte.
+    /// The bit count must fit 9 bits.
     pub fn store(&self, b: &mut CellBuilder) -> Result<(), Error> {
+        if let MsgAddress::External { bits, bit_len } | MsgAddress::Var { bits, bit_len, .. } = self
+        {
+            if *bit_len >= 1 << 9 {
+                return Err(Error::InvalidLength);
+            }
+            super::cell::check_data(bits, usize::from(*bit_len))?;
+        }
         match self {
             MsgAddress::None => {
                 b.store_uint(0b00, 2)?;
             }
             MsgAddress::External { bits, bit_len } => {
-                if *bit_len >= 1 << 9 {
-                    return Err(Error::InvalidLength);
-                }
                 b.store_uint(0b01, 2)?
                     .store_uint(*bit_len as u128, 9)?
                     .store_bits(bits, *bit_len as usize)?;
@@ -687,9 +696,6 @@ impl MsgAddress {
                 bits,
                 bit_len,
             } => {
-                if *bit_len >= 1 << 9 {
-                    return Err(Error::InvalidLength);
-                }
                 b.store_uint(0b11, 2)?;
                 Anycast::store(anycast, b)?;
                 b.store_uint(*bit_len as u128, 9)?
@@ -762,6 +768,22 @@ pub enum MessageInfo {
 }
 
 impl MessageInfo {
+    fn check_addresses(&self) -> Result<(), Error> {
+        let valid = match self {
+            Self::Internal { src, dest, .. } => {
+                (src.is_internal() || *src == MsgAddress::None) && dest.is_internal()
+            }
+            Self::ExternalIn { src, dest, .. } => src.is_external_or_none() && dest.is_internal(),
+            Self::ExternalOut { src, dest, .. } => {
+                (src.is_internal() || *src == MsgAddress::None) && dest.is_external_or_none()
+            }
+        };
+        if !valid {
+            return Err(Error::InvalidAddress);
+        }
+        Ok(())
+    }
+
     /// Reads the header; fails with [`Error::InvalidAddress`] for an
     /// address of the wrong kind (an external destination of an internal
     /// message, say).
@@ -778,9 +800,6 @@ impl MessageInfo {
             let fwd_fee = s.load_coins()?;
             let created_lt = s.load_uint(64)? as u64;
             let created_at = s.load_uint(32)? as u32;
-            if !dest.is_internal() || !(src.is_internal() || src == MsgAddress::None) {
-                return Err(Error::InvalidAddress);
-            }
             MessageInfo::Internal {
                 ihr_disabled,
                 bounce,
@@ -798,9 +817,6 @@ impl MessageInfo {
             let src = MsgAddress::load(s)?;
             let dest = MsgAddress::load(s)?;
             let import_fee = s.load_coins()?;
-            if !src.is_external_or_none() || !dest.is_internal() {
-                return Err(Error::InvalidAddress);
-            }
             MessageInfo::ExternalIn {
                 src,
                 dest,
@@ -811,9 +827,6 @@ impl MessageInfo {
             let dest = MsgAddress::load(s)?;
             let created_lt = s.load_uint(64)? as u64;
             let created_at = s.load_uint(32)? as u32;
-            if !(src.is_internal() || src == MsgAddress::None) || !dest.is_external_or_none() {
-                return Err(Error::InvalidAddress);
-            }
             MessageInfo::ExternalOut {
                 src,
                 dest,
@@ -821,11 +834,13 @@ impl MessageInfo {
                 created_at,
             }
         };
+        info.check_addresses()?;
         Ok(info)
     }
 
-    /// Appends the header.
+    /// Appends the header, checking address kinds as in [`Self::load`].
     pub fn store(&self, b: &mut CellBuilder) -> Result<(), Error> {
+        self.check_addresses()?;
         match self {
             MessageInfo::Internal {
                 ihr_disabled,
@@ -915,14 +930,15 @@ pub struct Message {
 }
 
 impl Message {
-    /// A message with no `StateInit` and `body` inline.
+    /// A message with no `StateInit` and `body` inline, or in a reference
+    /// when it is an exotic cell.
     pub fn new(info: MessageInfo, body: Cell) -> Self {
         Message {
             info,
             init: None,
             init_in_ref: false,
+            body_in_ref: body.is_exotic(),
             body,
-            body_in_ref: false,
         }
     }
 
@@ -979,6 +995,9 @@ impl Message {
         if self.body_in_ref {
             b.store_bit(true)?.store_ref(self.body.clone())?;
         } else {
+            if self.body.is_exotic() {
+                return Err(Error::InvalidData);
+            }
             b.store_bit(false)?.store_cell(&self.body)?;
         }
         b.build()

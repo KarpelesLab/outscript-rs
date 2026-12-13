@@ -433,7 +433,7 @@ impl Cell {
     }
 }
 
-fn check_data(data: &[u8], bit_len: usize) -> Result<(), Error> {
+pub(super) fn check_data(data: &[u8], bit_len: usize) -> Result<(), Error> {
     if bit_len > MAX_BITS {
         return Err(Error::TooLarge);
     }
@@ -868,11 +868,17 @@ impl<'a> CellSlice<'a> {
         Ok(out)
     }
 
-    /// Reads a `Coins` amount (`VarUInteger 16`).
+    /// Reads a `Coins` amount (`VarUInteger 16`). Rejects a leading
+    /// zero byte with [`Error::NonCanonical`]. Zero uses a length of 0.
     pub fn load_coins(&mut self) -> Result<u128, Error> {
         let save = self.pos;
         let len = self.load_uint(4)? as usize;
-        self.load_uint(len * 8).inspect_err(|_| self.pos = save)
+        let value = self.load_uint(len * 8).inspect_err(|_| self.pos = save)?;
+        if len > 0 && value >> ((len - 1) * 8) == 0 {
+            self.pos = save;
+            return Err(Error::NonCanonical);
+        }
+        Ok(value)
     }
 
     /// Reads a `MsgAddress`: `Some` for `addr_std` without anycast, `None`

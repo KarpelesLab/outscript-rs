@@ -410,9 +410,10 @@ impl WalletV5R1 {
     }
 
     /// A signed-external request with extended actions after the
-    /// messages, as [`transfer`](Self::transfer) otherwise. The contract
-    /// only takes [`ExtendedAction::SetSignatureAllowed`] from an
-    /// extension.
+    /// messages, as [`transfer`](Self::transfer) otherwise. Returns
+    /// [`Error::InvalidAddress`] for extensions in another workchain, and
+    /// [`Error::UnsupportedField`] for [`ExtendedAction::SetSignatureAllowed`].
+    /// Only an extension can change signature mode.
     pub fn request(
         &self,
         seqno: u32,
@@ -456,6 +457,18 @@ impl WalletV5R1 {
         messages: &[SendMessage],
         actions: &[ExtendedAction],
     ) -> Result<UnsignedBody, Error> {
+        // Wallet v5 process_actions rejects these requests unconditionally
+        // (exit codes 145 and 146), even when the signature is correct.
+        for action in actions {
+            match action {
+                ExtendedAction::AddExtension(a) | ExtendedAction::RemoveExtension(a) => {
+                    if a.workchain != self.workchain {
+                        return Err(Error::InvalidAddress);
+                    }
+                }
+                ExtendedAction::SetSignatureAllowed(_) => return Err(Error::UnsupportedField),
+            }
+        }
         let mut b = CellBuilder::new();
         b.store_uint(op as u128, 32)?
             .store_uint(self.wallet_id as u128, 32)?
@@ -475,7 +488,8 @@ impl WalletV5R1 {
 
     /// The body of an internal message from one of the wallet's extensions
     /// (it needs no signature: the sender is the authority), with the
-    /// messages' send modes as given.
+    /// messages' send modes as given. The caller must supply extensions in
+    /// the wallet's workchain and check actions against the wallet's state.
     pub fn extension_request(
         query_id: u64,
         messages: &[SendMessage],

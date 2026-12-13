@@ -123,6 +123,37 @@ fn address_vectors_ton_core() {
 }
 
 #[test]
+fn address_all_workchains_and_flags() {
+    use super::address::{FRIENDLY_LEN, MAX_RAW_LEN};
+
+    for wc in i8::MIN..=i8::MAX {
+        let address = Address::new(wc, [wc as u8; 32]);
+        let mut raw = [0; MAX_RAW_LEN];
+        assert_eq!(
+            Address::from_raw(address.to_raw_str(&mut raw)).unwrap(),
+            address
+        );
+        for (bounce, testnet, tag) in [
+            (true, false, 0x11),
+            (false, false, 0x51),
+            (true, true, 0x91),
+            (false, true, 0xd1),
+        ] {
+            let friendly = address.to_friendly(bounce, testnet);
+            let bytes = friendly.to_bytes();
+            assert_eq!(bytes[..2], [tag, wc as u8]);
+            assert_eq!(FriendlyAddress::from_bytes(&bytes).unwrap(), friendly);
+            for url_safe in [false, true] {
+                let mut out = [0; FRIENDLY_LEN];
+                let text = friendly.to_str(url_safe, &mut out);
+                assert_eq!(FriendlyAddress::parse(text).unwrap(), friendly);
+                assert_eq!(Address::parse(text).unwrap(), address);
+            }
+        }
+    }
+}
+
+#[test]
 fn address_rejects() {
     let bad = [
         // from ton-core
@@ -1046,6 +1077,36 @@ mod with_alloc {
     }
 
     #[test]
+    fn coins_use_minimal_unsigned_bytes() {
+        use super::super::cell::MAX_COINS;
+
+        for amount in [0, 1, 255, 256, u64::MAX as u128, MAX_COINS] {
+            let mut b = CellBuilder::new();
+            b.store_coins(amount).unwrap();
+            let cell = b.build().unwrap();
+            let mut s = cell.parse();
+            assert_eq!(s.load_coins().unwrap(), amount);
+            s.end_parse().unwrap();
+        }
+        // TON's VarUInteger::validate_skip rejects a zero first byte.
+        for len in 1..=15 {
+            let mut b = CellBuilder::new();
+            b.store_bit(true)
+                .unwrap()
+                .store_uint(len, 4)
+                .unwrap()
+                .store_uint(if len == 1 { 0 } else { 1 }, len as usize * 8)
+                .unwrap();
+            let cell = b.build().unwrap();
+            let mut s = cell.parse();
+            assert!(s.load_bit().unwrap());
+            let before = s.remaining_bits();
+            assert_eq!(s.load_coins(), Err(Error::NonCanonical));
+            assert_eq!(s.remaining_bits(), before);
+        }
+    }
+
+    #[test]
     fn builder_and_slice() {
         let a = Address::new(-1, [9; 32]);
         let mut b = CellBuilder::new();
@@ -1113,8 +1174,9 @@ mod with_alloc {
 
 #[cfg(feature = "alloc")]
 mod v5_actions_and_messages {
+    use super::super::boc;
     use super::super::cell::{Cell, CellBuilder};
-    use super::super::message::{Anycast, Message, MessageInfo, MsgAddress};
+    use super::super::message::{self, Anycast, InternalMessage, Message, MessageInfo, MsgAddress};
     use super::super::wallet::{
         self, ExtendedAction, SendMessage, V5R1Auth, V5R1Request, WalletV5R1,
     };
@@ -1239,6 +1301,32 @@ mod v5_actions_and_messages {
     }
 
     #[test]
+    fn v5r1_signed_action_restrictions() {
+        // ton-blockchain/wallet-contract-v5, contracts/wallet_v5.fc,
+        // process_actions at 4fab977f4fae3a37c1aac216ed2b7e611a9bc2af.
+        let wallet = WalletV5R1::new([7; 32], 0, wallet::MAINNET_GLOBAL_ID);
+        let other = Address::new(-1, [0x11; 32]);
+        for (action, error) in [
+            (ExtendedAction::AddExtension(other), Error::InvalidAddress),
+            (
+                ExtendedAction::RemoveExtension(other),
+                Error::InvalidAddress,
+            ),
+            (
+                ExtendedAction::SetSignatureAllowed(true),
+                Error::UnsupportedField,
+            ),
+            (
+                ExtendedAction::SetSignatureAllowed(false),
+                Error::UnsupportedField,
+            ),
+        ] {
+            assert_eq!(wallet.request(1, 2, &[], &[action]), Err(error));
+            assert_eq!(wallet.internal_request(1, 2, &[], &[action]), Err(error));
+        }
+    }
+
+    #[test]
     fn v5r1_requests_round_trip() {
         let seed = [9u8; 32];
         let pk = crate::crypto::ed25519::public_from_seed(&seed);
@@ -1253,7 +1341,7 @@ mod v5_actions_and_messages {
             ExtendedAction::SetSignatureAllowed(true),
         ];
         // external: modes get +2
-        let u = w.request(4, 1_900_000_000, &msgs, &actions).unwrap();
+        let u = w.request(4, 1_900_000_000, &msgs, &actions[..2]).unwrap();
         let body = u.sign(&seed).unwrap();
         let r = V5R1Request::parse(&body).unwrap();
         let V5R1Auth::SignedExternal {
@@ -1271,7 +1359,7 @@ mod v5_actions_and_messages {
         );
         assert_eq!(r.messages[0].mode, 3);
         assert_eq!(r.messages[1].mode, 2);
-        assert_eq!(r.actions, actions);
+        assert_eq!(r.actions, &actions[..2]);
         assert_eq!(r.unsigned_body(), Some(&u));
         assert!(u.verify(&body, &pk));
         assert_eq!(u.with_signature(&signature).unwrap(), body);
@@ -1403,6 +1491,98 @@ mod v5_actions_and_messages {
         assert_eq!(back.build().unwrap(), cell);
         // the plain loader still refuses it
         assert_eq!(cell.parse().load_address(), Err(Error::UnsupportedField));
+    }
+
+    #[test]
+    fn malformed_message_addresses() {
+        for (bits, bit_len, error) in [
+            (vec![0xab], 4, Error::InvalidData),
+            (vec![0xab, 0], 8, Error::InvalidLength),
+            (vec![], 1, Error::InvalidLength),
+            (vec![0; 64], 512, Error::InvalidLength),
+        ] {
+            for address in [
+                MsgAddress::External {
+                    bits: bits.clone(),
+                    bit_len,
+                },
+                MsgAddress::Var {
+                    anycast: None,
+                    workchain: 0,
+                    bits,
+                    bit_len,
+                },
+            ] {
+                assert_eq!(address.store(&mut CellBuilder::new()), Err(error));
+            }
+        }
+        let mut anycast = Anycast::new(1, 1).unwrap();
+        anycast.depth = 40;
+        let bad = MsgAddress::Std {
+            anycast: Some(anycast),
+            workchain: 0,
+            hash: [0; 32],
+        };
+        assert_eq!(bad.address(), None);
+        assert_eq!(bad.store(&mut CellBuilder::new()), Err(Error::InvalidData));
+    }
+
+    #[test]
+    fn external_message_preserves_exotic_body() {
+        let mut data = [0x3a; 33];
+        data[0] = 2; // library reference
+        let body = Cell::new_exotic(&data, 264, vec![]).unwrap();
+        let msg = message::ExternalMessage::new(mock_address(), body.clone());
+        let cell = msg.to_cell().unwrap();
+        let parsed = Message::from_cell(&cell).unwrap();
+        assert!(parsed.body_in_ref);
+        assert_eq!(parsed.body, body);
+        assert_eq!(
+            message::normalized_hash(&cell).unwrap(),
+            msg.normalized_hash().unwrap()
+        );
+        let mut explicit = Message::new(parsed.info, body);
+        assert_eq!(explicit.to_cell().unwrap(), cell);
+        explicit.body_in_ref = false;
+        assert_eq!(explicit.to_cell(), Err(Error::InvalidData));
+    }
+
+    #[test]
+    fn signed_wallet_message_roundtrips() {
+        use crate::crypto::ed25519;
+
+        let seed = [7; 32];
+        let pk = ed25519::public_from_seed(&seed);
+        let wallet = WalletV5R1::new(pk, -1, wallet::MAINNET_GLOBAL_ID);
+        for (seqno, size) in [0, 123, 124, 251].into_iter().enumerate() {
+            let text = "x".repeat(size);
+            let transfer = InternalMessage::new(mock_address(), 1_000_000, false)
+                .with_comment(&text)
+                .unwrap();
+            let send = SendMessage::internal(wallet::SEND_MODE_DEFAULT, &transfer).unwrap();
+            let request = wallet
+                .transfer(seqno as u32, 1_800_000_000, &[send])
+                .unwrap();
+            let ext = wallet
+                .external_message(request.sign(&seed).unwrap(), seqno == 0)
+                .unwrap();
+            let cell = ext.to_cell().unwrap();
+            let raw =
+                boc::serialize(core::slice::from_ref(&cell), seqno % 2 == 0, seqno < 2).unwrap();
+            let decoded = Cell::from_boc(&raw).unwrap();
+            assert_eq!(
+                message::normalized_hash(&decoded).unwrap(),
+                ext.normalized_hash().unwrap()
+            );
+            let outer = Message::from_cell(&decoded).unwrap();
+            assert_eq!(outer.to_cell().unwrap(), cell);
+            assert_eq!(outer.init.is_some(), seqno == 0);
+            let signed = wallet::V5R1Request::parse(&outer.body).unwrap();
+            assert!(signed.unsigned_body().unwrap().verify(&outer.body, &pk));
+            let inner = Message::from_cell(&signed.messages[0].message).unwrap();
+            assert_eq!(inner.to_cell().unwrap(), transfer.to_cell().unwrap());
+            assert_eq!(message::read_comment(&inner.body).unwrap(), Some(text));
+        }
     }
 
     /// The address kinds of tonutils-go's `TestSlice_LoadAddrVariants`,
@@ -1542,8 +1722,15 @@ mod v5_actions_and_messages {
             },
             Cell::empty(),
         );
+        assert_eq!(bad.to_cell(), Err(Error::InvalidAddress));
+        // The same invalid header, built directly with two addr_none fields.
+        let mut raw = CellBuilder::new();
+        raw.store_uint(0b0110, 4)
+            .unwrap()
+            .store_zeros(4 + 4 + 1 + 4 + 4 + 64 + 32 + 2)
+            .unwrap();
         assert_eq!(
-            Message::from_cell(&bad.to_cell().unwrap()),
+            Message::from_cell(&raw.build().unwrap()),
             Err(Error::InvalidAddress)
         );
     }
