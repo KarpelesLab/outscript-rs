@@ -5,7 +5,7 @@ use super::sign::{Kind, Resolved, SignCtx, for_each_push, resolve};
 use super::{
     Error, MapEdit, MapLoc, NewRecord, Psbt, PsbtInput, WriteValue, input, put_varint, write_map,
 };
-use crate::btcraw::{self, SIGHASH_UNIFIED, TapScriptPath};
+use crate::btcraw::{self, TapScriptPath};
 use crate::crypto::secp256k1::{SecpPublicKey, bip340_verify, parse_der_signature};
 use crate::hash::hash160;
 use crate::pushbytes::push_bytes_len;
@@ -169,18 +169,13 @@ impl Checker<'_, '_, '_> {
     }
 
     /// Reports whether `sig` (DER, then the sighash byte) is a usable ECDSA
-    /// signature of `pubkey` over this input with `script_code`. A hash type
-    /// this crate computes no digest for (anything but `SIGHASH_ALL` and the
-    /// unified types) cannot be verified and is accepted as is.
+    /// signature of `pubkey` over this input with `script_code`.
     fn ecdsa(&mut self, script_code: &[u8], segwit: bool, pubkey: &[u8], sig: &[u8]) -> bool {
         let Some((&hash_type, der)) = sig.split_last() else {
             return false;
         };
         if !self.type_ok(hash_type) {
             return false;
-        }
-        if hash_type != 1 && hash_type & SIGHASH_UNIFIED == 0 {
-            return true;
         }
         let Ok(digest) =
             self.ctx
@@ -701,10 +696,8 @@ impl<'a> Psbt<'a> {
     /// verify against its key and the transaction, is ignored, so an input
     /// left without enough valid signatures stays unfinalized instead of
     /// yielding an invalid transaction. Verifying a taproot or unified-sighash
-    /// signature needs the UTXO of every input. The one exception is an ECDSA
-    /// signature with a non-unified hash type other than `SIGHASH_ALL`
-    /// (`NONE`, `SINGLE`, `ANYONECANPAY`), which this crate computes no digest
-    /// for: it is used unverified.
+    /// signature needs the UTXO of every input. Unsupported hash types and
+    /// `SINGLE` signatures without a matching output are ignored.
     pub fn finalize_to_slice(&self, out: &mut [u8]) -> Result<(usize, usize), Error> {
         let mut sink = SliceSink::new(out);
         let mut count = 0;

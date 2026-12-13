@@ -4,8 +4,8 @@
 use super::{Error, MapEdit, MapLoc, NewRecord, Psbt, PsbtInput, input, write_map};
 use crate::btcraw::{
     self, RawTxIn, RawTxOut, SIGHASH_UNIFIED, SegwitV0Midstate, TapScriptPath, TapSighash,
-    TaprootMidstate, UnifiedSpend, legacy_sighash_of, segwit_v0_midstate_of, taproot_midstate_of,
-    taproot_sighash_of, unified_sighash_of,
+    TaprootMidstate, UnifiedSpend, legacy_sighash_any_type_of, segwit_v0_midstate_of,
+    taproot_midstate_of, taproot_sighash_of, unified_sighash_of,
 };
 use crate::crypto::secp256k1::{
     DerSignature, SecpPrivateKey, SecpPublicKey, taproot_tweak_with_root,
@@ -93,22 +93,6 @@ pub(crate) fn taproot_hash_type(declared: Option<u32>, allowed: &[u8]) -> Result
         None => 0,
         Some(t @ (0x00..=0x03 | 0x81..=0x83 | 0x21..=0x23 | 0xa1..=0xa3)) => t as u8,
         Some(_) => return Err(Error::UnsupportedSighash),
-    };
-    if allowed.contains(&t) {
-        Ok(t)
-    } else {
-        Err(Error::UnsupportedSighash)
-    }
-}
-
-/// The hash type to sign an ECDSA input with: `SIGHASH_ALL`, or a unified
-/// type whose low five bits are `ALL`, `NONE` or `SINGLE`, if `allowed`
-/// lists it.
-fn ecdsa_hash_type(declared: Option<u32>, allowed: &[u8]) -> Result<u8, Error> {
-    let t = match declared.unwrap_or(1) {
-        1 => 1,
-        t @ 0..=0xff if t & u32::from(SIGHASH_UNIFIED) != 0 && matches!(t & 0x1f, 1..=3) => t as u8,
-        _ => return Err(Error::UnsupportedSighash),
     };
     if allowed.contains(&t) {
         Ok(t)
@@ -365,7 +349,8 @@ impl<'p, 'a> SignCtx<'p, 'a> {
 
     /// The digest an ECDSA signature with `hash_type` on input `index`
     /// commits to: the unified sighash if the type opts in, else the BIP-143
-    /// (`segwit`) or legacy `SIGHASH_ALL` digest of `script_code`.
+    /// (`segwit`) or legacy digest of `script_code`. Signing and finalizing
+    /// use the same checks for supported hash types and indexed outputs.
     pub(crate) fn ecdsa_digest(
         &mut self,
         index: usize,
@@ -374,33 +359,55 @@ impl<'p, 'a> SignCtx<'p, 'a> {
         segwit: bool,
         hash_type: u8,
     ) -> Result<[u8; 32], Error> {
-        let psbt = self.psbt;
+        let tx = self.psbt.unsigned_tx();
         if hash_type & SIGHASH_UNIFIED != 0 {
+            if !matches!(hash_type & 0x1f, 1..=3) {
+                return Err(Error::UnsupportedSighash);
+            }
             let spend = if segwit {
                 UnifiedSpend::SegwitV0(script_code)
             } else {
                 UnifiedSpend::Legacy(script_code)
             };
             let mid = self.taproot()?;
-            unified_sighash_of(
-                &psbt.unsigned_tx(),
-                &mid,
-                index,
-                res.utxo,
-                hash_type,
-                &spend,
-            )
-        } else if hash_type != 1 {
-            Err(Error::UnsupportedSighash)
-        } else if segwit {
-            let tx = psbt.unsigned_tx();
+            return unified_sighash_of(&tx, &mid, index, res.utxo, hash_type, &spend);
+        }
+        if !matches!(hash_type, 0x01..=0x03 | 0x81..=0x83) {
+            return Err(Error::UnsupportedSighash);
+        }
+        if index >= tx.input_count() {
+            return Err(Error::InputIndex);
+        }
+        // Avoid signing the legacy constant-one digest or a BIP-143
+        // preimage that commits to no outputs when SINGLE was requested.
+        let single = hash_type & 0x1f == 3;
+        if single && index >= tx.output_count() {
+            return Err(Error::OutputIndex);
+        }
+        let hash_type = u32::from(hash_type);
+        if segwit {
+            let output = if single {
+                tx.outputs().nth(index)
+            } else {
+                None
+            };
             Ok(self
                 .segwit
                 .get_or_insert_with(|| segwit_v0_midstate_of(&tx))
-                .sighash(&res.outpoint, script_code, res.utxo.amount, 1))
+                .sighash_for_input(
+                    &res.outpoint,
+                    script_code,
+                    res.utxo.amount,
+                    hash_type,
+                    output.as_ref(),
+                ))
         } else {
-            legacy_sighash_of(&psbt.unsigned_tx(), index, script_code, 1)
-                .map_err(|_: btcraw::Error| Error::InputIndex)
+            Ok(legacy_sighash_any_type_of(
+                &tx,
+                index,
+                script_code,
+                hash_type,
+            ))
         }
     }
 
@@ -536,7 +543,11 @@ impl<'p, 'a> SignCtx<'p, 'a> {
             },
             Kind::P2tr(_) => unreachable!("handled above"),
         };
-        let hash_type = ecdsa_hash_type(inp.sighash_type(), self.allowed)?;
+        let hash_type =
+            u8::try_from(inp.sighash_type().unwrap_or(1)).map_err(|_| Error::UnsupportedSighash)?;
+        if !self.allowed.contains(&hash_type) {
+            return Err(Error::UnsupportedSighash);
+        }
         let digest = self.ecdsa_digest(index, &res, script_code, segwit, hash_type)?;
         let der = signer.sign_ecdsa(&digest).map_err(|_| Error::Signer)?;
         let mut value = InlineBytes::from_slice(&der).ok_or(Error::Signer)?;
@@ -619,16 +630,20 @@ impl<'a> Psbt<'a> {
     ///
     /// Each byte of `allowed` is a hash type the caller accepts, compared
     /// with the input's `PSBT_IN_SIGHASH_TYPE` (0x00 for a taproot input
-    /// without one, 0x01 for any other). Listing a type does not make it
-    /// signable where the signer does not implement it: taproot inputs take
-    /// the BIP-341 types (0x00 to 0x03, 0x81 to 0x83) and their unified forms
-    /// (0x21 to 0x23, 0xa1 to 0xa3); other inputs take `SIGHASH_ALL` (0x01)
-    /// and unified types whose low five bits are `ALL`, `NONE` or `SINGLE`.
-    /// Anything else fails with [`Error::UnsupportedSighash`].
+    /// without one, 0x01 for any other). Set the requested type with
+    /// [`Psbt::set_sighash_type`]. Legacy, segwit v0 and taproot accept
+    /// `ALL` (0x01), `NONE` (0x02), `SINGLE` (0x03) and each combined with
+    /// `ANYONECANPAY` (0x81 through 0x83). Taproot also accepts `DEFAULT`
+    /// (0x00). The unified forms are 0x21 through 0x23 and 0xa1 through
+    /// 0xa3 for taproot. Legacy and segwit v0 accept unified types whose
+    /// low five bits are `ALL`, `NONE` or `SINGLE`.
     ///
-    /// Only allow `NONE`, `SINGLE` or `ANYONECANPAY` types for a protocol that
-    /// needs them: such a signature lets its holder change the outputs, or
-    /// the other inputs, of the transaction.
+    /// Unsupported or unlisted types fail with [`Error::UnsupportedSighash`].
+    /// `SINGLE` requires an output at the input's index ([`Error::OutputIndex`]).
+    ///
+    /// Only allow these modes when required by your protocol. `NONE` covers
+    /// no outputs, `SINGLE` covers only the corresponding output, and
+    /// `ANYONECANPAY` covers only the input being signed.
     pub fn sign_to_slice_with_sighash_types(
         &self,
         signer: &dyn PsbtSigner,

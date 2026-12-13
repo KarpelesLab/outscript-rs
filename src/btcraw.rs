@@ -8,11 +8,12 @@
 //! [`SecpPrivateKey::sign_taproot`](crate::crypto::secp256k1::SecpPrivateKey::sign_taproot)),
 //! place the result in that input's `script_sig`/`witness`, then serialize.
 //!
-//! Legacy and segwit v0 sighashes support whole-transaction commitments only:
-//! `SIGHASH_ALL` (including the Bitcoin Cash `ALL|FORKID` flag, which shares
-//! the BIP-143 preimage); [`RawTx::legacy_sighash`] and
-//! [`RawTx::segwit_v0_sighash`] refuse any other type. Taproot supports every BIP-341 hash type, the annex
-//! and script-path spends through [`RawTx::taproot_sighash`].
+//! [`RawTx::legacy_sighash`] and [`RawTx::segwit_v0_sighash`] accept only
+//! whole-transaction commitments (`SIGHASH_ALL`, plus Bitcoin Cash
+//! `ALL|FORKID` for the BIP-143 preimage). For other types the PSBT signer
+//! offers explicit opt-in via [`crate::psbt::Psbt::sign_to_slice_with_sighash_types`].
+//! Taproot supports every BIP-341 hash type, the annex and script-path
+//! spends through [`RawTx::taproot_sighash`].
 //!
 //! For verification, [`RawTx::legacy_sighash_any_type`] and
 //! [`RawTx::segwit_v0_sighash_any_type`] (or
@@ -692,6 +693,19 @@ impl SegwitV0Midstate {
         hash_type: u32,
     ) -> Result<[u8; 32], Error> {
         let input = tx.inputs.get(index).ok_or(Error::InputIndex)?;
+        Ok(self.sighash_for_input(input, script_code, amount, hash_type, tx.outputs.get(index)))
+    }
+
+    /// BIP-143 for an already resolved input. For SINGLE, `single_output`
+    /// is the output at the same index, if any. Other types ignore it.
+    pub(crate) fn sighash_for_input(
+        &self,
+        input: &RawTxIn<'_>,
+        script_code: &[u8],
+        amount: u64,
+        hash_type: u32,
+        single_output: Option<&RawTxOut<'_>>,
+    ) -> [u8; 32] {
         let anyone_can_pay = hash_type & SIGHASH_ANYONECANPAY != 0;
         let none = hash_type & 0x1f == SIGHASH_NONE;
         let single = hash_type & 0x1f == SIGHASH_SINGLE;
@@ -708,12 +722,12 @@ impl SegwitV0Midstate {
         };
         let hash_outputs = if !single && !none {
             self.hash_outputs
-        } else if let (true, Some(output)) = (single, tx.outputs.get(index)) {
+        } else if let (true, Some(output)) = (single, single_output) {
             dsha256_with(|s| put_output(s, output))
         } else {
             zero
         };
-        Ok(dsha256_with(|s| {
+        dsha256_with(|s| {
             s.put(&self.version.to_le_bytes());
             s.put(&hash_prevouts);
             s.put(&hash_sequence);
@@ -725,7 +739,7 @@ impl SegwitV0Midstate {
             s.put(&hash_outputs);
             s.put(&self.locktime.to_le_bytes());
             s.put(&hash_type.to_le_bytes());
-        }))
+        })
     }
 }
 

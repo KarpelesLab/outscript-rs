@@ -1,5 +1,5 @@
-//! BIP-174 test vectors, run without `alloc`. The vector data below is copied
-//! verbatim from bip-0174.mediawiki.
+//! BIP-174 test vectors, run without `alloc`, and additional signer and
+//! finalizer checks. The BIP-174 vector data is from bip-0174.mediawiki.
 
 use super::*;
 use crate::base58;
@@ -582,9 +582,7 @@ fn map_record_count_is_capped() {
     assert!(psbt.set_input_record(1, &[0xf1], &[], &mut out).is_ok());
 }
 
-/// ECDSA inputs: only SIGHASH_ALL and unified ALL are signed by default; the
-/// other unified types need the opt-in, and bytes whose low five bits are not
-/// ALL, NONE or SINGLE are refused regardless.
+/// Legacy P2SH multisig. Only ALL and unified ALL are signed by default.
 #[test]
 fn ecdsa_sighash_type_needs_opt_in() {
     let key = wif(WIF_0);
@@ -594,8 +592,9 @@ fn ecdsa_sighash_type_needs_opt_in() {
         b.apply(|p, o| p.set_sighash_type(0, t, o));
         b
     };
-    // legacy NONE, SINGLE and ANYONECANPAY are not implemented at all
-    for t in [0x00u32, 0x02, 0x03, 0x81, 0x82, 0x83, 0x100, 0x0101] {
+    // Unknown flags, taproot DEFAULT and types wider than a byte are
+    // rejected even when their low byte is on the allowlist.
+    for t in [0x00u32, 0x04, 0x41, 0x80, 0x84, 0xc3, 0x100, 0x0101, 0x0183] {
         let b = with_type(t);
         for allowed in [DEFAULT_SIGHASH_TYPES, &[t as u8][..]] {
             assert_eq!(
@@ -606,8 +605,10 @@ fn ecdsa_sighash_type_needs_opt_in() {
             );
         }
     }
-    // unified NONE, SINGLE and ANYONECANPAY: only when allowed
-    for t in [0x22u32, 0x23, 0xa1, 0xa2, 0xa3] {
+    // NONE, SINGLE and ANYONECANPAY, both legacy and unified.
+    for t in [
+        0x02u32, 0x03, 0x81, 0x82, 0x83, 0x22, 0x23, 0xa1, 0xa2, 0xa3,
+    ] {
         let b = with_type(t);
         assert_eq!(
             b.psbt().sign_to_slice(&key, &mut out),
@@ -654,6 +655,145 @@ fn ecdsa_sighash_type_needs_opt_in() {
     assert_eq!(
         b.psbt().sign_to_slice(&wif(WIF_2), &mut out).map(|r| r.1),
         Ok(1) // its key is in input 1 only
+    );
+}
+
+/// Segwit v0 spends the second output under SINGLE. Exercise both signing
+/// interfaces and make sure the default policy still applies to each.
+#[test]
+fn segwit_v0_sighash_type_needs_opt_in() {
+    let key = wif(WIF_2);
+    let mut out = [0u8; 4096];
+    for t in [0x02, 0x03, 0x81, 0x82, 0x83] {
+        let mut b = Buf::hex(UPDATER);
+        b.apply(|p, o| p.set_sighash_type(1, u32::from(t), o));
+        assert_eq!(
+            b.psbt().sign_to_slice(&key, &mut out),
+            Err(Error::UnsupportedSighash)
+        );
+        assert_eq!(
+            b.psbt().sign_input_to_slice(1, &key, &mut out),
+            Err(Error::UnsupportedSighash)
+        );
+        b.apply(|p, o| p.sign_input_to_slice_with_sighash_types(1, &key, &[t], o));
+        let (_, sig) = b.psbt().input(1).unwrap().partial_sigs().next().unwrap();
+        assert_eq!(sig.last(), Some(&t));
+        b.apply(|p, o| {
+            p.sign_to_slice_with_sighash_types(&wif(WIF_3), &[t], o)
+                .map(|r| r.0)
+        });
+        let (n, count) = b.psbt().finalize_to_slice(&mut out).unwrap();
+        assert_eq!(count, 1);
+        assert!(
+            Psbt::parse(&out[..n])
+                .unwrap()
+                .input(1)
+                .unwrap()
+                .is_finalized()
+        );
+    }
+}
+
+#[test]
+fn single_requires_an_indexed_output() {
+    let fixture = Buf::hex(UPDATER);
+    let psbt = fixture.psbt();
+    let mut inputs = psbt.unsigned_tx().inputs();
+    let inputs = [inputs.next().unwrap(), inputs.next().unwrap()];
+    let tx = RawTx {
+        inputs: &inputs,
+        ..RawTx::default()
+    };
+    let mut b = Buf::hex("");
+    b.len = Psbt::create_to_slice(&tx, &mut b.data).unwrap();
+    let prev = psbt.utxo(1).unwrap();
+    b.apply(|p, o| p.set_non_witness_utxo(0, Buf::hex(PREV_TX_B).bytes(), o));
+    b.apply(|p, o| p.set_redeem_script(0, Buf::hex(REDEEM_0).bytes(), o));
+    b.apply(|p, o| p.set_witness_utxo(1, prev.amount, prev.script, o));
+    b.apply(|p, o| p.set_redeem_script(1, Buf::hex(REDEEM_1).bytes(), o));
+    b.apply(|p, o| p.set_witness_script(1, Buf::hex(WITNESS_1).bytes(), o));
+    let mut out = [0u8; 4096];
+    for (i, key) in [(0, wif(WIF_0)), (1, wif(WIF_2))] {
+        for t in [0x03, 0x83] {
+            b.apply(|p, o| p.set_sighash_type(i, u32::from(t), o));
+            assert_eq!(
+                b.psbt()
+                    .sign_input_to_slice_with_sighash_types(i, &key, &[t], &mut out),
+                Err(Error::OutputIndex)
+            );
+        }
+    }
+}
+
+/// Recreate the BIP-143 P2SH-P2WSH 6-of-6 example, including all six
+/// hash types, then compare the entire transaction to Bitcoin Core's vector.
+#[cfg(feature = "alloc")]
+#[test]
+fn bip143_six_sighash_types() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../testdata/tx_valid.json")).unwrap();
+    let vector = vectors
+        .as_array()
+        .unwrap()
+        .windows(2)
+        .find(|pair| {
+            pair[0][0]
+                .as_str()
+                .is_some_and(|s| s.starts_with("BIP143 example: P2SH-P2WSH 6-of-6"))
+        })
+        .unwrap();
+    let expected = hex::decode(vector[1][1].as_str().unwrap()).unwrap();
+    let mut tx = crate::BtcTx::from_bytes(&expected).unwrap();
+    let script = core::mem::take(&mut tx.inputs[0].script);
+    let witness = core::mem::take(&mut tx.inputs[0].witnesses);
+    let mut b = Buf::hex("");
+    b.len = tx
+        .with_raw(|raw| Psbt::create_to_slice(raw, &mut b.data))
+        .unwrap();
+    let spk = Buf::hex("a9149993a429037b5d912407a71c252019287b8d27a587");
+    b.apply(|p, o| p.set_witness_utxo(0, 987_654_321, spk.bytes(), o));
+    b.apply(|p, o| p.set_redeem_script(0, &script[1..], o));
+    b.apply(|p, o| p.set_witness_script(0, witness.last().unwrap(), o));
+    // Public test secrets from BIP-143's P2SH-P2WSH example.
+    for (t, secret) in [
+        (
+            0x01,
+            "730fff80e1413068a05b57d6a58261f07551163369787f349438ea38ca80fac6",
+        ),
+        (
+            0x02,
+            "11fa3d25a17cbc22b29c44a484ba552b5a53149d106d3d853e22fdd05a2d8bb3",
+        ),
+        (
+            0x03,
+            "77bf4141a87d55bdd7f3cd0bdccf6e9e642935fec45f2f30047be7b799120661",
+        ),
+        (
+            0x81,
+            "14af36970f5025ea3e8b5542c0f8ebe7763e674838d08808896b63c3351ffe49",
+        ),
+        (
+            0x82,
+            "fe9a95c19eef81dde2b95c1284ef39be497d128e2aa46916fb02d552485e0323",
+        ),
+        (
+            0x83,
+            "428a7aee9f0c2af0cd19af3cf1c78149951ea528726989b2e83e4778d2c3f890",
+        ),
+    ] {
+        let mut bytes = [0; 32];
+        hex::decode_to_slice(secret, &mut bytes).unwrap();
+        let key = SecpPrivateKey::from_bytes(&bytes).unwrap();
+        b.apply(|p, o| p.set_sighash_type(0, u32::from(t), o));
+        b.apply(|p, o| p.sign_input_to_slice_with_sighash_types(0, &key, &[t], o));
+    }
+    // The six signatures don't share a single declared type.
+    b.apply(|p, o| p.remove_input_record(0, &[input::SIGHASH_TYPE as u8], o));
+    let (done, count) = b.psbt().finalize_to_vec().unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(
+        Psbt::parse(&done).unwrap().extract_tx_to_vec().unwrap(),
+        expected
     );
 }
 
@@ -708,6 +848,24 @@ fn finalizer_checks_partial_signatures() {
     assert_eq!(finalize(&b), (1, true, false));
     b.apply(|p, o| p.set_sighash_type(0, 0x81, o));
     assert_eq!(finalize(&b), (0, false, false));
+
+    // Relabel signatures and their declaration together. Matching the type
+    // alone cannot make the signature valid, including when it is unknown.
+    let combined = Buf::hex(COMBINED);
+    for t in [0x02, 0x03, 0x81, 0x82, 0x83, 0x04, 0x41] {
+        let mut b = Buf::hex(UPDATER);
+        for i in [0, 1] {
+            for (pk, sig) in combined.psbt().input(i).unwrap().partial_sigs() {
+                rec_key[1..].copy_from_slice(pk);
+                let mut relabeled = [0u8; 73];
+                relabeled[..sig.len()].copy_from_slice(sig);
+                relabeled[sig.len() - 1] = t;
+                b.apply(|p, o| p.set_input_record(i, &rec_key, &relabeled[..sig.len()], o));
+            }
+            b.apply(|p, o| p.set_sighash_type(i, u32::from(t), o));
+        }
+        assert_eq!(finalize(&b), (0, false, false));
+    }
 }
 
 // --- taproot script trees (BIP-341/342/371) ---
