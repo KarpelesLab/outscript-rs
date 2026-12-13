@@ -592,7 +592,7 @@ fn read_bounded_bytes(data: &[u8], pos: &mut usize) -> Result<Vec<u8>, Error> {
 /// Calls `item` for each item of the array at `pos`, of definite or
 /// indefinite length, with the number of items it is a pair of (1, or 2 for
 /// a map).
-fn read_items<'a>(
+pub(super) fn read_items<'a>(
     data: &'a [u8],
     pos: &mut usize,
     count: u64,

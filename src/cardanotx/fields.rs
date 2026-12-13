@@ -865,18 +865,30 @@ pub(super) fn mint_map(mint: &[CardanoMint]) -> Result<Cbor, Error> {
 
 /// Decodes a mint map, `None` if it is not one.
 pub(super) fn mint_from_cbor(c: &Cbor) -> Option<Vec<CardanoMint>> {
+    let policies = c.as_map()?;
+    check_unique_keys(policies).ok()?;
     let mut mint = Vec::new();
-    for (policy, names) in c.as_map()? {
+    for (policy, names) in policies {
         let policy_id = policy.as_bytes()?;
-        for (name, amount) in names.as_map()? {
+        let names = names.as_map()?;
+        if policy_id.len() != 28 || names.is_empty() {
+            return None;
+        }
+        check_unique_keys(names).ok()?;
+        for (name, amount) in names {
+            let asset_name = name.as_bytes()?;
+            let amount = i64::try_from(int_from_cbor(amount)?).ok()?;
+            if asset_name.len() > 32 || amount == 0 {
+                return None;
+            }
             mint.push(CardanoMint {
                 policy_id: policy_id.to_vec(),
-                asset_name: name.as_bytes()?.to_vec(),
-                amount: i64::try_from(int_from_cbor(amount)?).ok()?,
+                asset_name: asset_name.to_vec(),
+                amount,
             });
         }
     }
-    Some(mint)
+    (!mint.is_empty()).then_some(mint)
 }
 
 /// A CBOR integer: from `-2^64` to `2^64 - 1`.

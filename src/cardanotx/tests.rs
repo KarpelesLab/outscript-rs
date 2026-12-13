@@ -21,6 +21,164 @@ fn key(s: &str) -> CardanoCredential {
     CardanoCredential::KeyHash(h(s))
 }
 
+/// An indefinite envelope, body, tagged input set, input, output array and
+/// output map. The body digest was computed independently with Python's
+/// hashlib.blake2b(body, digest_size=32).
+#[test]
+fn indefinite_containers_preserve_the_signed_body() {
+    let body = hex::decode(concat!(
+        "bf00d901029f9f5820",
+        "1111111111111111111111111111111111111111111111111111111111111111",
+        "19ffffffff019fbf00581d61",
+        "22222222222222222222222222222222222222222222222222222222",
+        "011a000f4240ffff021a00029810ff"
+    ))
+    .unwrap();
+    let mut raw = vec![0x9f];
+    raw.extend_from_slice(&body);
+    raw.extend_from_slice(&[0xbf, 0xff, 0xf5, 0xf6, 0xff]);
+    let mut tx = CardanoTx::from_bytes(&raw).unwrap();
+    assert_eq!(tx.inputs, [CardanoInput::new([0x11; 32], 65535)]);
+    assert_eq!(tx.outputs[0].amount, 1_000_000);
+    assert_eq!(tx.fee, 170_000);
+    assert_eq!(
+        tx.hash().unwrap(),
+        h("431ec1c4bffd347af2d89d7ef7c4aac342c77fbf1641832d80665c763fb91e2e")
+    );
+    tx.sign(&[[7; 32]]).unwrap();
+    let signed = CardanoTx::from_bytes(&tx.to_bytes().unwrap()).unwrap();
+    signed.verify().unwrap();
+    assert_eq!(signed.body_bytes().unwrap(), body);
+    for n in 0..raw.len() {
+        assert!(
+            CardanoTx::from_bytes(&raw[..n]).is_err(),
+            "prefix length {n}"
+        );
+    }
+    raw.push(0xff);
+    assert_eq!(
+        CardanoTx::from_bytes(&raw).map(drop),
+        Err(Error::TrailingData)
+    );
+}
+
+#[test]
+fn invalid_wire_fields_are_not_presented_as_valid() {
+    for bad in [
+        "82a0a0", // no required fields
+        "82a201800200a0",
+        "82a200800200a0",
+        "82a200800180a0",
+        "84a3008001800200a000f6",       // non-boolean validity flag
+        "82a300818241110001800200a0",   // one-byte input id
+        "82a3008001800200a10081824040", // malformed vkey witness
+        "82bf0080018002000201ffa0",     // duplicate fee in an indefinite map
+    ] {
+        assert!(
+            CardanoTx::from_bytes(&hex::decode(bad).unwrap()).is_err(),
+            "{bad}"
+        );
+    }
+    let names = Cbor::Map(vec![(Cbor::Bytes(vec![]), Cbor::Uint(1)); 2]);
+    let duplicate_names = [(Cbor::Bytes(vec![7; 28]), names)];
+    assert_eq!(flatten_assets(&duplicate_names), Err(Error::DuplicateKey));
+    assert!(mint_from_cbor(&Cbor::Map(duplicate_names.to_vec())).is_none());
+    let duplicate_policies = vec![(Cbor::Bytes(vec![7; 28]), Cbor::Map(vec![])); 2];
+    assert_eq!(
+        flatten_assets(&duplicate_policies),
+        Err(Error::DuplicateKey)
+    );
+}
+
+#[test]
+fn input_and_asset_bounds_round_trip() {
+    let mut tx = CardanoTx::new(
+        vec![CardanoInput::new([0x11; 32], 0)],
+        vec![CardanoOutput::new([0x61; 29], 1_000_000)],
+        170_000,
+    );
+    tx.outputs[0].assets.push(CardanoAsset {
+        policy_id: vec![7; 28],
+        asset_name: vec![],
+        amount: 1,
+    });
+    for (i, amount) in [
+        1u64,
+        23,
+        24,
+        255,
+        256,
+        65535,
+        65536,
+        u32::MAX as u64 + 1,
+        u64::MAX,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tx.inputs[0].index = amount.min(65535);
+        tx.outputs[0].assets[0].amount = amount;
+        tx.outputs[0].assets[0].asset_name = vec![0xff; i * 4];
+        let raw = tx.to_bytes().unwrap();
+        let parsed = CardanoTx::from_bytes(&raw).unwrap();
+        assert_eq!(parsed.inputs, tx.inputs);
+        assert_eq!(parsed.outputs, tx.outputs);
+        assert_eq!(parsed.to_bytes().unwrap(), raw);
+    }
+    for (edit, expected) in [
+        (
+            (|tx| tx.inputs[0].index += 1) as fn(&mut CardanoTx),
+            Error::Overflow,
+        ),
+        (
+            |tx| tx.inputs.push(tx.inputs[0].clone()),
+            Error::DuplicateKey,
+        ),
+        (
+            |tx| tx.outputs[0].assets[0].asset_name.push(0),
+            Error::InvalidLength,
+        ),
+        (
+            |tx| tx.outputs[0].assets[0].policy_id.clear(),
+            Error::InvalidLength,
+        ),
+        (
+            |tx| tx.outputs[0].assets[0].amount = 0,
+            Error::InvalidAmount,
+        ),
+        (|tx| tx.network_id = Some(2), Error::UnsupportedNetwork),
+    ] {
+        let mut bad = tx.clone();
+        edit(&mut bad);
+        assert_eq!(bad.sign_bytes(), Err(expected));
+    }
+}
+
+#[test]
+fn signing_failure_preserves_existing_witnesses() {
+    struct FailingSigner;
+    impl CardanoSigner for FailingSigner {
+        fn cardano_public_key(&self) -> [u8; 32] {
+            [0; 32]
+        }
+        fn sign_cardano(&self, _: &[u8]) -> Result<[u8; 64], SignerError> {
+            Err(SignerError)
+        }
+    }
+    let mut tx = CardanoTx::new(
+        vec![CardanoInput::new([0x11; 32], 0)],
+        vec![CardanoOutput::new([0x61; 29], 1_000_000)],
+        170_000,
+    );
+    tx.sign(&[[3; 32]]).unwrap();
+    let before = tx.to_bytes().unwrap();
+    let signer = StdEd25519Signer { seed: [7; 32] };
+    assert_eq!(tx.sign_with(&[&signer, &FailingSigner]), Err(Error::Signer));
+    assert_eq!(tx.to_bytes().unwrap(), before);
+    tx.witnesses[0].signature.pop();
+    assert_eq!(tx.to_bytes(), Err(Error::InvalidLength));
+}
+
 struct Vector {
     txid: &'static str,
     raw: &'static str,

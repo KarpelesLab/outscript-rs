@@ -187,7 +187,7 @@ use crate::prelude::*;
 
 use alloc::collections::BTreeSet;
 
-use crate::cbor::{Cbor, read_head, scan_item, split_array_items, write_head};
+use crate::cbor::{Cbor, read_head, scan_item, write_head};
 use crate::crypto::SignerError;
 use crate::crypto::ed25519;
 use crate::hash::blake2b_256;
@@ -225,7 +225,7 @@ pub use plutus::{
 pub struct CardanoInput {
     /// 32-byte id of the transaction that produced the output.
     pub txid: Vec<u8>,
-    /// Index of the output within that transaction.
+    /// Index of the output within that transaction (0 to 65535).
     pub index: u64,
 }
 
@@ -236,7 +236,7 @@ pub struct CardanoAsset {
     pub policy_id: Vec<u8>,
     /// 0..32 byte asset name.
     pub asset_name: Vec<u8>,
-    /// Token amount.
+    /// Positive token amount.
     pub amount: u64,
 }
 
@@ -782,6 +782,18 @@ impl CardanoTx {
     }
 }
 
+impl CardanoAsset {
+    fn validate(&self) -> Result<(), Error> {
+        if self.policy_id.len() != 28 || self.asset_name.len() > 32 {
+            return Err(Error::InvalidLength);
+        }
+        if self.amount == 0 {
+            return Err(Error::InvalidAmount);
+        }
+        Ok(())
+    }
+}
+
 /// Groups assets by policy id then asset name, summing amounts of duplicates,
 /// and builds the CBOR multiasset map `{policy_id => {asset_name => amount}}`.
 /// Returns an error if aggregating duplicate `(policy, asset name)` entries
@@ -792,6 +804,7 @@ fn multiasset_map(assets: &[CardanoAsset]) -> Result<Cbor, Error> {
     type Policy = (Vec<u8>, Vec<(Vec<u8>, u64)>);
     let mut policies: Vec<Policy> = Vec::new();
     for a in assets {
+        a.validate()?;
         let policy = policies.iter_mut().find(|(p, _)| *p == a.policy_id);
         let names = match policy {
             Some((_, names)) => names,
@@ -833,13 +846,27 @@ fn output_value(out: &CardanoOutput) -> Result<Cbor, Error> {
     }
 }
 
-/// The inputs as an array, each `[txid, index]`.
-fn inputs_cbor(inputs: &[CardanoInput]) -> Result<Cbor, Error> {
-    let mut items = Vec::with_capacity(inputs.len());
+fn validate_inputs(inputs: &[CardanoInput]) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
     for input in inputs {
         if input.txid.len() != 32 {
             return Err(Error::InvalidLength);
         }
+        if input.index > u16::MAX as u64 {
+            return Err(Error::Overflow);
+        }
+        if !seen.insert((&input.txid, input.index)) {
+            return Err(Error::DuplicateKey);
+        }
+    }
+    Ok(())
+}
+
+/// The inputs as an array, each `[txid, index]`.
+fn inputs_cbor(inputs: &[CardanoInput]) -> Result<Cbor, Error> {
+    validate_inputs(inputs)?;
+    let mut items = Vec::with_capacity(inputs.len());
+    for input in inputs {
         items.push(Cbor::Array(vec![
             Cbor::Bytes(input.txid.clone()),
             Cbor::Uint(input.index),
@@ -848,17 +875,19 @@ fn inputs_cbor(inputs: &[CardanoInput]) -> Result<Cbor, Error> {
     Ok(Cbor::Array(items))
 }
 
-fn inputs_from_cbor(c: &Cbor) -> Option<Vec<CardanoInput>> {
-    c.as_array()?
-        .iter()
-        .map(|input| match input.as_array()? {
-            [txid, index] => Some(CardanoInput {
-                txid: txid.as_bytes()?.to_vec(),
-                index: index.as_uint()?,
-            }),
-            _ => None,
-        })
-        .collect()
+fn inputs_from_cbor(c: &Cbor) -> Result<Vec<CardanoInput>, Error> {
+    let mut inputs = Vec::new();
+    for item in c.as_array().ok_or(Error::InvalidData)? {
+        let Some([txid, index]) = item.as_array() else {
+            return Err(Error::InvalidData);
+        };
+        inputs.push(CardanoInput {
+            txid: txid.as_bytes().ok_or(Error::InvalidData)?.to_vec(),
+            index: index.as_uint().ok_or(Error::InvalidData)?,
+        });
+    }
+    validate_inputs(&inputs)?;
+    Ok(inputs)
 }
 
 /// An output: `[address, value]`, or the map form when it has a datum or a
@@ -985,6 +1014,9 @@ impl CardanoTx {
             entries.push((Cbor::Uint(14), Cbor::Array(signers)));
         }
         if let Some(id) = self.network_id {
+            if id > 1 {
+                return Err(Error::UnsupportedNetwork);
+            }
             entries.push((Cbor::Uint(15), Cbor::Uint(id.into())));
         }
         if let Some(hash) = self.script_data_hash {
@@ -1102,17 +1134,19 @@ impl CardanoTx {
     }
 
     /// Signs the transaction body with each provided [`CardanoSigner`], appending
-    /// a vkey witness for each. Existing witnesses are preserved.
+    /// a vkey witness for each. If a signer fails, the witnesses are unchanged.
     pub fn sign_with(&mut self, signers: &[&dyn CardanoSigner]) -> Result<(), Error> {
         let digest = self.sign_bytes()?;
+        let mut witnesses = Vec::with_capacity(signers.len());
         for signer in signers {
             let pub_key = signer.cardano_public_key();
             let sig = signer.sign_cardano(&digest).map_err(|_| Error::Signer)?;
-            self.witnesses.push(CardanoVkeyWitness {
+            witnesses.push(CardanoVkeyWitness {
                 vkey: pub_key.to_vec(),
                 signature: sig.to_vec(),
             });
         }
+        self.witnesses.extend(witnesses);
         Ok(())
     }
 
@@ -1178,6 +1212,13 @@ impl CardanoTx {
         out: &mut Vec<u8>,
         parsed: Option<&CardanoParsed>,
     ) -> Result<(), Error> {
+        if self
+            .witnesses
+            .iter()
+            .any(|w| w.vkey.len() != 32 || w.signature.len() != 64)
+        {
+            return Err(Error::InvalidLength);
+        }
         let vkeys = |out: &mut Vec<u8>, tagged: bool| {
             if tagged {
                 write_head(out, 6, SET_TAG);
@@ -1301,22 +1342,20 @@ impl CardanoTx {
     /// entry of the witness set. What cannot be decoded is preserved without
     /// being decoded (see [`CardanoParsed::extra_body_keys`] and
     /// [`CardanoParsed::undecoded_witness_keys`]).
-    /// A body or witness set with a duplicate key is rejected with
-    /// [`Error::DuplicateKey`].
+    /// Definite and indefinite CBOR containers are supported. The body must
+    /// include inputs, outputs and a fee. A duplicate body, witness or output
+    /// token map key gives [`Error::DuplicateKey`]. Parsing checks the structure
+    /// of the transaction. It does not check ledger rules or verify signatures.
     pub fn from_bytes(data: &[u8]) -> Result<CardanoTx, Error> {
-        let items = split_array_items(data).map_err(Error::from)?;
-        // the array is the whole of the data
-        let mut consumed = 0;
-        read_head(data, &mut consumed).map_err(Error::from)?;
-        consumed += items.iter().map(Vec::len).sum::<usize>();
-        if consumed != data.len() {
-            return Err(Error::TrailingData);
-        }
+        let items = plutus::raw_array(data)?;
         if !(2..=4).contains(&items.len()) {
             return Err(Error::InvalidData);
         }
+        if items.len() == 4 && !matches!(items[2], [0xf4] | [0xf5]) {
+            return Err(Error::InvalidData);
+        }
 
-        let mut body = parse_body(&items[0])?;
+        let mut body = parse_body(items[0])?;
 
         let mut witnesses = Vec::new();
         let mut vkeys_tagged = false;
@@ -1325,7 +1364,7 @@ impl CardanoTx {
         let mut view = WitnessView::default();
         let mut undecoded_witness_keys = Vec::new();
         let (mut datums_range, mut redeemers_range) = (None, None);
-        for (key, key_and_value, value) in split_uint_map(&items[1])? {
+        for (key, key_and_value, value) in split_uint_map(items[1])? {
             if key != 0 {
                 extra_witness_count += 1;
                 extra_witnesses.extend_from_slice(key_and_value);
@@ -1385,15 +1424,16 @@ impl CardanoTx {
                 }
                 let vkey = fields[0].as_bytes().ok_or(Error::InvalidData)?.to_vec();
                 let signature = fields[1].as_bytes().ok_or(Error::InvalidData)?.to_vec();
+                if vkey.len() != 32 || signature.len() != 64 {
+                    return Err(Error::InvalidLength);
+                }
                 witnesses.push(CardanoVkeyWitness { vkey, signature });
             }
         }
 
-        let mut items = items.into_iter();
-        let raw_body = items.next().ok_or(Error::InvalidData)?;
-        let _witness_set = items.next();
-        let trailer_count = items.len() as u64;
-        let trailer: Vec<u8> = items.flatten().collect();
+        let raw_body = items[0].to_vec();
+        let trailer_count = (items.len() - 2) as u64;
+        let trailer = items[2..].concat();
 
         // The auxiliary data is the last item: after the validity flag, or
         // right after the witness set in the three-item (pre-Alonzo) form.
@@ -1486,7 +1526,7 @@ fn strip_set_tag(item: &[u8]) -> (bool, &[u8]) {
 
 /// Decodes `item`, which must be one CBOR value and nothing more.
 fn decode_whole(item: &[u8]) -> Result<Cbor, Error> {
-    let (value, len) = Cbor::decode(item).map_err(Error::from)?;
+    let (value, len) = Cbor::decode_indefinite(item).map_err(Error::from)?;
     if len != item.len() {
         return Err(Error::TrailingData);
     }
@@ -1497,7 +1537,7 @@ fn decode_whole(item: &[u8]) -> Result<Cbor, Error> {
 /// key and its value together, and those of the value alone.
 type UintMapEntry<'a> = (u64, &'a [u8], &'a [u8]);
 
-/// Splits a definite-length CBOR map with unsigned-integer keys (a
+/// Splits a CBOR map with unsigned-integer keys (a
 /// transaction body or a witness set) into its entries, in the order they
 /// come, without decoding the values. The map must be the whole of `data`,
 /// and no key may come twice ([`Error::DuplicateKey`]): which of the two
@@ -1508,26 +1548,22 @@ fn split_uint_map(data: &[u8]) -> Result<Vec<UintMapEntry<'_>>, Error> {
     if major != 5 {
         return Err(Error::InvalidData);
     }
-    if indefinite {
-        return Err(crate::cbor::Error::UnsupportedIndefiniteLength.into());
-    }
     let mut seen = BTreeSet::new();
     let mut entries = Vec::new();
-    // `count` is a claim: every entry takes bytes, and running out of them
-    // ends the loop
-    for _ in 0..count {
-        let start = pos;
-        let (major, key, indefinite) = read_head(data, &mut pos).map_err(Error::from)?;
+    plutus::read_items(data, &mut pos, count, indefinite, |data, pos| {
+        let start = *pos;
+        let (major, key, indefinite) = read_head(data, pos).map_err(Error::from)?;
         if major != 0 || indefinite {
             return Err(Error::InvalidData);
         }
         if !seen.insert(key) {
             return Err(Error::DuplicateKey);
         }
-        let value = pos;
-        scan_item(data, &mut pos).map_err(Error::from)?;
-        entries.push((key, &data[start..pos], &data[value..pos]));
-    }
+        let value = *pos;
+        scan_item(data, pos).map_err(Error::from)?;
+        entries.push((key, &data[start..*pos], &data[value..*pos]));
+        Ok(())
+    })?;
     if pos != data.len() {
         return Err(Error::TrailingData);
     }
@@ -1570,15 +1606,6 @@ fn decode_field<T>(value: &[u8], f: impl FnOnce(&Cbor) -> Option<T>) -> Option<T
     f(&decode_whole(strip_set_tag(value).1).ok()?)
 }
 
-/// Decodes a body field like [`decode_field`], but reading
-/// indefinite-length items too: for the governance fields, whose content
-/// (protocol parameter updates, cost models) tools write either way.
-fn decode_field_indefinite<T>(value: &[u8], f: impl FnOnce(&Cbor) -> Option<T>) -> Option<T> {
-    let value = strip_set_tag(value).1;
-    let (c, len) = Cbor::decode_indefinite(value).ok()?;
-    (len == value.len()).then(|| f(&c))?
-}
-
 /// Decodes the modelled fields of a transaction body, noting the keys of the
 /// others without decoding their values.
 ///
@@ -1588,7 +1615,11 @@ fn decode_field_indefinite<T>(value: &[u8], f: impl FnOnce(&Cbor) -> Option<T>) 
 /// not follow the CDDL still parses, with its certificates kept as they are.
 fn parse_body(raw: &[u8]) -> Result<Body, Error> {
     let mut body = Body::default();
-    for (key, _, value) in split_uint_map(raw)? {
+    let entries = split_uint_map(raw)?;
+    if !(0..=2).all(|required| entries.iter().any(|(key, _, _)| *key == required)) {
+        return Err(Error::InvalidData);
+    }
+    for (key, _, value) in entries {
         let modelled = match key {
             4 => decode_field(value, |c| {
                 c.as_array()?
@@ -1624,11 +1655,13 @@ fn parse_body(raw: &[u8]) -> Result<Body, Error> {
                     .collect()
             })
             .map(|signers| body.required_signers = signers),
-            15 => decode_field(value, |c| c.as_uint()?.try_into().ok())
-                .map(|id| body.network_id = Some(id)),
+            15 => decode_field(value, |c| {
+                u8::try_from(c.as_uint()?).ok().filter(|id| *id <= 1)
+            })
+            .map(|id| body.network_id = Some(id)),
             11 => decode_field(value, |c| c.as_bytes()?.try_into().ok())
                 .map(|h| body.script_data_hash = Some(h)),
-            13 => decode_field(value, inputs_from_cbor).map(|i| body.collateral = i),
+            13 => decode_field(value, |c| inputs_from_cbor(c).ok()).map(|i| body.collateral = i),
             16 => match decode_output(value) {
                 Ok((out, extra, true)) => {
                     body.collateral_return = Some(out);
@@ -1638,9 +1671,11 @@ fn parse_body(raw: &[u8]) -> Result<Body, Error> {
                 _ => None,
             },
             17 => decode_field(value, Cbor::as_uint).map(|v| body.total_collateral = Some(v)),
-            18 => decode_field(value, inputs_from_cbor).map(|i| body.reference_inputs = i),
-            19 => decode_field_indefinite(value, gov::votes_from_cbor).map(|v| body.votes = v),
-            20 => decode_field_indefinite(value, |c| {
+            18 => {
+                decode_field(value, |c| inputs_from_cbor(c).ok()).map(|i| body.reference_inputs = i)
+            }
+            19 => decode_field(value, gov::votes_from_cbor).map(|v| body.votes = v),
+            20 => decode_field(value, |c| {
                 c.as_array()?
                     .iter()
                     .map(CardanoProposal::from_cbor)
@@ -1660,20 +1695,12 @@ fn parse_body(raw: &[u8]) -> Result<Body, Error> {
         match key {
             0 => {
                 let inputs = decode_whole(strip_set_tag(value).1)?;
-                for input in inputs.as_array().ok_or(Error::InvalidData)? {
-                    let fields = input.as_array().ok_or(Error::InvalidData)?;
-                    if fields.len() != 2 {
-                        return Err(Error::InvalidData);
-                    }
-                    let txid = fields[0].as_bytes().ok_or(Error::InvalidData)?.to_vec();
-                    let index = fields[1].as_uint().ok_or(Error::InvalidData)?;
-                    body.inputs.push(CardanoInput { txid, index });
-                }
+                body.inputs = inputs_from_cbor(&inputs)?;
             }
             1 => {
                 let mut shown = true;
-                for raw_out in split_array_items(value).map_err(Error::from)? {
-                    let (out, extra, decoded) = decode_output(&raw_out)?;
+                for raw_out in plutus::raw_array(value)? {
+                    let (out, extra, decoded) = decode_output(raw_out)?;
                     body.outputs.push(out);
                     body.output_extras.push(extra);
                     shown &= decoded;
@@ -1768,16 +1795,23 @@ fn decode_output(raw: &[u8]) -> Result<(CardanoOutput, CardanoOutputExtra, bool)
 /// Converts a decoded `{policy => {name => amount}}` map into a deterministically
 /// ordered slice of [`CardanoAsset`].
 fn flatten_assets(multiasset: &[(Cbor, Cbor)]) -> Result<Vec<CardanoAsset>, Error> {
+    check_unique_keys(multiasset)?;
     let mut assets = Vec::new();
     for (policy, names) in multiasset {
         let policy_id = policy.as_bytes().ok_or(Error::InvalidData)?.to_vec();
         let names = names.as_map().ok_or(Error::InvalidData)?;
+        if names.is_empty() {
+            return Err(Error::InvalidData);
+        }
+        check_unique_keys(names)?;
         for (name, amount) in names {
-            assets.push(CardanoAsset {
+            let asset = CardanoAsset {
                 policy_id: policy_id.clone(),
                 asset_name: name.as_bytes().ok_or(Error::InvalidData)?.to_vec(),
                 amount: amount.as_uint().ok_or(Error::InvalidData)?,
-            });
+            };
+            asset.validate()?;
+            assets.push(asset);
         }
     }
     assets.sort_by(|a, b| {
