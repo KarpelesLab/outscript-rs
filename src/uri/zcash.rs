@@ -1,5 +1,6 @@
 //! ZIP-321 payment request URIs (`zcash:`).
 
+use alloc::collections::BTreeSet;
 use core::fmt::{self, Write};
 
 use super::{
@@ -209,8 +210,23 @@ struct Slot {
 }
 
 impl ZcashUri {
-    /// A request for these payments.
-    pub fn new(payments: Vec<ZcashPayment>) -> Self {
+    /// A request for these payments. Keeps the first unindexed payment
+    /// unindexed and assigns subsequent ones the first free indices.
+    /// [`check`](Self::check) detects duplicate or out-of-range explicit
+    /// indices and requests exceeding the 10,000 payment limit.
+    pub fn new(mut payments: Vec<ZcashPayment>) -> Self {
+        if payments
+            .iter()
+            .filter(|p| p.index.is_none())
+            .nth(1)
+            .is_some()
+        {
+            let used: BTreeSet<_> = payments.iter().filter_map(|p| p.index).collect();
+            let mut free = (1..=9999).filter(|i| !used.contains(i));
+            for p in payments.iter_mut().filter(|p| p.index.is_none()).skip(1) {
+                p.index = free.next();
+            }
+        }
         ZcashUri {
             payments,
             network: None,
@@ -389,12 +405,25 @@ impl ZcashUri {
     /// receiver for a `req-asset` (else their bech32m checksum and prefix
     /// are checked).
     ///
-    /// Fails with the decoders' errors, [`Error::InvalidAddress`] for an
+    /// Fails with [`Error::TooLarge`] for over 10,000 payments,
+    /// [`Error::DuplicateKey`] for a repeated index, [`Error::InvalidData`]
+    /// for an explicit index outside 1 to 9999, the decoders' errors,
+    /// [`Error::InvalidAddress`] for an
     /// address of an unknown kind, and [`Error::NetworkMismatch`] when the
     /// payments are not all on the same network.
     pub fn check(&self) -> Result<&'static str, Error> {
+        if self.payments.len() > 10_000 {
+            return Err(Error::TooLarge);
+        }
+        let mut indices = BTreeSet::new();
         let mut network = None;
         for p in &self.payments {
+            if p.index.is_some_and(|i| !(1..=9999).contains(&i)) {
+                return Err(Error::InvalidData);
+            }
+            if self.payments.len() > 1 && !indices.insert(p.index) {
+                return Err(Error::DuplicateKey);
+            }
             let net = check_address(&p.address, p.asset.is_some())?;
             if network.is_some_and(|n| n != net) {
                 return Err(Error::NetworkMismatch);

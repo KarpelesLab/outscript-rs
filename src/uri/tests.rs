@@ -196,6 +196,31 @@ mod bitcoin {
         let uri = BitcoinUri::parse(&format!("bitcoin:{p2wsh_test}")).unwrap();
         assert_eq!(uri.network, Some("bitcoin-testnet"));
 
+        // Each address is valid on its own, but the alternatives disagree.
+        for mixed in [
+            format!("bitcoin:{p2wpkh}?tb={p2wsh_test}"),
+            format!("bitcoin:?tb={p2wsh_test}&bc={p2tr}"),
+            "bitcoin:?bc=東".into(),
+        ] {
+            assert_eq!(BitcoinUri::parse(&mixed), Err(Error::NetworkMismatch));
+        }
+        assert_eq!(uri.check_network("bitcoin"), Err(Error::NetworkMismatch));
+        assert_eq!(uri.check_network("bogus"), Err(Error::UnsupportedNetwork));
+        let base58 = crate::encode_base58_addr(0x6f, &[7; 20]);
+        let text = format!("bitcoin:{base58}");
+        let regtest = BitcoinUri::parse_for_network(&text, "bitcoin-regtest").unwrap();
+        assert_eq!(regtest.network, Some("bitcoin-regtest"));
+        let bcrt = crate::bech32::segwit_addr_encode("bcrt", 0, &[2; 20]).unwrap();
+        let text = format!("{text}?bcrt={bcrt}");
+        assert_eq!(
+            BitcoinUri::parse(&text).unwrap().network,
+            Some("bitcoin-regtest")
+        );
+        assert_eq!(
+            BitcoinUri::parse_for_network(&text, "bitcoin-testnet"),
+            Err(Error::NetworkMismatch)
+        );
+
         // a testnet address under bc=, a mainnet one under tb=
         assert_eq!(
             BitcoinUri::parse(&format!("bitcoin:?bc={p2wsh_test}")),
@@ -444,6 +469,21 @@ mod evm {
         let built = EvmUri::erc20_transfer(uri.target.clone(), to, U256::ONE);
         assert_eq!(EvmUri::parse(&built.to_string()).unwrap(), built);
         assert_eq!(built.to_string().to_ascii_lowercase(), text);
+    }
+
+    #[test]
+    fn ens_targets_keep_their_names() {
+        for name in ["pay-alice.eth", "pay-pay-alice.eth", "東京.eth", "aé.eth"] {
+            let target = EvmTarget::parse(name).unwrap();
+            assert_eq!(target, EvmTarget::Ens(name.into()));
+            let mut request = EvmUri::native(target, U256::ONE);
+            for pay in [false, true] {
+                request.pay = pay;
+                let parsed = EvmUri::parse(&request.to_string()).unwrap();
+                assert_eq!(parsed.target, request.target);
+                assert_eq!(parsed.value, request.value);
+            }
+        }
     }
 
     #[test]
@@ -789,6 +829,21 @@ mod zcash {
 
     #[test]
     fn build() {
+        let payment = ZcashPayment::new(TRANSPARENT);
+        let mut reserved = payment.clone();
+        reserved.index = Some(1);
+        let mut multi = ZcashUri::new(vec![payment.clone(), payment, reserved]);
+        assert_eq!(multi.payments[1].index, Some(2));
+        assert_eq!(multi.check(), Ok("zcash-testnet"));
+        assert_eq!(
+            ZcashUri::parse(&multi.to_string()).unwrap().payments.len(),
+            3
+        );
+        multi.payments[1].index = Some(1);
+        assert_eq!(multi.check(), Err(Error::DuplicateKey));
+        multi.payments[1].index = Some(0);
+        assert_eq!(multi.check(), Err(Error::InvalidData));
+
         let mut a = ZcashPayment::new(TRANSPARENT);
         a.amount = Some(12_345_600_000);
         let mut b = ZcashPayment::new(SAPLING);
@@ -1025,6 +1080,14 @@ mod solana {
         assert_eq!(uri.to_string(), SOL);
         uri.set_amount_units(10_000, 6);
         assert_eq!(uri.amount.as_deref(), Some("0.01"));
+        for decimals in [0, 9, 19, 20, 64, 255] {
+            for amount in [0, 1, 10_000_000_000_000_000_000, u64::MAX] {
+                uri.set_amount_units(amount, decimals);
+                assert_eq!(uri.amount_units(decimals), Ok(Some(amount)));
+            }
+        }
+        uri.set_amount_units(10_000_000_000_000_000_000, 20);
+        assert_eq!(uri.amount.as_deref(), Some("0.1"));
     }
 
     /// "Specification: Transaction Request", "Example", and the

@@ -101,7 +101,8 @@ pub struct BitcoinUri {
     /// it. Set by [`parse`](Self::parse) and [`check`](Self::check); `None`
     /// from [`parse_unchecked`](Self::parse_unchecked). Testnet and regtest
     /// base58 addresses share their versions: they report
-    /// `bitcoin-testnet`.
+    /// `bitcoin-testnet` unless an instruction or [`parse_for_network`](Self::parse_for_network)
+    /// selects regtest.
     pub network: Option<&'static str>,
     /// The requested amount.
     pub amount: Option<BtcAmount>,
@@ -162,8 +163,14 @@ impl BitcoinUri {
     /// Parses a URI and checks its addresses ([`check`](Self::check)),
     /// setting [`network`](Self::network).
     pub fn parse(uri: &str) -> Result<Self, Error> {
+        Self::parse_for_network(uri, "auto")
+    }
+
+    /// Parses a URI and checks every on-chain address against `network`
+    /// (as in [`check_network`](Self::check_network)).
+    pub fn parse_for_network(uri: &str, network: &str) -> Result<Self, Error> {
         let mut parsed = Self::parse_unchecked(uri)?;
-        parsed.network = parsed.check()?;
+        parsed.network = parsed.check_network(network)?;
         Ok(parsed)
     }
 
@@ -243,33 +250,38 @@ impl BitcoinUri {
     /// [`decode_bitcoin_based_address`](crate::decode_bitcoin_based_address):
     /// the path address must be valid on one of the scheme's networks (for
     /// `bitcoin:`, mainnet, testnet or regtest), and each segwit
-    /// instruction a segwit address of its key's network. Returns the
-    /// network of the path address (or of the first instruction), `None`
+    /// instruction a segwit address of its key's network. All must agree
+    /// on one network ([`Error::NetworkMismatch`] otherwise). Returns `None`
     /// if there is no address to check. The Lightning, BOLT 12 and silent
     /// payment instructions are not decoded.
     pub fn check(&self) -> Result<Option<&'static str>, Error> {
+        self.check_network("auto")
+    }
+
+    /// Checks that the scheme, path address and all segwit alternatives
+    /// agree with `network` (e.g. `bitcoin-regtest`). With `auto`, infers
+    /// the network from the addresses. A request without an on-chain
+    /// address returns `None`, even with an explicit network.
+    pub fn check_network(&self, network: &str) -> Result<Option<&'static str>, Error> {
         let (_, networks) = SCHEMES
             .iter()
             .find(|(s, _)| *s == self.scheme)
             .ok_or(Error::UnsupportedNetwork)?;
-        let mut found = None;
-        if let Some(address) = &self.address {
-            let mut last = Error::InvalidAddress;
-            for net in *networks {
-                match decode_bitcoin_based_address(net, address) {
-                    Ok(_) => {
-                        found = Some(*net);
-                        break;
-                    }
-                    Err(e) => last = e,
-                }
-            }
-            if found.is_none() {
-                return Err(last);
-            }
-        }
+        let mut expected = if network == "auto" {
+            None
+        } else if let Some(&net) = networks.iter().find(|&&net| net == network) {
+            Some(net)
+        } else if SCHEMES.iter().any(|(_, nets)| nets.contains(&network)) {
+            return Err(Error::NetworkMismatch);
+        } else {
+            return Err(Error::UnsupportedNetwork);
+        };
+        // A segwit HRP can disambiguate a testnet/regtest base58 path.
         for (key, address) in &self.segwit {
             let net = self.segwit_network(key).ok_or(Error::UnsupportedField)?;
+            if expected.is_some_and(|n| n != net) {
+                return Err(Error::NetworkMismatch);
+            }
             let decoded = decode_bitcoin_based_address(net, address)?;
             if !matches!(
                 decoded.format,
@@ -277,9 +289,25 @@ impl BitcoinUri {
             ) {
                 return Err(Error::InvalidAddress);
             }
-            found = found.or(Some(net));
+            expected = Some(net);
         }
-        Ok(found)
+        if let Some(address) = &self.address {
+            let mut last = Error::InvalidAddress;
+            for &net in *networks {
+                match decode_bitcoin_based_address(net, address) {
+                    Ok(_) if expected.is_none_or(|n| n == net) => return Ok(Some(net)),
+                    Ok(_) => last = Error::NetworkMismatch,
+                    Err(e) if last != Error::NetworkMismatch => last = e,
+                    Err(_) => {}
+                }
+            }
+            return Err(last);
+        }
+        Ok(if self.segwit.is_empty() {
+            None
+        } else {
+            expected
+        })
     }
 
     /// The BIP-321 proof-of-payment callback to open once paid: the `pop`
@@ -317,8 +345,9 @@ impl BitcoinUri {
 /// case.
 fn starts_with_hrp(address: &str, hrp: &str) -> bool {
     address
+        .as_bytes()
         .get(..hrp.len() + 1)
-        .is_some_and(|p| p[..hrp.len()].eq_ignore_ascii_case(hrp) && p.ends_with('1'))
+        .is_some_and(|p| p[..hrp.len()].eq_ignore_ascii_case(hrp.as_bytes()) && p.ends_with(b"1"))
 }
 
 impl fmt::Display for BitcoinUri {

@@ -26,7 +26,10 @@ impl EvmTarget {
     /// addresses precedence over ENS names, so text starting with `0x` that
     /// is not a valid address is refused rather than read as a name.
     pub fn parse(s: &str) -> Result<Self, Error> {
-        if s.len() >= 2 && s[..2].eq_ignore_ascii_case("0x") {
+        if s.as_bytes()
+            .first_chunk::<2>()
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"0x"))
+        {
             let decoded = decode_evm_address(s)?;
             let mut a = [0u8; 20];
             a.copy_from_slice(decoded.script.as_ref());
@@ -284,7 +287,10 @@ fn parse_number(s: &str) -> Result<U256, Error> {
 
 impl fmt::Display for EvmUri {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.pay {
+        // Without a marker, a leading "pay-" in the ENS name would itself
+        // be consumed as the marker, changing the recipient.
+        let needs_marker = matches!(&self.target, EvmTarget::Ens(name) if name.starts_with("pay-"));
+        f.write_str(if self.pay || needs_marker {
             "ethereum:pay-"
         } else {
             "ethereum:"

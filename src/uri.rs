@@ -30,7 +30,7 @@
 //! scheme of another chain, [`Error::InvalidData`] for malformed syntax or
 //! percent-encoding, [`Error::DuplicateKey`] for a parameter given twice
 //! that may appear once, [`Error::UnsupportedField`] for an unknown `req-`
-//! parameter (the specifications make the whole URI invalid), and the
+//! parameter in Bitcoin or Zcash payment requests, and the
 //! address and amount errors of the decoders.
 //!
 //! Acting on a URI is up to the wallet: the specifications all ask for the
@@ -224,9 +224,13 @@ fn parse_decimal(s: &str, decimals: u32, syntax: DecimalSyntax) -> Result<u64, E
 /// Writes `units` (of `10^-decimals`) as the shortest decimal: no trailing
 /// fractional zeros and no point for whole amounts (`20.3`, `50`).
 fn write_decimal(f: &mut impl Write, units: u64, decimals: u32) -> fmt::Result {
-    let scale = 10u64.pow(decimals);
-    write!(f, "{}", units / scale)?;
-    let mut frac = units % scale;
+    // A Solana mint can specify more decimal places than fit in a u64.
+    // In that case the entire value belongs after the decimal point.
+    let (whole, mut frac) = match 10u64.checked_pow(decimals) {
+        Some(scale) => (units / scale, units % scale),
+        None => (0, units),
+    };
+    write!(f, "{whole}")?;
     if frac == 0 {
         return Ok(());
     }
