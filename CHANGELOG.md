@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `BtcTx::add_output` and `add_net_output("auto", …)` reject Base58 versions
+  `0x32` and `0x37` because the script type depends on the network. Pass
+  the payment network to `add_net_output`.
+- Bitcoin JSON writes `txinwitness` and `coinbase` as Bitcoin Core does.
+  The previous `witnesses` spelling remains readable. Parse JSON directly
+  into `BtcAmount` or `BtcTx` to retain every satoshi.
+- Dogecoin's early rewards require a previous hash. Dash's height-only
+  `block_reward` is a lower bound for heights 1 through 1,987,775 and
+  excludes treasury reserves. Use `dogecoin_block_reward` or
+  `dash_block_reward` with the previous header data. For both networks,
+  `cumulative_reward` returns `MissingBlockContext` past genesis. Use
+  `reward_in_range` to extend a verified total over the fixed schedule.
+- Solana, Cardano and Massa address encoders reject malformed payloads.
+  Bitcoin payment requests reject mixed on-chain networks.
+
+### Added
+
+- Solana v0 transaction compilation from resolved address lookup tables
+  with `new_solana_tx_v0_with_tables`.
+- Typed EVM ABI encoding of booleans, fixed and dynamic arrays, and tuples.
+- Bitcoin URI network selection, wrapped P2SH-P2WPKH signature extraction
+  and fee estimation, P2WSH and wrapped output hashes, and `Out` JSON input.
+- More Bitcoin-family address formats in network discovery and SLIP-44
+  lookups for Stellar, Sui, Aptos and other supported networks.
+- CI tests for complete README examples and a missing documentation check.
+
+### Fixed
+
+- Preserve the chain ID of unsigned legacy EIP-155 payloads across parsing
+  and signing. EVM JSON accepts `data` or `input`, rejects conflicts and
+  accepts a null destination for contract creation.
+- Reject redundant SegWit markers and clear stale witnesses on legacy signing.
+- Preserve ENS targets beginning with `pay-`, handle Unicode URI inputs
+  without panics, format high-decimal Solana Pay amounts and allocate
+  distinct indices for multiple Zcash payments.
+- Unsigned Solana transactions still report `NoSignature` after decoding.
+- Correct Dogecoin halving amounts and Dash difficulty eras, integer
+  reductions and treasury accounting.
+
 ## [0.4.1](https://github.com/KarpelesLab/outscript-rs/compare/v0.4.0...v0.4.1) - 2026-12-12
 
 ### Other

@@ -16,15 +16,17 @@
 //!   (`tx_amount`, `tx_payment_id`, `recipient_name`, `tx_description`);
 //! - `SolanaUri` (`solana`): Solana Pay transfer requests, and
 //!   `SolanaTransactionRequest` for its transaction requests (the URI
-//!   only: fetching the transaction is the wallet's).
+//!   only, with the wallet fetching the transaction). `SolanaPayRequest`
+//!   accepts either form.
 //!
 //! Tron has no URI standard, and is left out.
 //!
 //! Every type parses (`parse`, which checks the addresses with the crate's
 //! decoders; `parse_unchecked` where the specification's own examples use
 //! made-up addresses) and prints its canonical text ([`Display`]), with
-//! label and message text percent-encoded both ways. Amounts are exact
-//! integers of the chain's smallest unit: never a float.
+//! label and message text percent-encoded both ways. Amounts use exact
+//! integers or decimal strings. Solana Pay needs the mint's decimals
+//! to convert token amounts into the smallest unit.
 //!
 //! Parse failures are [`Error`] values: [`Error::UnsupportedNetwork`] for a
 //! scheme of another chain, [`Error::InvalidData`] for malformed syntax or

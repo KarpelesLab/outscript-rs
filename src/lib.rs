@@ -112,15 +112,15 @@
 //!   a key), SIP-15 `suiprivkey` keys and their SLIP-10 derivation, intent
 //!   signing of transactions and personal messages, transaction digests,
 //!   and (with `alloc`) BCS `TransactionData` with programmable
-//!   transactions, and multisig, zkLogin and passkey signatures. Implies
+//!   transactions, and multisig, zkLogin, ML-DSA-65 and passkey signatures. Implies
 //!   `ed25519` (secp256r1 keys sign too, and secp256k1 ones when
 //!   `secp256k1` is on).
 //! - `aptos`: the `aptos` module — AIP-40 addresses, ed25519 keys with
 //!   their SLIP-10 derivation and AIP-80 strings, signing messages and
 //!   transaction hashes, and (with `alloc`) BCS `RawTransaction` and
 //!   `SignedTransaction` (entry-function, script, multisig and orderless
-//!   payloads; multi-agent, fee-payer, multi-key, secp256k1, WebAuthn and
-//!   keyless authenticators). Implies `ed25519`.
+//!   payloads, multi-agent, fee-payer, multi-key, secp256k1, WebAuthn,
+//!   SLH-DSA and keyless authenticators). Implies `ed25519`.
 //! - `ton`: the `ton` module — raw and user-friendly TON addresses and TON
 //!   mnemonics, and (with `alloc`) cells, bags of cells, messages (comments,
 //!   TEP-74 jetton transfers, the TEP-467 normalized hash) and the v4r2 and

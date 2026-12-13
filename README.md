@@ -22,7 +22,7 @@ All cryptography is provided by the pure-Rust
 | Bitcoin Cash (mainnet, `bitcoin-cash-testnet`, `bitcoin-cash-regtest`) | p2pkh, p2pk, p2sh, p2sh32 (CashAddr `bitcoincash:` / `bchtest:` / `bchreg:`, token-aware types 2 and 3) | `BtcTx` (CashTokens outputs, `SIGHASH_FORKID` types with `SIGHASH_UTXOS`) |
 | Litecoin | p2pkh, p2pk, p2wpkh, p2sh:p2wpkh, p2tr | `BtcTx` |
 | Dogecoin | p2pkh, p2pk | `BtcTx` |
-| Namecoin | p2pkh, p2sh | `BtcTx` |
+| Namecoin | p2pkh, p2sh, p2wpkh | `BtcTx` |
 | Monacoin | p2pkh, p2sh, p2wpkh | `BtcTx` |
 | Dash | p2pkh, p2sh | `BtcTx` |
 | Electraproto | p2pkh, p2sh, p2wpkh | `BtcTx` |
@@ -142,6 +142,13 @@ A key alone gives no TON address (it is a wallet contract's): `ton_v5r1`
 
 ### Bitcoin transactions
 
+Use `tx.add_net_output(network, address, satoshis)` to select the payment
+network explicitly. Base58 version `0x32` means P2SH on Litecoin and P2PKH
+on Monacoin. Version `0x37` means P2SH on Monacoin and P2PKH on Electraproto.
+`add_output` and `add_net_output("auto", …)` reject both versions with
+`Error::UnsupportedAddressVersion`. The low-level auto decoder still picks
+the P2SH interpretation.
+
 `BtcTx::sign` needs one signing entry per input, in input order. These
 examples use test keys and made-up outpoints. For a real spend, use the
 amount and script of each output being spent.
@@ -162,7 +169,7 @@ let mut tx = BtcTx {
     inputs: vec![input([0x11; 32]), input([0x22; 32])],
     ..Default::default()
 };
-tx.add_output(&recipient, 109_000)?;
+tx.add_net_output("bitcoin", &recipient, 109_000)?;
 tx.sign(&[
     BtcTxSign::new(&key0, "p2pk"),
     BtcTxSign::new(&key1, "p2wpkh").amount(60_000),
@@ -177,7 +184,7 @@ let mut taproot = BtcTx {
     inputs: vec![input([0x33; 32])],
     ..Default::default()
 };
-taproot.add_output(&recipient, 99_000)?;
+taproot.add_net_output("bitcoin", &recipient, 99_000)?;
 taproot.sign(&[BtcTxSign::new(&key0, "p2tr").amount(100_000).prev_script(prev_spk)])?;
 assert_eq!(taproot.inputs[0].witnesses[0].len(), 64);
 ```
@@ -188,6 +195,32 @@ method (TSS / MuSig2 / FROST / HSM). Use [`crypto::secp256k1::taproot_tweak`]
 and [`BtcTx::taproot_sighash`] to compute the tweaked key and sighash offline.
 Every BIP-341 sighash type is supported (`.sighash(0x83)` for
 `SINGLE|ANYONECANPAY`, and so on).
+
+`extract_btc_input_sig` recognizes a wrapped `p2sh:p2wpkh` spend when
+the redeem script matches the witness public key. `Out::hash` returns
+the outer hash for wrapped formats and the script hash for P2WSH.
+
+#### Bitcoin Core JSON
+
+With `serde`, inputs use `txinwitness` for the witness stack and
+`coinbase` for a coinbase script. The older `witnesses` spelling is still
+accepted on input. Parse the original JSON directly into `BtcTx` or
+`BtcAmount` to keep every decimal digit. An intermediate floating-point
+value can lose satoshis. JSON numbers may use exponents and must represent
+a whole number of satoshis.
+
+<!-- test-readme -->
+```rust
+use outscript::BtcAmount;
+
+let amount: BtcAmount = serde_json::from_str("2.50000001")?;
+assert_eq!(amount.0, 250_000_001);
+assert_eq!(serde_json::from_str::<BtcAmount>("1e-8")?, BtcAmount(1));
+assert!(serde_json::from_str::<BtcAmount>("1e-9").is_err());
+```
+
+When reading an `Out`, Serde decodes the hex script into `Out::bytes()`.
+The caller must check that its format name and network flags fit that script.
 
 #### Unified opt-in sighash
 
@@ -494,7 +527,10 @@ let watch_only = d.to_public().unwrap(); // xprv/WIF keys become xpub/hex keys
 
 `bip44` builds the standard paths (`Bip44Path::bip44`/`bip49`/`bip84`/`bip86`
 and Cardano's `cip1852`) with the SLIP-44 coin types (`bip44::coin`,
-`bip44::coin_type("litecoin")`). `slip10` derives Ed25519 keys the way
+`bip44::coin_type("litecoin")`). The registry is available with any feature
+set. Recognized test networks map to coin type 1. Check the wallet's
+derivation convention when restoring keys, since some wallets reuse their
+mainnet paths for tests. `slip10` derives Ed25519 keys the way
 Solana, Stellar, Sui and Aptos wallets do (SLIP-10, hardened only), and `bip85`
 (with `bip32`) derives child BIP-39 mnemonics, WIF keys, xprvs and hex
 entropy from one root key, plus the SHAKE256 DRNG. None of it needs a heap.
@@ -707,14 +743,28 @@ over the cores with `std`), then about 0.4 s of computation per blob
 
 ### Solana transactions
 
-```rust
-use outscript::solana::{new_solana_tx, transfer_instruction, SolanaKey};
+The examples below use a test seed, mock blockhash and example account keys.
+`SolanaTx::hash()` returns the fee payer's signature. An unsigned transaction
+returns `Error::NoSignature`, including after a wire round trip. Use
+`verify()` to check all required signatures.
 
+<!-- test-readme -->
+```rust
+use outscript::crypto::ed25519::public_from_seed;
+use outscript::solana::{new_solana_tx, transfer_instruction, SolanaKey, SolanaTx};
+
+let seed = [1; 32];
+let from = SolanaKey(public_from_seed(&seed));
+let to = SolanaKey([2; 32]);
+let blockhash = SolanaKey([3; 32]);
 let ix = transfer_instruction(from, to, 1_000_000); // lamports
-let mut tx = new_solana_tx(from, blockhash, &[ix]).unwrap();
-tx.sign(&[seed]).unwrap();
-let data = tx.to_bytes().unwrap();
-let txid = tx.hash().unwrap(); // first signature
+let mut tx = new_solana_tx(from, blockhash, &[ix])?;
+let unsigned = SolanaTx::from_bytes(&tx.to_bytes()?)?;
+assert_eq!(unsigned.hash(), Err(outscript::Error::NoSignature));
+tx.sign(&[seed])?;
+let signed = SolanaTx::from_bytes(&tx.to_bytes()?)?;
+signed.verify()?;
+assert_eq!(signed.hash()?, tx.hash()?);
 ```
 
 `solana::token` builds the SPL Token and Token-2022 instructions of a token
@@ -736,20 +786,50 @@ let ixs = [
 ];
 ```
 
-`new_solana_tx_v0` builds a v0 transaction with address lookup tables, and
-`new_solana_tx_v1` a v1 transaction (SIMD-0385, up to 4096 bytes): fee and
-resource requests move from ComputeBudget instructions into a
+For v0, supply each table's active addresses in on-chain order to
+`new_solana_tx_v0_with_tables`. It keeps signers, program IDs and the
+durable nonce account static. Instruction indices count the static keys
+first, then loaded writable keys, then loaded read-only keys. Verify the
+table contents and final transaction size before submitting. The low-level
+`new_solana_tx_v0` appends lookup descriptors but compiles every instruction
+account as a static key.
+
+<!-- test-readme -->
+```rust
+use outscript::solana::{
+    new_solana_tx_v0_with_tables, transfer_instruction, SolanaAddressLookupTable, SolanaKey,
+};
+
+let payer = SolanaKey([1; 32]);
+let blockhash = SolanaKey([2; 32]);
+let recipients = [SolanaKey([3; 32]), SolanaKey([4; 32])];
+let table = SolanaAddressLookupTable { account_key: SolanaKey([5; 32]), addresses: &recipients };
+let instructions = recipients.map(|to| transfer_instruction(payer, to, 1_000_000));
+let tx = new_solana_tx_v0_with_tables(payer, blockhash, &[table], &instructions)?;
+let message = tx.message_v0.unwrap();
+assert_eq!(message.account_keys.len(), 2); // payer and system program
+assert_eq!(message.address_table_lookups[0].writable_indexes, [0, 1]);
+```
+
+`new_solana_tx_v1` builds a v1 transaction (SIMD-0385, up to 4096 bytes).
+Fee and resource requests move from ComputeBudget instructions into a
 `SolanaTxConfig`, and the signatures trail the message.
 
+<!-- test-readme -->
 ```rust
-use outscript::solana::{new_solana_tx_v1, SolanaTxConfig};
+use outscript::crypto::ed25519::public_from_seed;
+use outscript::solana::{new_solana_tx_v1, transfer_instruction, SolanaKey, SolanaTxConfig};
 
+let seed = [1; 32];
+let from = SolanaKey(public_from_seed(&seed));
+let blockhash = SolanaKey([3; 32]);
+let ix = transfer_instruction(from, SolanaKey([2; 32]), 1_000_000);
 let config = SolanaTxConfig::new()      // unset = minimum (0 CU, 32 KiB heap, ...)
     .with_priority_fee(5_000)           // total lamports, not per compute unit
     .with_compute_unit_limit(200_000);
-let mut tx = new_solana_tx_v1(from, blockhash, config, &[ix]).unwrap();
-tx.sign(&[seed]).unwrap();
-let data = tx.to_bytes().unwrap();      // starts with 0x81
+let mut tx = new_solana_tx_v1(from, blockhash, config, &[ix])?;
+tx.sign(&[seed])?;
+assert_eq!(tx.to_bytes()?[0], 0x81);
 ```
 
 `SolanaTx::from_bytes` recognizes all three formats.
@@ -1206,9 +1286,11 @@ Secp256r1 keys sign too (ECDSA over the SHA-256 of the intent digest), and
 secp256k1 ones when the `secp256k1` curve is built (`sui::derive_ecdsa_key`
 derives both, at `m/54'/784'/0'/0/0` and `m/74'/784'/0'/0/0`); system
 transactions fail to decode with `Error::UnsupportedTxType`.
-`sui::multisig` builds, decodes and verifies multisig signatures (and their
-addresses), verifies passkey signatures, and decodes zkLogin ones (with their
-addresses; the proof is not verified), all as a `GenericSignature`.
+`sui::multisig::GenericSignature` decodes and verifies multisig, passkey
+and ML-DSA-65 signatures. For zkLogin, including a zkLogin member of a
+multisig, call `verify_transaction_with_jwks` with the transaction BCS,
+the OpenID providers' RSA keys and the appropriate `ZkLoginEnv`. The caller
+must check the authenticator's maximum epoch against the current epoch.
 
 ### Aptos transactions
 
@@ -1242,8 +1324,12 @@ Scripts, multisig-account and orderless (nonce) payloads decode and encode
 too, as do every authenticator: multi-ed25519, `SingleKey` and `MultiKey`
 (ed25519, secp256k1, WebAuthn, keyless, SLH-DSA), multi-agent and fee payer
 (signed over `RawTransactionWithData`), and account abstraction.
-`SignedTransaction::verify` checks the signatures as the chain does; keyless
-and SLH-DSA ones decode but do not verify here.
+`SignedTransaction::verify` checks signatures including SLH-DSA-SHA2-128s.
+For keyless or federated keyless accounts, use `verify_keyless` with
+`aptos::keyless::KeylessVerifier`. Supply the providers' keys, the chain's
+Groth16 verifying key and configuration, and the current time in microseconds.
+Both methods leave the check against the accounts' current authentication
+keys to the caller.
 
 ### TON
 
@@ -1343,16 +1429,20 @@ open from web pages and scan from QR codes, each scheme with its chain
 feature: BIP-21/BIP-321 (`bitcoin:`, and the same form for `litecoin:`,
 `dogecoin:`, `dash:` and Bitcoin Cash's `bitcoincash:`), EIP-681
 (`ethereum:`), ZIP-321 (`zcash:`), the Monero wallet's `monero:` and Solana
-Pay transfer requests (`solana:`). Addresses are checked with the crate's
-decoders, amounts are exact integers of the smallest unit, and labels and
-messages are percent-decoded and encoded.
+Pay transfer and transaction requests (`solana:`). The parsers percent-decode
+labels and messages. EVM targets may include ENS names, which the caller
+resolves. A target named `pay-alice.eth` prints as `ethereum:pay-pay-alice.eth`
+so the optional payment marker stays separate from the name.
 
 <!-- test-readme -->
 ```rust
 use outscript::BtcAmount;
 use outscript::uri::{BitcoinUri, EvmTarget, EvmUri, ZcashUri};
 
-let uri = BitcoinUri::parse("bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=20.3&label=Luke-Jr")?;
+let uri = BitcoinUri::parse_for_network(
+    "bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=20.3&label=Luke-Jr",
+    "bitcoin",
+)?;
 assert_eq!(uri.amount, Some(BtcAmount(2_030_000_000)));
 // BIP-321: no on-chain address, a Lightning invoice instead
 let ln = BitcoinUri::parse_unchecked("bitcoin:?lightning=lnbc420bogusinvoice")?;
@@ -1366,9 +1456,20 @@ let zec = ZcashUri::parse("zcash:?address=tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU&am
 assert_eq!(zec.payments.len(), 2);
 ```
 
-Unknown `req-` parameters make a URI invalid, as the specifications ask;
-other unknown parameters are kept. Tron has no URI standard and is not
-covered.
+Use `parse_for_network` or `check_network` on `BitcoinUri` and `ZcashUri`
+to check the intended network. Bitcoin's path and SegWit alternatives
+must agree. Lightning, BOLT 12 and silent payment instructions need
+separate validation. `ZcashUri::new` assigns free indices to subsequent
+unindexed payments. Call `check` before formatting to catch duplicate or
+out-of-range indices.
+
+Bitcoin and Zcash reject unknown `req-` parameters. The EVM, Monero and
+Solana parsers preserve unknown fields, including those starting with `req-`.
+
+`SolanaPayRequest::parse` distinguishes direct transfers from HTTPS
+transaction requests. The wallet handles HTTP and checks the returned
+transaction. For a transfer, `SolanaUri` preserves the decimal amount as
+text. Use `lamports()` for SOL or `amount_units(mint_decimals)` for a token.
 
 ### Moving PSBTs around: UR and BBQr
 
@@ -1455,11 +1556,31 @@ normalize themselves.
 
 ### Block rewards
 
+Rewards are scheduled subsidies in the smallest unit, excluding fees.
+The cumulative total includes the genesis coinbase and can differ from
+the spendable supply.
+
 <!-- test-readme -->
 ```rust
-let reward = outscript::block_reward("bitcoin", 840_000).unwrap();      // 3.125 BTC in sats
-let total  = outscript::cumulative_reward("bitcoin", 840_000).unwrap(); // total minted
+use outscript::{block_reward, cumulative_reward, reward_in_range};
+
+assert_eq!(block_reward("bitcoin", 840_000)?, 312_500_000);
+let total = cumulative_reward("bitcoin", 840_000)?;
+assert_eq!(total - cumulative_reward("bitcoin", 839_999)?, 312_500_000);
+assert_eq!(reward_in_range("dogecoin", 199_999, 200_000)?, 375_000 * 100_000_000);
 ```
+
+- Dogecoin heights 1 through 144,999 require
+  `dogecoin_block_reward(height, &previous_hash)` with the hash in display
+  order. For those heights `block_reward` returns `Error::MissingBlockContext`.
+- **Dash heights 1 through 1,987,775 give a lower bound with `block_reward`.**
+  Use `dash_block_reward(height, previous_bits)` with the previous header's
+  compact target for the difficulty-dependent result. Its `regular` field
+  covers miners and masternodes. The `treasury` reserve is separate.
+- `cumulative_reward` returns `Error::MissingBlockContext` past genesis on
+  both chains. Add `reward_in_range` to a known historical total, starting
+  at 145,000 for Dogecoin or 1,987,776 for Dash. Ranges include both
+  endpoints and exclude Dash treasury reserves.
 
 ## Cargo features
 
@@ -1516,9 +1637,8 @@ built with `alloc` (on wasm, say) does not compile it:
 |---------|---------|------------|
 | `serde` | `Serialize`/`Deserialize` for the JSON forms of `Out`, `BtcAmount`, `BtcTx` and its inputs and outputs, `EvmTx`, `U256` and Zano's `ViewWalletData` | `serde`, `serde_json` |
 
-No arbitrary-precision integer crate is used: the EVM's 256-bit values
-(`U256`, `I256`) and the Dash block reward's wide intermediates are
-fixed-width integers on purecrypto's `bignum::Uint`, without a heap.
+The EVM's 256-bit values (`U256`, `I256`) and Bitcoin Cash Schnorr checks
+use purecrypto's fixed-width `bignum::Uint` without a heap.
 
 The `secp256k1` and `ed25519` features can also be enabled on their own for
 the raw `crypto` helpers and the matching `PubKey` variant. Formats and
