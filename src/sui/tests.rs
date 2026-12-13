@@ -278,6 +278,7 @@ mod transactions {
     fn round_trip(b64: &str) -> TransactionData {
         let bytes = crate::base64::decode(b64.trim()).unwrap();
         let tx = TransactionData::from_bcs(&bytes).unwrap();
+        tx.validate().unwrap();
         assert_eq!(tx.to_bcs(), bytes);
         assert_eq!(tx.to_base64(), b64.trim());
         // any byte more, or less, is refused
@@ -363,6 +364,94 @@ mod transactions {
         assert!(sigs.iter().all(|s| s.verify_transaction(&bytes)));
         assert_eq!(sigs[0].address(), tx.sender);
         assert_eq!(sigs[1].address(), tx.gas_data.owner);
+    }
+
+    #[test]
+    fn sui_rejects_aptos_only_move_types() {
+        // MakeMoveVec(Some(vector<u256>), []) is 05 01 06 0a 00.
+        assert!(Command::from_bcs(&[5, 1, 6, 10, 0]).is_ok());
+        for tag in ["i8", "vector<i64>", "0x2::coin::Coin<i128>", "|u8|(u64)"] {
+            let tag: TypeTag = tag.parse().unwrap();
+            let call = MoveCall::new(Address::from_u8(2), "m", "f", vec![tag.clone()], vec![]);
+            assert_eq!(call, Err(Error::UnsupportedField));
+            let input = Input::FundsWithdrawal {
+                amount: 42,
+                coin_type: tag.clone(),
+                source: WithdrawFrom::Sender,
+            };
+            assert_eq!(
+                Input::from_bcs(&input.to_bcs()),
+                Err(Error::UnsupportedField)
+            );
+            let mut tx = TransactionData::from_base64(PTB).unwrap();
+            tx.kind.command(Command::MakeMoveVec {
+                type_tag: Some(tag),
+                elements: vec![],
+            });
+            assert_eq!(tx.validate(), Err(Error::UnsupportedField));
+            assert_eq!(
+                TransactionData::from_bcs(&tx.to_bcs()),
+                Err(Error::UnsupportedField)
+            );
+        }
+    }
+
+    #[test]
+    fn payments_round_trip_across_bcs_length_boundaries() {
+        let key = PrivateKey::ed25519([9; 32]);
+        let sender = key.address().unwrap();
+        for n in [1, 2, 63, 64, 127, 128] {
+            let payments: Vec<_> = (0..n)
+                .map(|i| (Address::from_u8(i), u64::from(i) + 1))
+                .collect();
+            let ptb = ProgrammableTransaction::pay_sui(&payments);
+            let gas = ObjectRef::new(Address::from_u8(5), 42, Digest([8; 32]));
+            let tx = TransactionData::new(
+                sender,
+                ptb,
+                GasData::new(vec![gas], sender, 1000, 5_000_000),
+            );
+            let sig = tx.sign(&key).unwrap();
+            let decoded = TransactionData::from_base64(&tx.to_base64()).unwrap();
+            assert_eq!(decoded, tx);
+            assert_eq!(decoded.kind.inputs.len(), usize::from(n) * 2);
+            assert!(sig.verify_transaction(&decoded.to_bcs()));
+        }
+    }
+
+    #[test]
+    fn reject_invalid_references_and_proposers_before_signing() {
+        let mut tx = TransactionData::from_base64(PTB).unwrap();
+        let key = PrivateKey::ed25519([7; 32]);
+        for indices in [vec![], vec![1, 1], vec![1, 3, 2]] {
+            tx.expiration = TransactionExpiration::Validity {
+                window: ValidityWindow::new(None, None, Digest([0; 32]), 0),
+                allowed_proposers: Some((1, indices)),
+            };
+            assert_eq!(tx.sign(&key), Err(Error::InvalidData));
+            assert_eq!(
+                TransactionData::from_bcs(&tx.to_bcs()),
+                Err(Error::InvalidData)
+            );
+        }
+        tx.expiration = TransactionExpiration::None;
+        tx.kind = ProgrammableTransaction::pay_sui(&[]);
+        assert_eq!(tx.sign(&key), Err(Error::InvalidData));
+        tx.kind = ProgrammableTransaction::pay_sui(&[(Address::ZERO, 1), (Address::from_u8(2), 2)]);
+        for invalid in [
+            Argument::Input(4),
+            Argument::Result(0), // split returned two coins
+            Argument::NestedResult(0, 2),
+            Argument::Result(1),          // transfer returned no value
+            Argument::Result(2),          // self reference
+            Argument::NestedResult(3, 0), // forward reference
+        ] {
+            let Command::TransferObjects { objects, .. } = &mut tx.kind.commands[2] else {
+                unreachable!()
+            };
+            objects[0] = invalid;
+            assert_eq!(tx.sign(&key), Err(Error::IndexOutOfRange));
+        }
     }
 
     #[test]

@@ -11,7 +11,9 @@
 //! fail to decode with [`Error::UnsupportedTxType`].
 //!
 //! Decoding is strict (see [`bcs`](crate::bcs)), so a decoded transaction
-//! re-encodes to the same bytes and keeps its digest.
+//! re-encodes to the same bytes and keeps its digest. Check a programmable
+//! transaction's argument references with [`TransactionData::validate`].
+//! [`TransactionData::sign`] performs this check before signing.
 //!
 //! ```
 //! use outscript::sui::{Address, Digest, PrivateKey, tx::*};
@@ -40,6 +42,42 @@ use crate::prelude::*;
 
 use super::{Address, Digest, PrivateKey, Signature};
 pub use crate::Error;
+
+// The shared Move codec also knows Aptos function and signed integer
+// types, which have no Sui wire representation.
+fn validate_type_tag(tag: &TypeTag, depth: usize) -> Result<(), Error> {
+    if depth > 64 {
+        // match the BCS TypeTag decoder's depth limit
+        return Err(Error::TooLarge);
+    }
+    match tag {
+        TypeTag::Vector(element) => validate_type_tag(element, depth + 1),
+        TypeTag::Struct(s) => {
+            if !is_valid_identifier(&s.module) || !is_valid_identifier(&s.name) {
+                return Err(Error::InvalidData);
+            }
+            s.type_params
+                .iter()
+                .try_for_each(|t| validate_type_tag(t, depth + 2))
+        }
+        TypeTag::Bool
+        | TypeTag::Address
+        | TypeTag::Signer
+        | TypeTag::U8
+        | TypeTag::U16
+        | TypeTag::U32
+        | TypeTag::U64
+        | TypeTag::U128
+        | TypeTag::U256 => Ok(()),
+        _ => Err(Error::UnsupportedField),
+    }
+}
+
+fn decode_type_tag(r: &mut Reader<'_>) -> Result<TypeTag, Error> {
+    let tag = TypeTag::decode(r)?;
+    validate_type_tag(&tag, 0)?;
+    Ok(tag)
+}
 
 /// A reference to an object at a version: its id, version and digest.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -279,7 +317,7 @@ impl Bcs for Input {
                 }
                 Input::FundsWithdrawal {
                     amount,
-                    coin_type: TypeTag::decode(r)?,
+                    coin_type: decode_type_tag(r)?,
                     source: WithdrawFrom::decode(r)?,
                 }
             }
@@ -300,6 +338,32 @@ pub enum Argument {
     Result(u16),
     /// One value of a command's results: `(command, value)`.
     NestedResult(u16, u16),
+}
+
+impl Argument {
+    fn validate(self, inputs: usize, previous: &[Command]) -> Result<(), Error> {
+        let (index, result) = match self {
+            Argument::GasCoin => return Ok(()),
+            Argument::Input(i) if usize::from(i) < inputs => return Ok(()),
+            Argument::Input(_) => return Err(Error::IndexOutOfRange),
+            Argument::Result(i) => (i, None),
+            Argument::NestedResult(i, j) => (i, Some(j)),
+        };
+        let count = match previous
+            .get(usize::from(index))
+            .ok_or(Error::IndexOutOfRange)?
+        {
+            Command::MoveCall(_) => return Ok(()), // depends on the Move function
+            Command::TransferObjects { .. } | Command::MergeCoins { .. } => 0,
+            Command::SplitCoins { amounts, .. } => amounts.len(),
+            Command::Publish { .. } | Command::MakeMoveVec { .. } | Command::Upgrade { .. } => 1,
+        };
+        match result {
+            None if count == 1 => Ok(()),
+            Some(j) if usize::from(j) < count => Ok(()),
+            _ => Err(Error::IndexOutOfRange),
+        }
+    }
 }
 
 impl Bcs for Argument {
@@ -351,7 +415,8 @@ pub struct MoveCall {
 
 impl MoveCall {
     /// A Move call; fails with [`Error::InvalidData`] unless `module` and
-    /// `function` are Move identifiers.
+    /// `function` are Move identifiers. Aptos-only type arguments give
+    /// [`Error::UnsupportedField`].
     pub fn new(
         package: Address,
         module: &str,
@@ -362,6 +427,9 @@ impl MoveCall {
         if !is_valid_identifier(module) || !is_valid_identifier(function) {
             return Err(Error::InvalidData);
         }
+        type_arguments
+            .iter()
+            .try_for_each(|t| validate_type_tag(t, 0))?;
         Ok(MoveCall {
             package,
             module: module.into(),
@@ -386,7 +454,7 @@ impl Bcs for MoveCall {
             package: Address::decode(r)?,
             module: decode_identifier(r)?,
             function: decode_identifier(r)?,
-            type_arguments: Vec::decode(r)?,
+            type_arguments: r.vec(decode_type_tag)?,
             arguments: Vec::decode(r)?,
         })
     }
@@ -519,7 +587,7 @@ impl Bcs for Command {
                 dependencies: Vec::decode(r)?,
             },
             5 => Command::MakeMoveVec {
-                type_tag: Option::decode(r)?,
+                type_tag: r.option(decode_type_tag)?,
                 elements: Vec::decode(r)?,
             },
             6 => Command::Upgrade {
@@ -553,6 +621,68 @@ impl ProgrammableTransaction {
         Self::default()
     }
 
+    /// Checks type tags, command shapes and references to inputs and earlier commands.
+    /// Move call result types and counts depend on the package and are not
+    /// checked here.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.inputs.len() > 65536 || self.commands.len() > 65536 {
+            return Err(Error::TooLarge);
+        }
+        for input in &self.inputs {
+            if let Input::FundsWithdrawal { coin_type, .. } = input {
+                validate_type_tag(coin_type, 0)?;
+            }
+        }
+        for (i, command) in self.commands.iter().enumerate() {
+            let check = |arg: &Argument| arg.validate(self.inputs.len(), &self.commands[..i]);
+            let arguments = match command {
+                Command::MoveCall(call) => {
+                    if !is_valid_identifier(&call.module) || !is_valid_identifier(&call.function) {
+                        return Err(Error::InvalidData);
+                    }
+                    call.type_arguments
+                        .iter()
+                        .try_for_each(|t| validate_type_tag(t, 0))?;
+                    &call.arguments
+                }
+                Command::TransferObjects { objects, address }
+                | Command::SplitCoins {
+                    amounts: objects,
+                    coin: address,
+                }
+                | Command::MergeCoins {
+                    sources: objects,
+                    destination: address,
+                } => {
+                    if objects.is_empty() {
+                        return Err(Error::InvalidData);
+                    }
+                    check(address)?;
+                    objects
+                }
+                Command::MakeMoveVec { type_tag, elements } => {
+                    if let Some(tag) = type_tag {
+                        validate_type_tag(tag, 0)?;
+                    } else if elements.is_empty() {
+                        return Err(Error::InvalidData);
+                    }
+                    elements
+                }
+                Command::Publish { modules, .. } | Command::Upgrade { modules, .. } => {
+                    if modules.is_empty() {
+                        return Err(Error::InvalidData);
+                    }
+                    if let Command::Upgrade { ticket, .. } = command {
+                        check(ticket)?;
+                    }
+                    continue;
+                }
+            };
+            arguments.iter().try_for_each(check)?;
+        }
+        Ok(())
+    }
+
     /// Adds an input, returning its argument. Panics past 65536 inputs.
     pub fn input(&mut self, input: Input) -> Argument {
         let i = u16::try_from(self.inputs.len()).expect("at most 65536 inputs");
@@ -581,7 +711,10 @@ impl ProgrammableTransaction {
 
     /// Sends SUI to several recipients out of the gas coin: one
     /// `SplitCoins` with every amount, then a `TransferObjects` per
-    /// recipient.
+    /// recipient. Supply at least one payment.
+    ///
+    /// # Panics
+    /// More than 32768 payments would overflow the two input indices per payment.
     pub fn pay_sui(payments: &[(Address, u64)]) -> Self {
         let mut ptb = Self::new();
         let amounts = payments.iter().map(|(_, a)| ptb.pure(a)).collect();
@@ -603,7 +736,10 @@ impl ProgrammableTransaction {
     }
 
     /// Sends owned objects (whole coins, or any object with `store`) to
-    /// `recipient`: one `TransferObjects`.
+    /// `recipient`: one `TransferObjects`. Supply at least one object.
+    ///
+    /// # Panics
+    /// More than 65535 objects leave no input index for the recipient.
     pub fn transfer_objects(objects: &[ObjectRef], recipient: Address) -> Self {
         let mut ptb = Self::new();
         let objects = objects
@@ -753,6 +889,20 @@ pub enum TransactionExpiration {
     },
 }
 
+impl TransactionExpiration {
+    fn validate(&self) -> Result<(), Error> {
+        if let Self::Validity {
+            allowed_proposers: Some((_, indices)),
+            ..
+        } = self
+            && (indices.is_empty() || !indices.is_sorted_by(|a, b| a < b))
+        {
+            return Err(Error::InvalidData);
+        }
+        Ok(())
+    }
+}
+
 impl Bcs for TransactionExpiration {
     fn encode<E: Encoder + ?Sized>(&self, e: &mut E) {
         match self {
@@ -784,15 +934,12 @@ impl Bcs for TransactionExpiration {
             3 => {
                 let window = ValidityWindow::decode(r)?;
                 let allowed_proposers = Option::<(u64, Vec<u32>)>::decode(r)?;
-                if let Some((_, p)) = &allowed_proposers
-                    && p.is_empty()
-                {
-                    return Err(Error::InvalidData);
-                }
-                TransactionExpiration::Validity {
+                let expiration = TransactionExpiration::Validity {
                     window,
                     allowed_proposers,
-                }
+                };
+                expiration.validate()?;
+                expiration
             }
             _ => return Err(Error::UnsupportedField),
         })
@@ -845,8 +992,18 @@ impl TransactionData {
         super::transaction_signing_digest(&self.to_bcs())
     }
 
-    /// Signs the transaction (the sender's, or the sponsor's signature).
+    /// Checks command shapes, argument references and the ordering of the
+    /// allowed proposers. Network limits, epoch, committee membership,
+    /// object ownership and Move types require chain state.
+    pub fn validate(&self) -> Result<(), Error> {
+        self.expiration.validate()?;
+        self.kind.validate()
+    }
+
+    /// Checks [`Self::validate`] and signs the transaction. The caller chooses
+    /// the sender's, sponsor's or a multisig member's key.
     pub fn sign(&self, key: &PrivateKey) -> Result<Signature, Error> {
+        self.validate()?;
         key.sign_digest(&self.signing_digest())
     }
 }
