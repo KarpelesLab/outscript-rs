@@ -131,7 +131,7 @@ const fn mask_apply(mask: u8, level: u8) -> u8 {
     mask & ((1u8 << level) - 1)
 }
 
-const fn mask_significant(mask: u8, level: u8) -> bool {
+pub(super) const fn mask_significant(mask: u8, level: u8) -> bool {
     level == 0 || (mask >> (level - 1)) & 1 != 0
 }
 
@@ -297,6 +297,11 @@ impl Cell {
                 let n = level_mask.count_ones() as usize;
                 hashes[li].copy_from_slice(&d[2 + 32 * i..34 + 32 * i]);
                 depths[li] = be16(&d[2 + 32 * n + 2 * i..]);
+                // These depths came from the pruned branch, so they did
+                // not pass through the ordinary child-depth check above.
+                if depths[li] > MAX_DEPTH {
+                    return Err(Error::TooLarge);
+                }
             } else {
                 let i = if pruned { 0 } else { i };
                 hashes[li] = hashes_c[i];

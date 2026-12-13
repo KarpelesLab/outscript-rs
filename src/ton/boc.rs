@@ -17,14 +17,15 @@
 //! two legacy magics (`68ff65f3`, `acc3a728`), and is strict: the header
 //! sizes must add up to the input, no trailing byte, every reference to a
 //! later cell, data without an overlong completion tag, level masks as
-//! computed, the index (if any) matching the cells and the CRC32C (if any)
-//! matching. Absent cells (`absent` above zero, cells given only by their
+//! computed, stored hashes and depths checked at each significant level,
+//! and the index, cache bits and CRC32C verified when present.
+//! Absent cells (`absent` above zero, cells given only by their
 //! hashes) are refused with [`Error::UnsupportedField`], as the node's
 //! deserializer refuses them (`"TODO: absent cells"` in `boc.cpp`).
 
 use alloc::collections::BTreeMap;
 
-use super::cell::{Cell, CellType, augmented_data, bits_descriptor};
+use super::cell::{Cell, CellType, augmented_data, bits_descriptor, mask_significant};
 pub use crate::Error;
 use crate::prelude::*;
 
@@ -123,11 +124,19 @@ pub fn deserialize(bytes: &[u8]) -> Result<Vec<Cell>, Error> {
     let tot_cells_size = tot_cells_size as usize;
 
     let mut root_list = Vec::with_capacity(roots);
+    let mut uses = if has_cache_bits {
+        vec![0u8; cells]
+    } else {
+        Vec::new()
+    };
     if magic == BOC_MAGIC {
         for _ in 0..roots {
             let i = r.uint(size)? as usize;
             if i >= cells {
                 return Err(Error::InvalidData);
+            }
+            if has_cache_bits {
+                uses[i] = uses[i].saturating_add(1);
             }
             root_list.push(i);
         }
@@ -160,7 +169,7 @@ pub fn deserialize(bytes: &[u8]) -> Result<Vec<Cell>, Error> {
         bit_len: usize,
         refs: [usize; 4],
         ref_num: usize,
-        hash: Option<(&'a [u8], u16)>,
+        stored: Option<(&'a [u8], &'a [u8])>,
     }
     let mut raws: Vec<Raw<'_>> = Vec::with_capacity(cells);
     let mut c = Reader {
@@ -177,12 +186,9 @@ pub fn deserialize(bytes: &[u8]) -> Result<Vec<Cell>, Error> {
         let exotic = d1 & 8 != 0;
         let with_hashes = d1 & 16 != 0;
         let level_mask = d1 >> 5;
-        let hash = if with_hashes {
+        let stored = if with_hashes {
             let n = level_mask.count_ones() as usize + 1;
-            let hashes = c.take(32 * n)?;
-            let depths = c.take(2 * n)?;
-            let d = &depths[2 * (n - 1)..];
-            Some((&hashes[32 * (n - 1)..], u16::from_be_bytes([d[0], d[1]])))
+            Some((c.take(32 * n)?, c.take(2 * n)?))
         } else {
             None
         };
@@ -214,12 +220,20 @@ pub fn deserialize(bytes: &[u8]) -> Result<Vec<Cell>, Error> {
             if k <= i || k >= cells {
                 return Err(Error::InvalidData);
             }
+            if has_cache_bits {
+                uses[k] = uses[k].saturating_add(1);
+            }
             *rf = k;
         }
         if let Some(index) = index {
             let e = &index[i * off_bytes..(i + 1) * off_bytes];
             let mut entry = e.iter().fold(0u64, |v, &b| v << 8 | b as u64);
             if has_cache_bits {
+                // All references point forward, so by now we have counted
+                // every use of this cell, including entries in the root list.
+                if (entry & 1 != 0) != (uses[i] > 1) {
+                    return Err(Error::InvalidData);
+                }
                 entry >>= 1;
             }
             if entry != c.pos as u64 {
@@ -233,7 +247,7 @@ pub fn deserialize(bytes: &[u8]) -> Result<Vec<Cell>, Error> {
             bit_len,
             refs,
             ref_num,
-            hash,
+            stored,
         });
     }
     if c.pos != cell_data.len() {
@@ -257,10 +271,15 @@ pub fn deserialize(bytes: &[u8]) -> Result<Vec<Cell>, Error> {
         if cell.level_mask() != raw.level_mask {
             return Err(Error::InvalidData);
         }
-        if let Some((hash, depth)) = raw.hash
-            && (cell.hash() != hash || cell.depth() != depth)
-        {
-            return Err(Error::InvalidData);
+        if let Some((hashes, depths)) = raw.stored {
+            let (hashes, _) = hashes.as_chunks::<32>();
+            let (depths, _) = depths.as_chunks::<2>();
+            let levels = (0..=cell.level()).filter(|&l| mask_significant(raw.level_mask, l));
+            for (level, (hash, depth)) in levels.zip(hashes.iter().zip(depths)) {
+                if cell.hash_at(level) != *hash || cell.depth_at(level).to_be_bytes() != *depth {
+                    return Err(Error::InvalidData);
+                }
+            }
         }
         built[i] = Some(cell);
     }
@@ -286,7 +305,8 @@ const MAX_CELL_WHS: i32 = 64;
 /// cells, with an index and a CRC32C if asked.
 ///
 /// The cells are ordered as the node orders them, the smallest reference
-/// and offset widths are used, and no cell hashes are stored.
+/// and offset widths are used, and no cell hashes are stored. The root
+/// count must be positive and at most the number of distinct cells.
 pub fn serialize(roots: &[Cell], index: bool, crc: bool) -> Result<Vec<u8>, Error> {
     if roots.is_empty() {
         return Err(Error::InvalidData);
@@ -342,6 +362,10 @@ pub fn serialize(roots: &[Cell], index: bool, crc: bool) -> Result<Vec<u8>, Erro
         }
     }
     let n = list.len();
+    // The generic BoC header requires roots + absent <= cells.
+    if roots.len() > n {
+        return Err(Error::InvalidData);
+    }
 
     // Weights (`BagOfCells::reorder_cells`).
     for i in (0..n).rev() {
@@ -394,7 +418,7 @@ pub fn serialize(roots: &[Cell], index: bool, crc: bool) -> Result<Vec<u8>, Erro
 
     // Sizes.
     let mut size = 1usize;
-    while n.max(roots.len()) >= 1usize << (size * 8) {
+    while size <= 4 && n as u64 >= 1u64 << (size * 8) {
         size += 1;
     }
     if size > 4 {

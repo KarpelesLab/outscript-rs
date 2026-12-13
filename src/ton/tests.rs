@@ -470,6 +470,79 @@ mod with_alloc {
     }
 
     #[test]
+    fn boc_checks_every_stored_hash_and_depth() {
+        // A pruned branch with level mask 0b101. Its significant levels
+        // are 0, 1 and 3. The last is its representation hash and depth.
+        let mut data = vec![1, 5];
+        data.extend_from_slice(&[0x11; 32]);
+        data.extend_from_slice(&[0x22; 32]);
+        data.extend_from_slice(&[0, 7, 0, 9]);
+        let cell = Cell::new_exotic(&data, data.len() * 8, vec![]).unwrap();
+        let mut bytes = unhex("b5ee9c720101010100ae00b88c");
+        let first_hash = bytes.len();
+        bytes.extend_from_slice(&data[2..66]);
+        bytes.extend_from_slice(&cell.hash());
+        let first_depth = bytes.len();
+        bytes.extend_from_slice(&[0, 7, 0, 9, 0, 0]);
+        bytes.extend_from_slice(&data);
+        assert_eq!(Cell::from_boc(&bytes).unwrap(), cell);
+        for i in 0..3 {
+            for pos in [first_hash + 32 * i, first_depth + 2 * i] {
+                let mut bad = bytes.clone();
+                bad[pos] ^= 1;
+                assert_eq!(Cell::from_boc(&bad), Err(Error::InvalidData));
+            }
+        }
+    }
+
+    #[test]
+    fn boc_rejects_excessive_pruned_depth() {
+        use super::super::cell::MAX_DEPTH;
+
+        let mut data = [0u8; 36];
+        data[..2].copy_from_slice(&[1, 1]);
+        for depth in [MAX_DEPTH + 1, u16::MAX] {
+            data[34..].copy_from_slice(&depth.to_be_bytes());
+            assert_eq!(Cell::new_exotic(&data, 288, vec![]), Err(Error::TooLarge));
+            let mut bytes = unhex("b5ee9c72010101010026002848");
+            bytes.extend_from_slice(&data);
+            assert_eq!(Cell::from_boc(&bytes), Err(Error::TooLarge));
+        }
+        data[34..].copy_from_slice(&MAX_DEPTH.to_be_bytes());
+        let cell = Cell::new_exotic(&data, 288, vec![]).unwrap();
+        assert_eq!(cell.depth_at(0), MAX_DEPTH);
+        assert_eq!(Cell::new(&[], 0, vec![cell]), Err(Error::TooLarge));
+    }
+
+    #[test]
+    fn boc_cache_bits_and_shared_roots() {
+        // A parent with two references to the empty cell. Index entries
+        // are (4 << 1) and (6 << 1) | 1, marking only the child for caching.
+        let bytes = unhex("b5ee9c72a1010201000600080d020001010000");
+        let root = Cell::from_boc(&bytes).unwrap();
+        assert_eq!(root.refs(), &[Cell::empty(), Cell::empty()]);
+        for index in [11, 12] {
+            let mut bad = bytes.clone();
+            bad[index] ^= 1;
+            assert_eq!(Cell::from_boc(&bad), Err(Error::InvalidData));
+        }
+        // A root list entry also counts as a use of the referenced child.
+        let bytes = unhex("b5ee9c72a101020200050001060b0100010000");
+        let roots = boc::deserialize(&bytes).unwrap();
+        assert_eq!(roots[0].refs(), &[roots[1].clone()]);
+        for index in [false, true] {
+            for crc in [false, true] {
+                let encoded = boc::serialize(&roots, index, crc).unwrap();
+                assert_eq!(boc::deserialize(&encoded).unwrap(), roots);
+            }
+        }
+        assert_eq!(
+            boc::serialize(&[Cell::empty(), Cell::empty()], false, false),
+            Err(Error::InvalidData)
+        );
+    }
+
+    #[test]
     fn boc_rejects() {
         let good = b64("te6cckEBAgEADQABCDreaLEBAAgHW80VSW/75w==");
         assert!(Cell::from_boc(&good).is_ok());
