@@ -9,7 +9,7 @@ use crate::prelude::*;
 #[cfg(feature = "std")]
 use std::io::{self, Read};
 
-use crate::address::parse_bitcoin_based_address;
+use crate::address::decode_bitcoin_based_address;
 use crate::btcamount::BtcAmount;
 use crate::btcraw::{
     BCH_SIGHASH_FORKID, BCH_SIGHASH_UTXOS, PrevOut, RawTx, RawTxIn, RawTxOut, SIGHASH_UNIFIED,
@@ -279,7 +279,7 @@ impl BtcTx {
             let key = k.key.ok_or(Error::MissingKey)?;
 
             match k.scheme.as_str() {
-                "p2pk" | "p2puk" => {
+                "p2pk" | "p2puk" | "p2pkh" | "p2pukh" => {
                     let script_code = signer_pubkey_script(key, &k.scheme)?;
                     let digest = self.ecdsa_digest(
                         &mut cache,
@@ -290,27 +290,17 @@ impl BtcTx {
                     )?;
                     let mut sig: Vec<u8> = key.sign_ecdsa_der(&digest)?.into();
                     sig.push((sighash & 0xff) as u8);
-                    self.inputs[n].script = push_bytes(&sig);
-                }
-                "p2pkh" | "p2pukh" => {
-                    let script_code = signer_pubkey_script(key, &k.scheme)?;
-                    let digest = self.ecdsa_digest(
-                        &mut cache,
-                        n,
-                        &script_code,
-                        EcdsaSpend::Legacy,
-                        sighash,
-                    )?;
-                    let mut sig: Vec<u8> = key.sign_ecdsa_der(&digest)?.into();
-                    sig.push((sighash & 0xff) as u8);
-                    let pubkey = if k.scheme == "p2pkh" {
-                        signer_pubkey_script(key, "pubkey:comp")?
-                    } else {
-                        signer_pubkey_script(key, "pubkey:uncomp")?
-                    };
                     let mut script = push_bytes(&sig);
-                    script.extend_from_slice(&push_bytes(&pubkey));
+                    if matches!(k.scheme.as_str(), "p2pkh" | "p2pukh") {
+                        let format = if k.scheme == "p2pkh" {
+                            "pubkey:comp"
+                        } else {
+                            "pubkey:uncomp"
+                        };
+                        script.extend_from_slice(&push_bytes(&signer_pubkey_script(key, format)?));
+                    }
                     self.inputs[n].script = script;
+                    self.inputs[n].witnesses.clear();
                 }
                 "p2wpkh" | "p2sh:p2wpkh" => {
                     self.p2wpkh_sign(&mut cache, n, k, sighash)?;
@@ -614,6 +604,10 @@ impl BtcTx {
     }
 
     /// Adds an output for the given address, auto-detecting the network.
+    ///
+    /// Base58 versions `0x32` and `0x37` have different scripts on different
+    /// networks. For these addresses this returns [`Error::UnsupportedAddressVersion`].
+    /// Use [`Self::add_net_output`] with an explicit network to select the script.
     pub fn add_output(&mut self, address: &str, amount: u64) -> Result<(), Error> {
         self.add_net_output("auto", address, amount)
     }
@@ -663,18 +657,31 @@ impl BtcTx {
     }
 
     /// Adds an output for the given address parsed for `network`.
+    ///
+    /// With `"auto"`, ambiguous Base58 versions fail as in [`Self::add_output`].
+    /// Use `"litecoin"` or `"monacoin"` for `0x32`, and `"monacoin"` or
+    /// `"electraproto"` for `0x37`.
     pub fn add_net_output(
         &mut self,
         network: &str,
         address: &str,
         amount: u64,
     ) -> Result<(), Error> {
-        let addr = parse_bitcoin_based_address(network, address)?;
+        let addr = decode_bitcoin_based_address(network, address)?;
+        // The low-level auto decoder picks the P2SH interpretation in
+        // these cases. Paying a P2PKH recipient that way would lose funds.
+        if network == "auto" && addr.format == "p2sh" {
+            match addr.networks {
+                ["litecoin"] => return Err(Error::UnsupportedAddressVersion(0x32)),
+                ["monacoin"] => return Err(Error::UnsupportedAddressVersion(0x37)),
+                _ => {}
+            }
+        }
         let n = self.outputs.len();
         self.outputs.push(BtcTxOutput {
             amount: BtcAmount(amount),
             n,
-            script: addr.bytes().to_vec(),
+            script: addr.script.to_vec(),
         });
         Ok(())
     }
@@ -739,7 +746,8 @@ impl BtcTx {
     ///
     /// The encoding must be the canonical one: minimal CompactSize integers
     /// ([`Error::NonCanonical`]) and, for the segwit form, a flag byte of 1
-    /// ([`Error::InvalidData`]). Transactions over 4,000,000 bytes, more than
+    /// and at least one non-empty witness stack ([`Error::InvalidData`]).
+    /// Transactions over 4,000,000 bytes, more than
     /// the consensus weight limit allows, fail with [`Error::TooLarge`].
     pub fn from_bytes(buf: &[u8]) -> Result<BtcTx, Error> {
         let mut tx = BtcTx::default();
@@ -798,6 +806,9 @@ impl BtcTx {
                     ws.push(read_var_buf(r, &mut n)?);
                 }
                 inp.witnesses = ws;
+            }
+            if !self.has_witness() {
+                return Err(ReadError::Invalid);
             }
         }
         self.locktime = read_u32le(r, &mut n)?;
@@ -1159,7 +1170,7 @@ const READ_CHUNK: usize = 64 * 1024;
 enum ReadError {
     Eof,
     TooLarge,
-    /// The segwit flag byte is not 1.
+    /// The segwit flag byte is invalid or superfluous.
     Invalid,
     /// A CompactSize integer is not minimally encoded.
     NonCanonical,

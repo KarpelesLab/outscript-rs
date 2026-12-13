@@ -1743,6 +1743,58 @@ fn parse_fixture(witnesses: Vec<Vec<u8>>) -> BtcTx {
     }
 }
 
+#[test]
+fn output_payment_requires_network_for_conflicting_scripts() {
+    let key = SecpPrivateKey::from_bytes(&[1; 32]).unwrap();
+    let scripts = Script::new(key.public_key());
+    let pkh = scripts.generate("p2pkh").unwrap();
+    for (version, pkh_net, sh_net) in [
+        (0x32, "monacoin", "litecoin"),
+        (0x37, "electraproto", "monacoin"),
+    ] {
+        let address = scripts.address("p2pkh", &[pkh_net]).unwrap();
+        let mut tx = BtcTx::default();
+        let err = Err(Error::UnsupportedAddressVersion(version));
+        assert_eq!(tx.add_output(&address, 100), err);
+        assert_eq!(tx.add_net_output("auto", &address, 100), err);
+        assert!(tx.outputs.is_empty());
+        tx.add_net_output(pkh_net, &address, 100).unwrap();
+        tx.add_net_output(sh_net, &address, 100).unwrap();
+        assert_eq!(tx.outputs[0].script, pkh);
+        let auto = crate::decode_bitcoin_based_address("auto", &address).unwrap();
+        assert_eq!(auto.format, "p2sh");
+        assert_eq!(tx.outputs[1].script, auto.script.as_ref());
+    }
+    // Versions shared across networks with identical scripts are fine.
+    let mut tx = BtcTx::default();
+    let address = scripts.address("p2pkh", &["bitcoin"]).unwrap();
+    tx.add_output(&address, 100).unwrap();
+    assert_eq!(tx.outputs[0].script, pkh);
+}
+
+#[test]
+fn legacy_signing_replaces_witnesses() {
+    let key = SecpPrivateKey::from_bytes(&[2; 32]).unwrap();
+    for scheme in ["p2pk", "p2puk", "p2pkh", "p2pukh"] {
+        let mut tx = parse_fixture(vec![vec![1]]);
+        tx.sign(&[BtcTxSign::new(&key, scheme)]).unwrap();
+        assert!(!tx.has_witness());
+        assert!(!tx.inputs[0].script.is_empty());
+    }
+}
+
+#[test]
+fn reject_superfluous_witness_marker() {
+    // A stack with one empty element counts as a witness.
+    let mut raw = parse_fixture(vec![vec![]]).bytes();
+    assert_eq!(BtcTx::from_bytes(&raw).unwrap().bytes(), raw);
+    // Delete the item count, leaving the empty element's length as count 0.
+    assert_eq!(raw.remove(raw.len() - 6), 1);
+    assert_eq!(BtcTx::from_bytes(&raw).unwrap_err(), Error::InvalidData);
+    #[cfg(feature = "std")]
+    assert!(BtcTx::default().read_from(&mut &raw[..]).is_err());
+}
+
 /// The segwit flag byte must be exactly 1.
 #[test]
 fn parse_requires_segwit_flag_one() {
