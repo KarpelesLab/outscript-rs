@@ -515,7 +515,7 @@ pub use cardanotx::{
 #[cfg(all(feature = "alloc", feature = "cardano"))]
 pub use cardanotx::{CardanoPoolMetadata, CardanoPoolParams, CardanoRelay};
 #[cfg(all(feature = "alloc", feature = "evm"))]
-pub use evmabi::{AbiBuffer, AbiValue, evm_call};
+pub use evmabi::{AbiBuffer, AbiValue, decode_abi, decode_evm_call, evm_call};
 #[cfg(feature = "evm")]
 pub use evmraw::EvmAuthorization;
 #[cfg(all(feature = "alloc", feature = "evm"))]

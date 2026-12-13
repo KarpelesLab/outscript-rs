@@ -20,7 +20,7 @@ use crate::script::{ALL_FORMATS, Script};
 /// `Serialize` and `Deserialize`. Deserialization decodes the hex script
 /// to populate [`Out::bytes`]. It takes the format and flags as supplied
 /// without checking whether they match that script.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct Out {
     /// Format name, e.g. "p2pkh", "p2sh", "eth".

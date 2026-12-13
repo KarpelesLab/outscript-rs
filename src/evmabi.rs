@@ -2,7 +2,8 @@
 //!
 //! The fixed-size helpers ([`function_selector`], [`address_word`],
 //! [`uint_word`], [`erc20_transfer_calldata`]) never allocate; the dynamic
-//! `AbiBuffer` encoder needs `alloc`. Integers wider than 64 bits are
+//! `AbiBuffer` encoder and the `decode_abi` and `decode_evm_call` decoders
+//! need `alloc`. Integers wider than 64 bits are
 //! [`crate::U256`] (`uint256`) and [`crate::I256`] (`int256`).
 
 pub use crate::Error;
@@ -17,6 +18,11 @@ use purecrypto::hash::{Digest, Keccak256};
 
 #[cfg(feature = "alloc")]
 use crate::out::Out;
+
+#[cfg(feature = "alloc")]
+mod decode;
+#[cfg(feature = "alloc")]
+pub use decode::{decode_abi, decode_evm_call};
 
 /// Returns the 4-byte function selector for a signature such as
 /// `"transfer(address,uint256)"`: the first 4 bytes of its keccak-256 hash.
@@ -110,6 +116,7 @@ enum AbiType {
     Bool,
     Address,
     Bytes,
+    String,
     FixedBytes(usize),
     Array(Box<Self>, Option<usize>),
     Tuple(Vec<Self>),
@@ -117,6 +124,12 @@ enum AbiType {
 
 #[cfg(feature = "alloc")]
 impl AbiType {
+    fn signature(abi: &str) -> Result<Vec<Self>, Error> {
+        let (_, args) = abi.split_once('(').ok_or(Error::InvalidAbiSignature)?;
+        let inner = args.strip_suffix(')').ok_or(Error::InvalidAbiSignature)?;
+        Self::parse_list(inner, 0)
+    }
+
     fn parse(t: &str, depth: usize) -> Result<Self, Error> {
         if t.is_empty() || depth > MAX_DEPTH {
             return Err(Error::InvalidAbiSignature);
@@ -140,7 +153,8 @@ impl AbiType {
         match t {
             "bool" => Ok(Self::Bool),
             "address" => Ok(Self::Address),
-            "bytes" | "string" => Ok(Self::Bytes),
+            "bytes" => Ok(Self::Bytes),
+            "string" => Ok(Self::String),
             _ => {
                 let signed = t.starts_with("int");
                 if let Some(bits) = int_bits(t, if signed { "int" } else { "uint" }) {
@@ -185,7 +199,7 @@ impl AbiType {
 
     fn is_dynamic(&self) -> bool {
         match self {
-            Self::Bytes | Self::Array(_, None) => true,
+            Self::Bytes | Self::String | Self::Array(_, None) => true,
             Self::Array(element, Some(_)) => element.is_dynamic(),
             Self::Tuple(fields) => fields.iter().any(Self::is_dynamic),
             _ => false,
@@ -194,8 +208,8 @@ impl AbiType {
 }
 
 #[cfg(feature = "alloc")]
-/// A value that can be ABI-encoded.
-#[derive(Debug, Clone)]
+/// A value for ABI encoding and decoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AbiValue {
     /// Unsigned integer of up to 256 bits.
@@ -208,7 +222,7 @@ pub enum AbiValue {
     Uint64(u64),
     /// Boolean.
     Bool(bool),
-    /// A byte string, including fixed-size `bytesN` when a type is given.
+    /// A byte string, including `bytesN` and 20-byte `address` values.
     Bytes(Vec<u8>),
     /// UTF-8 string.
     Str(String),
@@ -304,9 +318,7 @@ impl AbiBuffer {
     /// `transfer(address,uint256)`. Write tuples in canonical form, as in
     /// `batch((address,uint256)[],bool)`. See [`Self::encode_types`].
     pub fn encode_abi(&mut self, abi: &str, params: &[AbiValue]) -> Result<(), Error> {
-        let (_, args) = abi.split_once('(').ok_or(Error::InvalidAbiSignature)?;
-        let inner = args.strip_suffix(')').ok_or(Error::InvalidAbiSignature)?;
-        self.append_fields(&AbiType::parse_list(inner, 0)?, params)
+        self.append_fields(&AbiType::signature(abi)?, params)
     }
 
     /// Encodes parameters according to explicit ABI type strings.
@@ -345,7 +357,7 @@ impl AbiBuffer {
         match (t, p) {
             (AbiType::Bool, AbiValue::Bool(b)) => self.append_uint(U256::from(*b)),
             (AbiType::Address, _) => self.append_address_any(p)?,
-            (AbiType::Bytes, _) => self.append_buffer_any(p)?,
+            (AbiType::Bytes | AbiType::String, _) => self.append_buffer_any(p)?,
             (AbiType::Integer { bits, signed }, _) => self.append_int_any(p, *bits, *signed)?,
             (AbiType::FixedBytes(n), _) => self.append_fixed_bytes_any(p, *n)?,
             (AbiType::Array(element, len), AbiValue::Array(items)) => {
@@ -734,6 +746,8 @@ mod tests {
             want.extend_from_slice(&word);
         }
         assert_eq!(evm_call("g(uint[][],string[])", &args).unwrap(), want);
+        let decoded = decode_evm_call("g(uint[][],string[])", &want).unwrap();
+        assert_eq!(evm_call("g(uint256[][],string[])", &decoded).unwrap(), want);
         let mut buf = AbiBuffer::default();
         buf.encode_auto(&args).unwrap();
         assert_eq!(buf.call("g(uint256[][],string[])"), want);
@@ -766,11 +780,17 @@ mod tests {
             &call[..4],
             &function_selector("f((uint256,bool)[2],(bytes,bool),bytes[2])")
         );
-        assert_eq!(&call[4..], want.concat());
+        let want = want.concat();
+        let types = ["(uint,bool)[2]", "(bytes,bool)", "bytes[2]"];
+        assert_eq!(&call[4..], want);
+        let decoded = decode_abi(&types, &want).unwrap();
+        assert_eq!(
+            evm_call("f((uint,bool)[2],(bytes,bool),bytes[2])", &decoded).unwrap(),
+            call
+        );
         let mut buf = AbiBuffer::default();
-        buf.encode_types(&["(uint,bool)[2]", "(bytes,bool)", "bytes[2]"], &args)
-            .unwrap();
-        assert_eq!(buf.bytes(), want.concat());
+        buf.encode_types(&types, &args).unwrap();
+        assert_eq!(buf.bytes(), want);
     }
 
     #[cfg(feature = "alloc")]
