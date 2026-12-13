@@ -466,6 +466,156 @@ fn seed2() -> [u8; 32] {
     [0x17; 32]
 }
 
+#[test]
+fn v0_resolved_tables_compile_and_sign() {
+    let payer = SolanaKey(public_from_seed(&seed()));
+    let authority = SolanaKey(public_from_seed(&seed2()));
+    let nonce = key(1);
+    let program = key(2);
+    let tables = [
+        SolanaAddressLookupTable {
+            account_key: key(8),
+            addresses: &[
+                key(4),
+                key(5),
+                key(3),
+                key(3),
+                payer,
+                program,
+                nonce,
+                authority,
+                system_program(),
+            ],
+        },
+        SolanaAddressLookupTable {
+            account_key: key(9),
+            addresses: &[key(5), key(3), recent_blockhashes_sysvar(), key(6)],
+        },
+        SolanaAddressLookupTable {
+            account_key: key(10),
+            addresses: &[key(6), key(7)],
+        },
+    ];
+    let account = |pubkey, is_writable| SolanaAccountMeta {
+        pubkey,
+        is_signer: false,
+        is_writable,
+    };
+    let instructions = [
+        advance_nonce_instruction(nonce, authority),
+        SolanaInstruction {
+            program_id: program,
+            accounts: vec![
+                account(key(6), true),
+                account(key(5), false),
+                account(key(4), true),
+                account(key(3), false),
+                account(system_program(), false),
+            ],
+            data: vec![1],
+        },
+        // Promotes key(3) to writable across all instructions.
+        transfer_instruction(payer, key(3), 1),
+    ];
+    let mut tx = new_solana_tx_v0_with_tables(payer, key(11), &tables, &instructions).unwrap();
+    let message = tx.message_v0.as_ref().unwrap();
+    assert_eq!(
+        message.account_keys,
+        [payer, authority, nonce, system_program(), program]
+    );
+    assert_eq!(message.header.num_required_signatures, 2);
+    assert_eq!(message.header.num_readonly_signed, 1);
+    assert_eq!(message.header.num_readonly_unsigned, 2);
+    let lookups = &message.address_table_lookups;
+    assert_eq!(lookups.len(), 2);
+    assert_eq!(lookups[0].account_key, key(8));
+    assert_eq!(lookups[0].writable_indexes, [2, 0]);
+    assert_eq!(lookups[0].readonly_indexes, [1]);
+    assert_eq!(lookups[1].account_key, key(9));
+    assert_eq!(lookups[1].writable_indexes, [3]);
+    assert_eq!(lookups[1].readonly_indexes, [2]);
+    // All writable keys (3, 4, 6) precede the read-only keys (5, sysvar).
+    let ix = &message.instructions;
+    assert_eq!(ix[0].program_id_index, 3);
+    assert_eq!(ix[0].account_indices, [2, 9, 1]);
+    assert_eq!(ix[1].program_id_index, 4);
+    assert_eq!(ix[1].account_indices, [7, 8, 6, 5, 3]);
+    assert_eq!(ix[2].account_indices, [0, 5]);
+    tx.sign(&[seed(), seed2()]).unwrap();
+    let wire = tx.to_bytes().unwrap();
+    let parsed = SolanaTx::from_bytes(&wire).unwrap();
+    parsed.verify().unwrap();
+    assert_eq!(parsed.to_bytes().unwrap(), wire);
+}
+
+#[test]
+fn v0_resolved_table_index_limits() {
+    let addresses: Vec<_> = (0..=255).map(key).collect();
+    let table = SolanaAddressLookupTable {
+        account_key: key(9),
+        addresses: &addresses,
+    };
+    let payer = key(1);
+    let mut ix = SolanaInstruction {
+        program_id: key(0),
+        accounts: addresses[2..]
+            .iter()
+            .map(|&pubkey| SolanaAccountMeta {
+                pubkey,
+                is_signer: false,
+                is_writable: false,
+            })
+            .collect(),
+        data: vec![],
+    };
+    let tx =
+        new_solana_tx_v0_with_tables(payer, key(8), &[table], core::slice::from_ref(&ix)).unwrap();
+    let message = tx.message_v0.unwrap();
+    assert_eq!(message.account_keys, [payer, key(0)]);
+    assert_eq!(
+        message.address_table_lookups[0].readonly_indexes.last(),
+        Some(&255)
+    );
+    assert_eq!(message.instructions[0].account_indices.last(), Some(&255));
+    ix.accounts.push(SolanaAccountMeta {
+        pubkey: SolanaKey(public_from_seed(&seed())),
+        is_signer: false,
+        is_writable: true,
+    });
+    assert_eq!(
+        new_solana_tx_v0_with_tables(payer, key(8), &[table], &[ix]).err(),
+        Some(Error::TooLarge)
+    );
+    let oversized = SolanaAddressLookupTable {
+        addresses: &[payer; 257],
+        ..table
+    };
+    assert_eq!(
+        new_solana_tx_v0_with_tables(payer, key(8), &[oversized], &[]).err(),
+        Some(Error::TooLarge)
+    );
+    assert_eq!(
+        new_solana_tx_v0_with_tables(payer, key(8), &[table, table], &[]).err(),
+        Some(Error::DuplicateKey)
+    );
+}
+
+#[test]
+fn v0_resolved_tables_validate_instructions() {
+    let payer = key(1);
+    let mut ix = transfer_instruction(payer, key(2), 10);
+    assert_eq!(
+        new_solana_tx_v0_with_tables(system_program(), key(8), &[], core::slice::from_ref(&ix))
+            .err(),
+        Some(Error::IndexOutOfRange)
+    );
+    ix.data = vec![0; 65536];
+    assert_eq!(
+        new_solana_tx_v0_with_tables(payer, key(8), &[], &[ix]).err(),
+        Some(Error::TooLarge)
+    );
+}
+
 /// A second signature cannot give a transaction an id while the payer's
 /// slot is empty, including after serialization as 64 zero bytes.
 #[test]

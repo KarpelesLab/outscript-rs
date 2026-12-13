@@ -1,7 +1,7 @@
 //! Solana instructions, messages and transactions (legacy, v0 and v1). Port of
 //! `solanatx.go` and `solana_instructions.go`, plus the SIMD-0385 v1 format.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 
@@ -242,7 +242,16 @@ pub struct SolanaMessage {
     pub instructions: Vec<SolanaCompiledInstruction>,
 }
 
-/// An address lookup table reference (v0).
+/// A resolved address lookup table for [`new_solana_tx_v0_with_tables`].
+#[derive(Debug, Clone, Copy)]
+pub struct SolanaAddressLookupTable<'a> {
+    /// The lookup table account.
+    pub account_key: SolanaKey,
+    /// Active addresses in on-chain order, starting at index zero (at most 256).
+    pub addresses: &'a [SolanaKey],
+}
+
+/// An address lookup table reference as encoded in a v0 message.
 #[derive(Debug, Clone, Default)]
 pub struct SolanaAddressTableLookup {
     /// The lookup table account.
@@ -444,7 +453,7 @@ pub struct SolanaMessageV1 {
 /// `message_v0`, which takes precedence over the legacy `message`.
 ///
 /// Non-exhaustive: construct one with [`new_solana_tx`], [`new_solana_tx_v0`],
-/// [`new_solana_tx_v1`] or [`SolanaTx::from_bytes`].
+/// [`new_solana_tx_v0_with_tables`], [`new_solana_tx_v1`] or [`SolanaTx::from_bytes`].
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct SolanaTx {
@@ -459,81 +468,127 @@ pub struct SolanaTx {
     pub message_v1: Option<SolanaMessageV1>,
 }
 
+#[derive(Default)]
 struct AccountInfo {
-    key: SolanaKey,
     is_signer: bool,
     is_writable: bool,
+    must_be_static: bool,
 }
 
-/// Result of account compilation: ordered keys, key->index map, message header.
-type CompiledAccounts = (Vec<SolanaKey>, BTreeMap<SolanaKey, u8>, SolanaMessageHeader);
+#[derive(Default)]
+struct LoadedAccounts {
+    writable: Vec<SolanaKey>,
+    readonly: Vec<SolanaKey>,
+    lookups: Vec<SolanaAddressTableLookup>,
+}
 
-fn compile_accounts(
+fn extract_lookups(
+    seen: &mut BTreeMap<SolanaKey, AccountInfo>,
+    tables: &[SolanaAddressLookupTable<'_>],
+) -> Result<LoadedAccounts, Error> {
+    let mut loaded = LoadedAccounts::default();
+    let mut table_keys = BTreeSet::new();
+    for table in tables {
+        if table.addresses.len() > 256 {
+            return Err(Error::TooLarge);
+        }
+        if !table_keys.insert(table.account_key) {
+            return Err(Error::DuplicateKey);
+        }
+        let mut lookup = SolanaAddressTableLookup {
+            account_key: table.account_key,
+            ..Default::default()
+        };
+        // As in the Solana Rust SDK, visit keys in public key order. Removing
+        // a match makes the first table containing that address win.
+        seen.retain(|key, info| {
+            if info.is_signer || info.must_be_static {
+                return true;
+            }
+            let Some(i) = table.addresses.iter().position(|address| address == key) else {
+                return true;
+            };
+            if info.is_writable {
+                lookup.writable_indexes.push(i as u8);
+                loaded.writable.push(*key);
+            } else {
+                lookup.readonly_indexes.push(i as u8);
+                loaded.readonly.push(*key);
+            }
+            false
+        });
+        if !lookup.writable_indexes.is_empty() || !lookup.readonly_indexes.is_empty() {
+            loaded.lookups.push(lookup);
+        }
+    }
+    Ok(loaded)
+}
+
+// With no tables the v0 message also contains all the fields needed by
+// legacy and v1 transactions.
+fn compile_message(
     fee_payer: SolanaKey,
+    recent_blockhash: SolanaKey,
     instructions: &[SolanaInstruction],
-) -> Result<CompiledAccounts, Error> {
+    tables: &[SolanaAddressLookupTable<'_>],
+) -> Result<SolanaMessageV0, Error> {
     let mut seen: BTreeMap<SolanaKey, AccountInfo> = BTreeMap::new();
     seen.insert(
         fee_payer,
         AccountInfo {
-            key: fee_payer,
             is_signer: true,
             is_writable: true,
+            must_be_static: true,
         },
     );
     for ix in instructions {
         for acc in &ix.accounts {
-            if let Some(info) = seen.get_mut(&acc.pubkey) {
-                info.is_signer |= acc.is_signer;
-                info.is_writable |= acc.is_writable;
-            } else {
-                seen.insert(
-                    acc.pubkey,
-                    AccountInfo {
-                        key: acc.pubkey,
-                        is_signer: acc.is_signer,
-                        is_writable: acc.is_writable,
-                    },
-                );
-            }
+            let info = seen.entry(acc.pubkey).or_default();
+            info.is_signer |= acc.is_signer;
+            info.is_writable |= acc.is_writable;
         }
-        seen.entry(ix.program_id).or_insert(AccountInfo {
-            key: ix.program_id,
-            is_signer: false,
-            is_writable: false,
-        });
+        seen.entry(ix.program_id).or_default().must_be_static = true;
     }
+    // Instruction indices cover static and loaded keys together.
+    if seen.len() > 256 {
+        return Err(Error::TooLarge);
+    }
+    // The runtime identifies a durable nonce before loading the tables.
+    if let Some(first) = instructions.first()
+        && first.program_id == system_program()
+        && first.data.starts_with(&4u32.to_le_bytes())
+        && let Some(nonce) = first.accounts.first()
+    {
+        seen.entry(nonce.pubkey).or_default().must_be_static = true;
+    }
+    let loaded = extract_lookups(&mut seen, tables)?;
 
     let (mut sw, mut sr, mut nw, mut nr) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for info in seen.values() {
-        if info.key == fee_payer {
+    for (&key, info) in &seen {
+        if key == fee_payer {
             continue;
         }
         match (info.is_signer, info.is_writable) {
-            (true, true) => sw.push(info.key),
-            (true, false) => sr.push(info.key),
-            (false, true) => nw.push(info.key),
-            (false, false) => nr.push(info.key),
+            (true, true) => sw.push(key),
+            (true, false) => sr.push(key),
+            (false, true) => nw.push(key),
+            (false, false) => nr.push(key),
         }
     }
-    let by_key = |v: &mut Vec<SolanaKey>| v.sort_by_key(|a| a.0);
-    by_key(&mut sw);
-    by_key(&mut sr);
-    by_key(&mut nw);
-    by_key(&mut nr);
-
-    let mut all = Vec::with_capacity(seen.len());
-    all.push(fee_payer);
-    all.extend_from_slice(&sw);
-    all.extend_from_slice(&sr);
-    all.extend_from_slice(&nw);
-    all.extend_from_slice(&nr);
-    if all.len() > 256 {
-        return Err(Error::TooLarge);
-    }
+    let mut account_keys = Vec::with_capacity(seen.len());
+    account_keys.push(fee_payer);
+    account_keys.extend_from_slice(&sw);
+    account_keys.extend_from_slice(&sr);
+    account_keys.extend_from_slice(&nw);
+    account_keys.extend_from_slice(&nr);
 
     let mut index = BTreeMap::new();
-    for (i, k) in all.iter().enumerate() {
+    for (i, k) in account_keys
+        .iter()
+        .chain(&loaded.writable)
+        .chain(&loaded.readonly)
+        .enumerate()
+    {
         index.insert(*k, i as u8);
     }
     // With 256 accounts all of them may be signers, which the one-byte count
@@ -544,7 +599,13 @@ fn compile_accounts(
         num_readonly_signed: count(sr.len())?,
         num_readonly_unsigned: count(nr.len())?,
     };
-    Ok((all, index, header))
+    Ok(SolanaMessageV0 {
+        header,
+        account_keys,
+        recent_blockhash,
+        instructions: compile_instructions(instructions, &index),
+        address_table_lookups: loaded.lookups,
+    })
 }
 
 fn compile_instructions(
@@ -567,44 +628,98 @@ pub fn new_solana_tx(
     recent_blockhash: SolanaKey,
     instructions: &[SolanaInstruction],
 ) -> Result<SolanaTx, Error> {
-    let (account_keys, index, header) = compile_accounts(fee_payer, instructions)?;
-    let compiled = compile_instructions(instructions, &index);
-    let num_signers = header.num_required_signatures as usize;
+    let compiled = compile_message(fee_payer, recent_blockhash, instructions, &[])?;
+    let num_signers = compiled.header.num_required_signatures as usize;
     Ok(SolanaTx {
         signatures: vec![Vec::new(); num_signers],
         message: SolanaMessage {
-            header,
-            account_keys,
+            header: compiled.header,
+            account_keys: compiled.account_keys,
             recent_blockhash,
-            instructions: compiled,
+            instructions: compiled.instructions,
         },
         message_v0: None,
         message_v1: None,
     })
 }
 
-/// Compiles instructions into a v0 versioned transaction.
+/// Compiles all instruction accounts as static keys and appends the supplied
+/// v0 lookup descriptors verbatim. The descriptors contain only indices, so
+/// instructions cannot refer to the loaded addresses through this constructor.
+/// Use [`new_solana_tx_v0_with_tables`] to compress matching accounts.
 pub fn new_solana_tx_v0(
     fee_payer: SolanaKey,
     recent_blockhash: SolanaKey,
     lookups: Vec<SolanaAddressTableLookup>,
     instructions: &[SolanaInstruction],
 ) -> Result<SolanaTx, Error> {
-    let (account_keys, index, header) = compile_accounts(fee_payer, instructions)?;
-    let compiled = compile_instructions(instructions, &index);
-    let num_signers = header.num_required_signatures as usize;
-    Ok(SolanaTx {
-        signatures: vec![Vec::new(); num_signers],
-        message: SolanaMessage::default(),
-        message_v0: Some(SolanaMessageV0 {
-            header,
-            account_keys,
-            recent_blockhash,
-            instructions: compiled,
-            address_table_lookups: lookups,
-        }),
-        message_v1: None,
-    })
+    let mut message = compile_message(fee_payer, recent_blockhash, instructions, &[])?;
+    message.address_table_lookups = lookups;
+    Ok(unsigned_v0(message))
+}
+
+/// Compiles a v0 transaction using caller-supplied address lookup tables.
+///
+/// Signers, invoked programs and the durable nonce account stay static.
+/// Other accounts use their first matching index in the first matching table.
+/// Unused tables are omitted. Instruction indices address the static keys,
+/// then all loaded writable keys, then all loaded read-only keys.
+///
+/// Check each table's active addresses before signing. The message identifies
+/// loaded addresses by table account and index. Repeating a table account gives
+/// [`Error::DuplicateKey`]. A table or the combined account list exceeding 256
+/// keys, or an instruction count or length exceeding compact-u16, gives
+/// [`Error::TooLarge`]. Invoking the fee payer as a program gives
+/// [`Error::IndexOutOfRange`]. Check the final wire size separately.
+///
+/// ```
+/// use outscript::solana::*;
+/// let payer = SolanaKey([1; 32]);
+/// let recipient = SolanaKey([2; 32]);
+/// let blockhash = SolanaKey([3; 32]);
+/// let table = SolanaAddressLookupTable {
+///     account_key: SolanaKey([4; 32]),
+///     addresses: &[SolanaKey([5; 32]), recipient],
+/// };
+/// let ix = transfer_instruction(payer, recipient, 100);
+/// let tx = new_solana_tx_v0_with_tables(payer, blockhash, &[table], &[ix])?;
+/// let message = tx.message_v0.unwrap();
+/// assert_eq!(message.account_keys, [payer, system_program()]);
+/// assert_eq!(message.address_table_lookups[0].writable_indexes, [1]);
+/// assert_eq!(message.instructions[0].account_indices, [0, 2]);
+/// # Ok::<(), Error>(())
+/// ```
+pub fn new_solana_tx_v0_with_tables(
+    fee_payer: SolanaKey,
+    recent_blockhash: SolanaKey,
+    tables: &[SolanaAddressLookupTable<'_>],
+    instructions: &[SolanaInstruction],
+) -> Result<SolanaTx, Error> {
+    if instructions.len() > u16::MAX as usize {
+        return Err(Error::TooLarge);
+    }
+    for ix in instructions {
+        if ix.program_id == fee_payer {
+            return Err(Error::IndexOutOfRange);
+        }
+        if ix.accounts.len() > u16::MAX as usize || ix.data.len() > u16::MAX as usize {
+            return Err(Error::TooLarge);
+        }
+    }
+    Ok(unsigned_v0(compile_message(
+        fee_payer,
+        recent_blockhash,
+        instructions,
+        tables,
+    )?))
+}
+
+fn unsigned_v0(message: SolanaMessageV0) -> SolanaTx {
+    SolanaTx {
+        signatures: vec![Vec::new(); message.header.num_required_signatures as usize],
+        message_v0: Some(message),
+        ..Default::default()
+    }
 }
 
 /// Compiles instructions into a v1 transaction (SIMD-0385) with the given fee
@@ -616,17 +731,16 @@ pub fn new_solana_tx_v1(
     config: SolanaTxConfig,
     instructions: &[SolanaInstruction],
 ) -> Result<SolanaTx, Error> {
-    let (account_keys, index, header) = compile_accounts(fee_payer, instructions)?;
-    let compiled = compile_instructions(instructions, &index);
+    let compiled = compile_message(fee_payer, recent_blockhash, instructions, &[])?;
     let message = SolanaMessageV1 {
-        header,
+        header: compiled.header,
         config,
         recent_blockhash,
-        account_keys,
-        instructions: compiled,
+        account_keys: compiled.account_keys,
+        instructions: compiled.instructions,
     };
     message.validate()?;
-    let num_signers = header.num_required_signatures as usize;
+    let num_signers = message.header.num_required_signatures as usize;
     Ok(SolanaTx {
         signatures: vec![Vec::new(); num_signers],
         message: SolanaMessage::default(),
