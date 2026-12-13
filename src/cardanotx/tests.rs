@@ -155,6 +155,30 @@ fn input_and_asset_bounds_round_trip() {
 }
 
 #[test]
+fn checked_output_extras_bound_indices_before_allocation() {
+    let tx = CardanoTx::new(
+        vec![CardanoInput::new([0x11; 32], 0)],
+        vec![CardanoOutput::new([0x61; 29], 1_000_000)],
+        170_000,
+    );
+    let extra = CardanoOutputExtra {
+        datum: Some(CardanoDatum::Hash([1; 32])),
+        ..Default::default()
+    };
+    for index in [1, usize::MAX] {
+        assert_eq!(
+            tx.clone().try_with_output_extra(index, extra.clone()).err(),
+            Some(Error::InvalidData)
+        );
+    }
+    let checked = tx.clone().try_with_output_extra(0, extra.clone()).unwrap();
+    assert_eq!(
+        checked.to_bytes(),
+        tx.with_output_extra(0, extra).to_bytes()
+    );
+}
+
+#[test]
 fn signing_failure_preserves_existing_witnesses() {
     struct FailingSigner;
     impl CardanoSigner for FailingSigner {

@@ -683,23 +683,43 @@ impl ProgrammableTransaction {
         Ok(())
     }
 
-    /// Adds an input, returning its argument. Panics past 65536 inputs.
-    pub fn input(&mut self, input: Input) -> Argument {
-        let i = u16::try_from(self.inputs.len()).expect("at most 65536 inputs");
+    /// Adds an input, returning [`Error::TooLarge`] if its index would exceed
+    /// `u16::MAX`. The transaction is unchanged on error.
+    pub fn try_input(&mut self, input: Input) -> Result<Argument, Error> {
+        let i = u16::try_from(self.inputs.len()).map_err(|_| Error::TooLarge)?;
         self.inputs.push(input);
-        Argument::Input(i)
+        Ok(Argument::Input(i))
     }
 
-    /// Adds a pure input holding the BCS of `value`.
+    /// Adds an input, returning its argument. Panics past 65536 inputs.
+    /// Use [`Self::try_input`] to handle the error.
+    pub fn input(&mut self, input: Input) -> Argument {
+        self.try_input(input).expect("at most 65536 inputs")
+    }
+
+    /// Adds a pure input with the index check of [`Self::try_input`].
+    pub fn try_pure<T: Bcs>(&mut self, value: &T) -> Result<Argument, Error> {
+        self.try_input(Input::pure(value))
+    }
+
+    /// Adds a pure input holding the BCS of `value`. Panics past 65536 inputs.
+    /// Use [`Self::try_pure`] to handle the error.
     pub fn pure<T: Bcs>(&mut self, value: &T) -> Argument {
         self.input(Input::pure(value))
     }
 
-    /// Adds a command, returning its result. Panics past 65536 commands.
-    pub fn command(&mut self, command: Command) -> Argument {
-        let i = u16::try_from(self.commands.len()).expect("at most 65536 commands");
+    /// Adds a command, returning [`Error::TooLarge`] if its index would exceed
+    /// `u16::MAX`. The transaction is unchanged on error.
+    pub fn try_command(&mut self, command: Command) -> Result<Argument, Error> {
+        let i = u16::try_from(self.commands.len()).map_err(|_| Error::TooLarge)?;
         self.commands.push(command);
-        Argument::Result(i)
+        Ok(Argument::Result(i))
+    }
+
+    /// Adds a command, returning its result. Panics past 65536 commands.
+    /// Use [`Self::try_command`] to handle the error.
+    pub fn command(&mut self, command: Command) -> Argument {
+        self.try_command(command).expect("at most 65536 commands")
     }
 
     /// Sends `amount` MIST of SUI out of the gas coin, as the Sui wallets
@@ -709,9 +729,22 @@ impl ProgrammableTransaction {
         Self::pay_sui(&[(recipient, amount)])
     }
 
+    /// [`Self::pay_sui`] with a checked payment count. Each payment consumes
+    /// two input indices. Empty lists give [`Error::InvalidData`] and more
+    /// than 32768 payments give [`Error::TooLarge`]. Network limits can be lower.
+    pub fn try_pay_sui(payments: &[(Address, u64)]) -> Result<Self, Error> {
+        if payments.is_empty() {
+            return Err(Error::InvalidData);
+        }
+        if payments.len() > 32768 {
+            return Err(Error::TooLarge);
+        }
+        Ok(Self::pay_sui(payments))
+    }
+
     /// Sends SUI to several recipients out of the gas coin: one
     /// `SplitCoins` with every amount, then a `TransferObjects` per
-    /// recipient. Supply at least one payment.
+    /// recipient. Supply at least one payment or use [`Self::try_pay_sui`].
     ///
     /// # Panics
     /// More than 32768 payments would overflow the two input indices per payment.
@@ -735,8 +768,22 @@ impl ProgrammableTransaction {
         ptb
     }
 
+    /// [`Self::transfer_objects`] with a checked object count. Empty lists
+    /// give [`Error::InvalidData`] and more than 65535 objects give
+    /// [`Error::TooLarge`]. Network limits can be lower.
+    pub fn try_transfer_objects(objects: &[ObjectRef], recipient: Address) -> Result<Self, Error> {
+        if objects.is_empty() {
+            return Err(Error::InvalidData);
+        }
+        if objects.len() > usize::from(u16::MAX) {
+            return Err(Error::TooLarge);
+        }
+        Ok(Self::transfer_objects(objects, recipient))
+    }
+
     /// Sends owned objects (whole coins, or any object with `store`) to
-    /// `recipient`: one `TransferObjects`. Supply at least one object.
+    /// `recipient`: one `TransferObjects`. Supply at least one object or use
+    /// [`Self::try_transfer_objects`].
     ///
     /// # Panics
     /// More than 65535 objects leave no input index for the recipient.

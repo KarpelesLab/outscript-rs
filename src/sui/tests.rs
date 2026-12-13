@@ -397,6 +397,52 @@ mod transactions {
     }
 
     #[test]
+    fn checked_builders_bound_indices_before_assembly() {
+        let recipient = Address::from_u8(7);
+        let object = ObjectRef::new(Address::from_u8(5), 42, Digest([8; 32]));
+        assert_eq!(
+            ProgrammableTransaction::try_pay_sui(&[]),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(
+            ProgrammableTransaction::try_transfer_objects(&[], recipient),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(
+            ProgrammableTransaction::try_pay_sui(&vec![(recipient, 1); 32769]),
+            Err(Error::TooLarge)
+        );
+        assert_eq!(
+            ProgrammableTransaction::try_transfer_objects(&vec![object; 65536], recipient),
+            Err(Error::TooLarge)
+        );
+        assert_eq!(
+            ProgrammableTransaction::try_transfer_objects(&[object], recipient).unwrap(),
+            ProgrammableTransaction::transfer_objects(&[object], recipient)
+        );
+        let mut ptb = ProgrammableTransaction::new();
+        let input = Input::Pure(vec![]);
+        ptb.inputs.resize(65535, input.clone());
+        assert_eq!(ptb.try_input(input.clone()), Ok(Argument::Input(u16::MAX)));
+        assert_eq!(ptb.try_input(input), Err(Error::TooLarge));
+        assert_eq!(ptb.try_pure(&1u64), Err(Error::TooLarge));
+        assert_eq!(ptb.inputs.len(), 65536);
+        drop(ptb);
+        let mut ptb = ProgrammableTransaction::new();
+        let command = Command::MakeMoveVec {
+            type_tag: Some(TypeTag::U8),
+            elements: vec![],
+        };
+        ptb.commands.resize(65535, command.clone());
+        assert_eq!(
+            ptb.try_command(command.clone()),
+            Ok(Argument::Result(u16::MAX))
+        );
+        assert_eq!(ptb.try_command(command), Err(Error::TooLarge));
+        assert_eq!(ptb.commands.len(), 65536);
+    }
+
+    #[test]
     fn payments_round_trip_across_bcs_length_boundaries() {
         let key = PrivateKey::ed25519([9; 32]);
         let sender = key.address().unwrap();
@@ -404,7 +450,7 @@ mod transactions {
             let payments: Vec<_> = (0..n)
                 .map(|i| (Address::from_u8(i), u64::from(i) + 1))
                 .collect();
-            let ptb = ProgrammableTransaction::pay_sui(&payments);
+            let ptb = ProgrammableTransaction::try_pay_sui(&payments).unwrap();
             let gas = ObjectRef::new(Address::from_u8(5), 42, Digest([8; 32]));
             let tx = TransactionData::new(
                 sender,

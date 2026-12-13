@@ -622,7 +622,27 @@ impl CardanoTx {
         self
     }
 
+    /// Sets the datum and script reference of the existing output at `index`.
+    /// Returns [`Error::InvalidData`] if the index is out of range, before
+    /// growing the extras vector.
+    pub fn try_with_output_extra(
+        self,
+        index: usize,
+        extra: CardanoOutputExtra,
+    ) -> Result<CardanoTx, Error> {
+        if index >= self.outputs.len() {
+            return Err(Error::InvalidData);
+        }
+        Ok(self.with_output_extra(index, extra))
+    }
+
     /// Sets the datum and script reference of the output at `index`.
+    /// This grows the extras vector through `index`, even when the output
+    /// has yet to be added. Use [`Self::try_with_output_extra`] for indices
+    /// supplied at runtime.
+    ///
+    /// # Panics
+    /// Panics when the requested vector length exceeds its capacity limit.
     #[must_use]
     pub fn with_output_extra(mut self, index: usize, extra: CardanoOutputExtra) -> CardanoTx {
         if self.output_extras.len() <= index {
