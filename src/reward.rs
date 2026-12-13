@@ -4,6 +4,25 @@
 //! See [Dogecoin Core](https://github.com/dogecoin/dogecoin/blob/master/src/dogecoin.cpp)
 //! and [Dash Core](https://github.com/dashpay/dash/blob/master/src/validation.cpp)
 //! for the rules that depend on earlier headers.
+//!
+//! # Dogecoin mainnet checkpoints
+//!
+//! Replaying the random subsidies from genesis gives 49,936,479,222 DOGE
+//! through block 99,999 and 61,226,986,837 DOGE through block 144,999.
+//! These totals include the genesis coinbase and count the scheduled reward
+//! even for blocks that claimed less. They exclude fees.
+//!
+//! To reproduce them, download the [DFINITY header archive](https://download.dfinity.systems/testdata/doge/doge_headers_mainnet_0_700000_raw.csv).
+//! Its SHA-256 is `42c9f72499308f847312cae8fdb5148dcaed71120041a60d336f5628dd93e1fc`.
+//! The test checks that digest, links the first 145,001 headers through
+//! [Dogecoin Core's checkpoints](https://github.com/dogecoin/dogecoin/blob/master/src/chainparams.cpp)
+//! and recomputes both totals.
+//!
+//! ```sh
+//! OUTSCRIPT_DOGE_HEADERS_CSV=doge_headers_mainnet_0_700000_raw.csv \
+//!   cargo test --release --no-default-features --features std,bitcoin \
+//!   --lib reward::tests::dogecoin_mainnet_headers -- --ignored --exact --nocapture
+//! ```
 
 pub use crate::Error;
 
@@ -70,6 +89,19 @@ fn doge_fixed(height: u64) -> Option<u64> {
         DOGE_FIXED..600_000 => Some((500_000 * COIN) >> (height / 100_000)),
         _ => Some(10_000 * COIN),
     }
+}
+
+/// Scheduled DOGE before each change in the random subsidy range. The
+/// header replay test verifies these independently of the range summation.
+fn doge_before(height: u64) -> Result<u128, Error> {
+    let coins: u128 = match height {
+        0 => 0,
+        1 => 88,
+        100_000 => 49_936_479_222,
+        DOGE_FIXED => 61_226_986_837,
+        _ => return Err(Error::MissingBlockContext),
+    };
+    Ok(coins * u128::from(COIN))
 }
 
 /// Returns the Dogecoin mainnet subsidy in koinus. Supply the previous
@@ -189,16 +221,19 @@ fn dash_subsidy(height: u64, base: u64) -> DashSubsidy {
 }
 
 /// Sums scheduled subsidies from genesis through `block_height` inclusive.
-/// Returns [`Error::MissingBlockContext`] for Dogecoin or Dash beyond
-/// genesis, since their historical totals require prior block data. To
-/// extend a known historical total, see [`reward_in_range`].
+/// Dogecoin totals are available at genesis, block 99,999, and from block
+/// 144,999 onward. Other Dogecoin heights and Dash beyond genesis return
+/// [`Error::MissingBlockContext`]. Use [`dogecoin_reward_with_hashes`] or
+/// [`dash_reward_with_bits`] with previous header data for those heights.
 pub fn cumulative_reward(network: &str, block_height: u64) -> Result<u128, Error> {
     reward_in_range(network, 0, block_height)
 }
 
 /// Sums scheduled subsidies for `first..=last`, excluding fees and Dash
-/// treasury reserves. Returns [`Error::MissingBlockContext`] if any block
-/// requires a previous header. Reversed ranges give [`Error::InvalidData`].
+/// treasury reserves. Dogecoin's two randomized eras (1 through 99,999
+/// and 100,000 through 144,999) can each be included in full. Partial
+/// eras and Dash heights 1 through 1,987,775 give [`Error::MissingBlockContext`].
+/// Reversed ranges give [`Error::InvalidData`].
 ///
 /// For example, add the following to Dogecoin's historical total through
 /// block 144,999 to obtain the scheduled total through block 200,000.
@@ -215,6 +250,13 @@ pub fn reward_in_range(network: &str, first: u64, last: u64) -> Result<u128, Err
     let schedule = schedule(network)?;
     let mut height = first;
     let mut total = 0;
+    if matches!(schedule, Schedule::Doge) && first < DOGE_FIXED {
+        height = last.min(DOGE_FIXED - 1) + 1;
+        total = doge_before(height)? - doge_before(first)?;
+        if height > last {
+            return Ok(total);
+        }
+    }
     loop {
         // Jump to the end of each constant interval. In particular, even
         // u64::MAX takes bounded time after the last change in a schedule.
@@ -256,6 +298,96 @@ pub fn reward_in_range(network: &str, first: u64, last: u64) -> Result<u128, Err
             break;
         }
         height = end + 1;
+    }
+    Ok(total)
+}
+
+/// Sums Dogecoin mainnet subsidies in koinus for `first..=last`.
+///
+/// Supply one `(previous_height, previous_hash)` pair for each requested
+/// block in 1 through 144,999, even if a complete era is included. Hashes
+/// are in display order. For example, blocks 1 and 2 need the hashes of
+/// blocks 0 and 1. No headers are needed for genesis or the fixed schedule.
+///
+/// The caller supplies validated mainnet hashes. The iterator is consumed
+/// in order. An early end gives [`Error::MissingBlockContext`]. Reversed
+/// ranges, incorrect heights and extra entries give [`Error::InvalidData`].
+pub fn dogecoin_reward_with_hashes(
+    first: u64,
+    last: u64,
+    previous_hashes: impl IntoIterator<Item = (u64, [u8; 32])>,
+) -> Result<u128, Error> {
+    sum_with_headers(
+        "dogecoin",
+        first,
+        last,
+        DOGE_FIXED,
+        previous_hashes,
+        |height, hash| Ok(dogecoin_block_reward(height, &hash)),
+    )
+}
+
+/// Sums Dash mainnet subsidies in duffs for `first..=last`, excluding fees
+/// and the treasury reserve. This includes the masternode share.
+///
+/// Supply one `(previous_height, previous_bits)` pair from validated
+/// mainnet headers for each requested block in 1 through 1,987,775.
+/// The heights must be consecutive and in order. An early end gives
+/// [`Error::MissingBlockContext`]. Reversed ranges, incorrect heights
+/// and extra entries give [`Error::InvalidData`].
+///
+/// ```
+/// use outscript::reward::dash_reward_with_bits;
+///
+/// // Extend the genesis total by blocks 1 and 2 using headers 0 and 1.
+/// let additional = dash_reward_with_bits(1, 2, [(0, 0x1e0ffff0), (1, 0x1e0ffff0)])?;
+/// assert_eq!(additional, 1_000 * 100_000_000u128);
+/// # Ok::<(), outscript::Error>(())
+/// ```
+pub fn dash_reward_with_bits(
+    first: u64,
+    last: u64,
+    previous_bits: impl IntoIterator<Item = (u64, u32)>,
+) -> Result<u128, Error> {
+    sum_with_headers(
+        "dash",
+        first,
+        last,
+        DASH_V20,
+        previous_bits,
+        |height, bits| Ok(dash_block_reward(height, bits)?.regular),
+    )
+}
+
+fn sum_with_headers<T>(
+    network: &str,
+    first: u64,
+    last: u64,
+    fixed_from: u64,
+    headers: impl IntoIterator<Item = (u64, T)>,
+    reward: impl Fn(u64, T) -> Result<u64, Error>,
+) -> Result<u128, Error> {
+    if first > last {
+        return Err(Error::InvalidData);
+    }
+    let mut total = if first == 0 {
+        u128::from(block_reward(network, 0)?)
+    } else {
+        0
+    };
+    let mut headers = headers.into_iter();
+    for height in first.max(1)..=last.min(fixed_from - 1) {
+        let (previous, data) = headers.next().ok_or(Error::MissingBlockContext)?;
+        if previous != height - 1 {
+            return Err(Error::InvalidData);
+        }
+        total += u128::from(reward(height, data)?);
+    }
+    if headers.next().is_some() {
+        return Err(Error::InvalidData);
+    }
+    if last >= fixed_from {
+        total += reward_in_range(network, first.max(fixed_from), last)?;
     }
     Ok(total)
 }
@@ -336,6 +468,123 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "std")]
+    #[test]
+    #[ignore = "requires the DFINITY Dogecoin mainnet header archive"]
+    fn dogecoin_mainnet_headers() {
+        use purecrypto::hash::{Digest, Sha256};
+        use std::io::{BufReader, Read};
+
+        let path = std::env::var_os("OUTSCRIPT_DOGE_HEADERS_CSV")
+            .expect("set OUTSCRIPT_DOGE_HEADERS_CSV to the DFINITY mainnet header archive");
+        let file = std::fs::File::open(path).unwrap();
+        // 700,001 headers, each encoded as 160 hex characters and a newline.
+        assert_eq!(file.metadata().unwrap().len(), 700_001 * 161);
+        let mut reader = BufReader::new(file);
+        let mut checksum = Sha256::new();
+        let mut line = [0; 161];
+        let mut prev = [0; 32];
+        let mut total = 0;
+        for height in 0..=700_000 {
+            reader.read_exact(&mut line).unwrap();
+            checksum.update(&line);
+            if height > DOGE_FIXED {
+                continue;
+            }
+            let mut header = [0; 80];
+            hex::decode_to_slice(&line[..160], &mut header).unwrap();
+            assert_eq!(header[4..36], prev, "broken link at {height}");
+            prev.reverse();
+            total += u128::from(dogecoin_block_reward(height, &prev));
+            if matches!(height, 99_999 | 144_999 | 145_000) {
+                assert_eq!(cumulative_reward("dogecoin", height), Ok(total));
+            }
+            prev = crate::hash::dsha256(&header);
+            // Dogecoin Core's mainnet checkpoints in src/chainparams.cpp.
+            let expected = match height {
+                0 => "1a91e3dace36e2be3bf030a65679fe821aa1d6ef92e7c9902eb318182c355691",
+                104_679 => "35eb87ae90d44b98898fec8c39577b76cb1eb08e1261cfc10706c8ce9a1d01cf",
+                145_000 => "cc47cae70d7c5c92828d3214a266331dde59087d4a39071fa76ddfff9b7bde72",
+                _ => continue,
+            };
+            let mut display = prev;
+            display.reverse();
+            assert_eq!(hex::encode(display), expected, "checkpoint at {height}");
+        }
+        assert_eq!(
+            hex::encode(checksum.finalize()),
+            "42c9f72499308f847312cae8fdb5148dcaed71120041a60d336f5628dd93e1fc"
+        );
+    }
+
+    #[test]
+    fn dogecoin_checkpoint_ranges() {
+        let each = u128::from(COIN);
+        let first = 49_936_479_222 * each;
+        let both = 61_226_986_837 * each;
+        assert_eq!(cumulative_reward("dogecoin", 99_999), Ok(first));
+        assert_eq!(cumulative_reward("dogecoin", 144_999), Ok(both));
+        assert_eq!(
+            reward_in_range("dogecoin", 1, 99_999),
+            Ok(first - 88 * each)
+        );
+        assert_eq!(
+            reward_in_range("dogecoin", 100_000, 144_999),
+            Ok(both - first)
+        );
+        assert_eq!(
+            reward_in_range("dogecoin", 1, 145_000),
+            Ok(both + (250_000 - 88) * each)
+        );
+        for (start, end) in [
+            (0, 1),
+            (0, 99_998),
+            (1, 100_000),
+            (2, 145_000),
+            (100_001, 144_999),
+        ] {
+            assert_eq!(
+                reward_in_range("dogecoin", start, end),
+                Err(Error::MissingBlockContext)
+            );
+        }
+    }
+
+    #[test]
+    fn dogecoin_header_ranges() {
+        // Previous hashes from the verified archive. Subsidies independently
+        // computed with Dogecoin Core's Boost random number generator.
+        let hash = |s: &str| {
+            let mut id = [0; 32];
+            hex::decode_to_slice(s, &mut id).unwrap();
+            id
+        };
+        let genesis = hash("1a91e3dace36e2be3bf030a65679fe821aa1d6ef92e7c9902eb318182c355691");
+        let one = hash("82bc68038f6034c0596b6e313729793a887fded6e92a31fbdf70863f89d9bea2");
+        let end = hash("2e910459e9ec3062e7b4e2cfb569c579b43254da53cdd98da671d4ecdeb6a018");
+        let each = u128::from(COIN);
+        assert_eq!(
+            dogecoin_reward_with_hashes(0, 2, [(0, genesis), (1, one)]),
+            Ok(798_256 * each)
+        );
+        assert_eq!(
+            dogecoin_reward_with_hashes(144_999, 145_000, [(144_998, end)]),
+            Ok((384_837 + 250_000) * each)
+        );
+        assert_eq!(
+            dogecoin_reward_with_hashes(0, 2, [(0, genesis)]),
+            Err(Error::MissingBlockContext)
+        );
+        assert_eq!(
+            dogecoin_reward_with_hashes(1, 2, [(0, genesis), (0, genesis)]),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(
+            dogecoin_reward_with_hashes(145_000, u64::MAX, []),
+            reward_in_range("dogecoin", 145_000, u64::MAX)
+        );
+    }
+
     #[test]
     fn dogecoin_fixed() {
         for (height, doge) in [
@@ -359,15 +608,54 @@ mod tests {
             reward_in_range("dogecoin", 144_999, 145_000),
             Err(Error::MissingBlockContext)
         );
-        assert_eq!(
-            cumulative_reward("dogecoin", u64::MAX),
-            Err(Error::MissingBlockContext)
-        );
         let fixed = 55_000 * 250_000u128 + 100_000 * (125_000 + 62_500 + 31_250 + 15_625);
         let tail = (u128::from(u64::MAX) + 1 - 600_000) * 10_000;
         assert_eq!(
             reward_in_range("dogecoin", 145_000, u64::MAX),
             Ok((fixed + tail) * each)
+        );
+        assert_eq!(
+            cumulative_reward("dogecoin", u64::MAX),
+            Ok((61_226_986_837 + fixed + tail) * each)
+        );
+    }
+
+    #[test]
+    fn dash_header_ranges() {
+        // Dash Core's genesis target, then the same nBits for blocks 1 and
+        // 2. BlockCypher /v1/dash/main/blocks/{1,2,3} and their coinbase
+        // transactions each show one 500 DASH payout, with no fees.
+        let bits = 0x1e0ffff0;
+        let each = u128::from(COIN);
+        assert_eq!(
+            dash_reward_with_bits(0, 3, [(0, bits), (1, bits), (2, bits)]),
+            Ok(1_550 * each)
+        );
+        assert_eq!(
+            dash_reward_with_bits(2, 3, [(1, bits), (2, bits)]),
+            Ok(1_000 * each)
+        );
+        assert_eq!(dash_reward_with_bits(0, 0, []), Ok(50 * each));
+        assert_eq!(
+            dash_reward_with_bits(0, 1, []),
+            Err(Error::MissingBlockContext)
+        );
+        assert_eq!(dash_reward_with_bits(2, 1, []), Err(Error::InvalidData));
+        assert_eq!(
+            dash_reward_with_bits(1, 2, [(0, bits), (2, bits)]),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(
+            dash_reward_with_bits(1, 1, [(0, bits), (1, bits)]),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(
+            dash_reward_with_bits(1, 1, [(0, 0)]),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(
+            dash_reward_with_bits(DASH_V20 - 1, DASH_V20, [(DASH_V20 - 2, 0x1a00ffff)]),
+            Ok(230_967_232 + 205_304_206)
         );
     }
 

@@ -534,8 +534,8 @@ pub use out::{Out, get_outs};
 pub use pushbytes::push_bytes;
 #[cfg(feature = "bitcoin")]
 pub use reward::{
-    DashSubsidy, block_reward, cumulative_reward, dash_block_reward, dogecoin_block_reward,
-    reward_in_range,
+    DashSubsidy, block_reward, cumulative_reward, dash_block_reward, dash_reward_with_bits,
+    dogecoin_block_reward, dogecoin_reward_with_hashes, reward_in_range,
 };
 #[cfg(feature = "alloc")]
 pub use script::{Script, format_def};
