@@ -101,10 +101,100 @@ fn fixed_bytes_len(t: &str) -> Option<usize> {
 }
 
 #[cfg(feature = "alloc")]
+const MAX_DEPTH: usize = 32;
+
+/// Parse the element type even for empty arrays and reuse it for every value.
+#[cfg(feature = "alloc")]
+enum AbiType {
+    Integer { bits: u32, signed: bool },
+    Bool,
+    Address,
+    Bytes,
+    FixedBytes(usize),
+    Array(Box<Self>, Option<usize>),
+    Tuple(Vec<Self>),
+}
+
+#[cfg(feature = "alloc")]
+impl AbiType {
+    fn parse(t: &str, depth: usize) -> Result<Self, Error> {
+        if t.is_empty() || depth > MAX_DEPTH {
+            return Err(Error::InvalidAbiSignature);
+        }
+        if let Some(array) = t.strip_suffix(']') {
+            let (element, n) = array.rsplit_once('[').ok_or(Error::InvalidAbiSignature)?;
+            let len = if n.is_empty() {
+                None
+            } else {
+                if (n.len() > 1 && n.starts_with('0')) || !n.bytes().all(|c| c.is_ascii_digit()) {
+                    return Err(Error::InvalidAbiSignature);
+                }
+                Some(n.parse().map_err(|_| Error::InvalidAbiSignature)?)
+            };
+            return Ok(Self::Array(Box::new(Self::parse(element, depth + 1)?), len));
+        }
+        if let Some(tuple) = t.strip_prefix('(') {
+            let inner = tuple.strip_suffix(')').ok_or(Error::InvalidAbiSignature)?;
+            return Ok(Self::Tuple(Self::parse_list(inner, depth + 1)?));
+        }
+        match t {
+            "bool" => Ok(Self::Bool),
+            "address" => Ok(Self::Address),
+            "bytes" | "string" => Ok(Self::Bytes),
+            _ => {
+                let signed = t.starts_with("int");
+                if let Some(bits) = int_bits(t, if signed { "int" } else { "uint" }) {
+                    Ok(Self::Integer { bits, signed })
+                } else {
+                    fixed_bytes_len(t)
+                        .map(Self::FixedBytes)
+                        .ok_or(Error::UnsupportedAbiType)
+                }
+            }
+        }
+    }
+
+    fn parse_list(list: &str, depth: usize) -> Result<Vec<Self>, Error> {
+        if depth > MAX_DEPTH {
+            return Err(Error::InvalidAbiSignature);
+        }
+        let mut types = Vec::new();
+        if list.is_empty() {
+            return Ok(types);
+        }
+        // Split only at commas outside tuple types.
+        let mut nesting = 0usize;
+        let mut start = 0;
+        for (i, c) in list.bytes().enumerate() {
+            match c {
+                b'(' => nesting += 1,
+                b')' => nesting = nesting.checked_sub(1).ok_or(Error::InvalidAbiSignature)?,
+                b',' if nesting == 0 => {
+                    types.push(Self::parse(&list[start..i], depth)?);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        if nesting != 0 {
+            return Err(Error::InvalidAbiSignature);
+        }
+        types.push(Self::parse(&list[start..], depth)?);
+        Ok(types)
+    }
+
+    fn is_dynamic(&self) -> bool {
+        match self {
+            Self::Bytes | Self::Array(_, None) => true,
+            Self::Array(element, Some(_)) => element.is_dynamic(),
+            Self::Tuple(fields) => fields.iter().any(Self::is_dynamic),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
 /// A value that can be ABI-encoded.
-///
-/// Non-exhaustive: more ABI value kinds (fixed bytes, arrays, tuples, …) may be
-/// added.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum AbiValue {
@@ -118,16 +208,20 @@ pub enum AbiValue {
     Uint64(u64),
     /// Boolean.
     Bool(bool),
-    /// Dynamic byte string.
+    /// A byte string, including fixed-size `bytesN` when a type is given.
     Bytes(Vec<u8>),
     /// UTF-8 string.
     Str(String),
     /// An `Out` (used as an EVM address by `encode_auto`).
     Out(Out),
+    /// Elements of a dynamic (`T[]`) or fixed-size (`T[N]`) array.
+    Array(Vec<AbiValue>),
+    /// Tuple fields in declaration order, e.g. `(address,bool)`.
+    Tuple(Vec<AbiValue>),
 }
 
 #[cfg(feature = "alloc")]
-struct AbiString {
+struct AbiTail {
     offset: usize,
     data: Vec<u8>,
 }
@@ -137,7 +231,7 @@ struct AbiString {
 #[derive(Default)]
 pub struct AbiBuffer {
     buf: Vec<u8>,
-    str: Vec<AbiString>,
+    tails: Vec<AbiTail>,
     /// The length of the seed given to [`AbiBuffer::new`], which precedes
     /// the encoding and is not counted in its offsets.
     base: usize,
@@ -152,12 +246,23 @@ impl AbiBuffer {
         AbiBuffer {
             base: buf.len(),
             buf,
-            str: Vec::new(),
+            tails: Vec::new(),
         }
     }
 
     /// Encodes values by inferring their natural ABI representation.
+    ///
+    /// Arrays use the dynamic form. The caller must supply elements of the
+    /// same type. Use [`Self::encode_types`] to check the element type or
+    /// specify fixed array sizes.
     pub fn encode_auto(&mut self, params: &[AbiValue]) -> Result<(), Error> {
+        self.append_auto(params, 0)
+    }
+
+    fn append_auto(&mut self, params: &[AbiValue], depth: usize) -> Result<(), Error> {
+        if depth > MAX_DEPTH {
+            return Err(Error::InvalidAbiSignature);
+        }
         for p in params {
             match p {
                 AbiValue::Int(o) => self.append_int(I256::from(*o)),
@@ -167,6 +272,20 @@ impl AbiBuffer {
                 AbiValue::Bool(b) => self.append_uint(U256::from(*b)),
                 AbiValue::Bytes(o) => self.append_bytes(o),
                 AbiValue::Str(s) => self.append_bytes(s.as_bytes()),
+                AbiValue::Array(items) => {
+                    let mut nested = Self::dynamic_array(items.len());
+                    nested.append_auto(items, depth + 1)?;
+                    self.append_dynamic(nested.into_bytes());
+                }
+                AbiValue::Tuple(fields) => {
+                    let mut nested = Self::default();
+                    nested.append_auto(fields, depth + 1)?;
+                    if nested.tails.is_empty() {
+                        self.buf.extend_from_slice(&nested.buf);
+                    } else {
+                        self.append_dynamic(nested.into_bytes());
+                    }
+                }
                 AbiValue::Out(o) => {
                     if o.name == "evm" || o.name == "eth" {
                         // an address of more than 32 bytes is no uint256
@@ -182,48 +301,87 @@ impl AbiBuffer {
     }
 
     /// Encodes parameters according to an ABI signature like
-    /// "transfer(address,uint256)".
+    /// `transfer(address,uint256)`. Write tuples in canonical form, as in
+    /// `batch((address,uint256)[],bool)`. See [`Self::encode_types`].
     pub fn encode_abi(&mut self, abi: &str, params: &[AbiValue]) -> Result<(), Error> {
-        let pos = abi.find('(').ok_or(Error::InvalidAbiSignature)?;
-        if !abi.ends_with(')') {
-            return Err(Error::InvalidAbiSignature);
-        }
-        let inner = &abi[pos + 1..abi.len() - 1];
-        let types: Vec<&str> = if inner.is_empty() {
-            Vec::new()
-        } else {
-            inner.split(',').collect()
-        };
-        self.encode_types(&types, params)
+        let (_, args) = abi.split_once('(').ok_or(Error::InvalidAbiSignature)?;
+        let inner = args.strip_suffix(')').ok_or(Error::InvalidAbiSignature)?;
+        self.append_fields(&AbiType::parse_list(inner, 0)?, params)
     }
 
     /// Encodes parameters according to explicit ABI type strings.
     ///
-    /// Supported types: `uintN` and `intN` (`uint` and `int` meaning 256
-    /// bits), which take an integer value within the type's range; `bytesN`,
-    /// which takes [`AbiValue::Bytes`] of exactly `N` bytes; `address`;
-    /// `bytes` and `string`.
+    /// Supports `address`, `bool`, `bytes`, `string`, `bytesN` (exactly `N`
+    /// bytes) and range-checked `uintN` and `intN` (`uint` and `int` mean 256
+    /// bits). Use [`AbiValue::Array`] for both `T[]` and `T[N]` and
+    /// [`AbiValue::Tuple`] for `(T1,T2,...)`. Arrays and tuples may be nested
+    /// up to 32 levels. Omit spaces and parameter names.
     pub fn encode_types(&mut self, types: &[&str], params: &[AbiValue]) -> Result<(), Error> {
         if types.len() != params.len() {
             return Err(Error::AbiArgumentCount);
         }
-        for (t, p) in types.iter().zip(params.iter()) {
-            match *t {
-                "address" => self.append_address_any(p)?,
-                "bytes" | "string" => self.append_buffer_any(p)?,
-                t => {
-                    if let Some(bits) = int_bits(t, "uint") {
-                        self.append_int_any(p, bits, false)?
-                    } else if let Some(bits) = int_bits(t, "int") {
-                        self.append_int_any(p, bits, true)?
-                    } else if let Some(len) = fixed_bytes_len(t) {
-                        self.append_fixed_bytes_any(p, len)?
-                    } else {
-                        return Err(Error::UnsupportedAbiType);
-                    }
-                }
-            }
+        for (t, p) in types.iter().zip(params) {
+            self.append_typed(&AbiType::parse(t, 0)?, p)?;
         }
+        Ok(())
+    }
+
+    fn append_fields(&mut self, types: &[AbiType], params: &[AbiValue]) -> Result<(), Error> {
+        if types.len() != params.len() {
+            return Err(Error::AbiArgumentCount);
+        }
+        for (t, p) in types.iter().zip(params) {
+            self.append_typed(t, p)?;
+        }
+        Ok(())
+    }
+
+    // Element offsets are measured from the end of the array length word.
+    fn dynamic_array(len: usize) -> Self {
+        Self::new(uint_word(len as u128).to_vec())
+    }
+
+    fn append_typed(&mut self, t: &AbiType, p: &AbiValue) -> Result<(), Error> {
+        match (t, p) {
+            (AbiType::Bool, AbiValue::Bool(b)) => self.append_uint(U256::from(*b)),
+            (AbiType::Address, _) => self.append_address_any(p)?,
+            (AbiType::Bytes, _) => self.append_buffer_any(p)?,
+            (AbiType::Integer { bits, signed }, _) => self.append_int_any(p, *bits, *signed)?,
+            (AbiType::FixedBytes(n), _) => self.append_fixed_bytes_any(p, *n)?,
+            (AbiType::Array(element, len), AbiValue::Array(items)) => {
+                if len.is_some_and(|n| n != items.len()) {
+                    return Err(Error::InvalidLength);
+                }
+                let count = len.is_none().then_some(items.len());
+                self.append_composite(t, count, |buf| {
+                    for item in items {
+                        buf.append_typed(element, item)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            (AbiType::Tuple(types), AbiValue::Tuple(fields)) => {
+                self.append_composite(t, None, |buf| buf.append_fields(types, fields))?;
+            }
+            _ => return Err(Error::AbiValueMismatch),
+        }
+        Ok(())
+    }
+
+    // A static tuple or fixed array occupies its full width in the head.
+    // Dynamic composites have their own offset base and occupy one pointer.
+    fn append_composite(
+        &mut self,
+        t: &AbiType,
+        count: Option<usize>,
+        encode: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if !t.is_dynamic() {
+            return encode(self);
+        }
+        let mut nested = count.map(Self::dynamic_array).unwrap_or_default();
+        encode(&mut nested)?;
+        self.append_dynamic(nested.into_bytes());
         Ok(())
     }
 
@@ -331,32 +489,37 @@ impl AbiBuffer {
 
     /// Appends a dynamic byte buffer (stored as an offset pointer + tail data).
     pub fn append_bytes(&mut self, v: &[u8]) {
-        let pos = self.buf.len();
-        self.buf.extend_from_slice(&[0u8; 32]);
-        let mut len_buf = [0u8; 32];
-        let len_bytes = (v.len() as u64).to_be_bytes();
-        len_buf[24..].copy_from_slice(&len_bytes);
-        let mut data = len_buf.to_vec();
+        let mut data = uint_word(v.len() as u128).to_vec();
         data.extend_from_slice(v);
-        self.str.push(AbiString { offset: pos, data });
+        self.append_dynamic(data);
+    }
+
+    fn append_dynamic(&mut self, data: Vec<u8>) {
+        let offset = self.buf.len();
+        self.buf.extend_from_slice(&[0u8; 32]);
+        self.tails.push(AbiTail { offset, data });
     }
 
     /// Returns the encoded ABI buffer.
     pub fn bytes(&self) -> Vec<u8> {
-        let mut res = self.buf.clone();
-        for s in &self.str {
-            let mut in_ = s.data.clone();
-            let x = in_.len() % 32;
-            if x != 0 {
-                in_.extend(core::iter::repeat_n(0u8, 32 - x));
+        Self::finish(self.buf.clone(), self.base, &self.tails)
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        Self::finish(self.buf, self.base, &self.tails)
+    }
+
+    fn finish(mut buf: Vec<u8>, base: usize, tails: &[AbiTail]) -> Vec<u8> {
+        for tail in tails {
+            let pos = uint_word((buf.len() - base) as u128);
+            buf[tail.offset..tail.offset + 32].copy_from_slice(&pos);
+            buf.extend_from_slice(&tail.data);
+            let rem = tail.data.len() % 32;
+            if rem != 0 {
+                buf.resize(buf.len() + 32 - rem, 0);
             }
-            let pos = (res.len() - self.base) as u64;
-            let mut pos_buf = [0u8; 32];
-            pos_buf[24..].copy_from_slice(&pos.to_be_bytes());
-            res[s.offset..s.offset + 32].copy_from_slice(&pos_buf);
-            res.extend_from_slice(&in_);
         }
-        res
+        buf
     }
 
     /// Returns the ABI-encoded method call (4-byte selector + encoded args).
@@ -370,12 +533,21 @@ impl AbiBuffer {
 }
 
 #[cfg(feature = "alloc")]
-/// Generates calldata for an EVM call, performing no validation that the
-/// parameters match the ABI signature.
+/// Generates calldata for an EVM call, checking arguments against the
+/// signature. See [`AbiBuffer::encode_types`] for supported types.
+///
+/// ```
+/// use outscript::{AbiValue::{Array, Bool, Tuple, Uint64}, evm_call};
+///
+/// let flags = Array(vec![Tuple(vec![Uint64(7), Bool(true)])]);
+/// let call = evm_call("setFlags((uint,bool)[])", &[flags]).unwrap();
+/// // Selector, offset, array length and two tuple fields.
+/// assert_eq!(call.len(), 4 + 4 * 32);
+/// ```
 pub fn evm_call(method: &str, params: &[AbiValue]) -> Result<Vec<u8>, Error> {
-    let mut buf = AbiBuffer::default();
+    let mut buf = AbiBuffer::new(function_selector(method).to_vec());
     buf.encode_abi(method, params)?;
-    Ok(buf.call(method))
+    Ok(buf.into_bytes())
 }
 
 #[cfg(test)]
@@ -512,6 +684,164 @@ mod tests {
         assert_eq!(
             evm_call("f(int)", &args).unwrap(),
             evm_call("f(int256)", &args).unwrap()
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn typed_bool() {
+        use AbiValue::{Bool, Uint64};
+
+        let call = evm_call("f(bool,bool)", &[Bool(true), Bool(false)]).unwrap();
+        assert_eq!(&call[4..], [uint_word(1), uint_word(0)].concat());
+        assert_eq!(
+            evm_call("f(bool)", &[Uint64(1)]),
+            Err(Error::AbiValueMismatch)
+        );
+    }
+
+    // Solidity ABI specification, "Use of Dynamic Types".
+    // https://docs.soliditylang.org/en/latest/abi-spec.html#use-of-dynamic-types
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn nested_dynamic_arrays() {
+        use AbiValue::{Array, Str, Uint64};
+
+        let args = [
+            Array(vec![
+                Array(vec![Uint64(1), Uint64(2)]),
+                Array(vec![Uint64(3)]),
+            ]),
+            Array(vec![
+                Str("one".into()),
+                Str("two".into()),
+                Str("three".into()),
+            ]),
+        ];
+        let mut want = vec![0x22, 0x89, 0xb1, 0x8c];
+        for n in [
+            64, 320, // offsets of the two arrays
+            2, 64, 160, // two subarrays, offsets relative to the first element head
+            2, 1, 2, 1, 3, // subarray lengths and values
+            3, 96, 160, 224, // three strings and their offsets
+        ] {
+            want.extend_from_slice(&uint_word(n));
+        }
+        for s in ["one", "two", "three"] {
+            want.extend_from_slice(&uint_word(s.len() as u128));
+            let mut word = [0; 32];
+            word[..s.len()].copy_from_slice(s.as_bytes());
+            want.extend_from_slice(&word);
+        }
+        assert_eq!(evm_call("g(uint[][],string[])", &args).unwrap(), want);
+        let mut buf = AbiBuffer::default();
+        buf.encode_auto(&args).unwrap();
+        assert_eq!(buf.call("g(uint256[][],string[])"), want);
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn fixed_arrays_and_tuples() {
+        use AbiValue::{Array, Bool, Bytes, Tuple, Uint64};
+
+        let args = [
+            Array(vec![
+                Tuple(vec![Uint64(5), Bool(false)]),
+                Tuple(vec![Uint64(6), Bool(true)]),
+            ]),
+            Tuple(vec![Bytes(vec![0xab]), Bool(true)]),
+            Array(vec![Bytes(vec![]), Bytes(vec![0xcd])]),
+        ];
+        let words = [
+            5, 0, 6, 1, // static tuples inline, no length
+            192, 320, // offsets after all six head words
+            64, 1, 1, 0, // tuple, then one byte
+            64, 96, 0, 1, 0, // fixed array, then empty and one-byte strings
+        ];
+        let mut want = words.map(uint_word);
+        want[9][0] = 0xab;
+        want[14][0] = 0xcd;
+        let call = evm_call("f((uint,bool)[2],(bytes,bool),bytes[2])", &args).unwrap();
+        assert_eq!(
+            &call[..4],
+            &function_selector("f((uint256,bool)[2],(bytes,bool),bytes[2])")
+        );
+        assert_eq!(&call[4..], want.concat());
+        let mut buf = AbiBuffer::default();
+        buf.encode_types(&["(uint,bool)[2]", "(bytes,bool)", "bytes[2]"], &args)
+            .unwrap();
+        assert_eq!(buf.bytes(), want.concat());
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn tuple_array_with_nested_empty_values() {
+        use AbiValue::{Array, Bool, Tuple, Uint64};
+
+        let args = [Array(vec![
+            Tuple(vec![Tuple(vec![Uint64(7), Bool(true)]), Array(vec![])]),
+            Tuple(vec![
+                Tuple(vec![Uint64(8), Bool(false)]),
+                Array(vec![Uint64(9)]),
+            ]),
+        ])];
+        let call = evm_call("f(((uint,bool),uint[])[])", &args).unwrap();
+        let want = [
+            32, 2, 64, 192, // array, with offsets to two dynamic tuples
+            7, 1, 96, 0, // static nested tuple and an empty dynamic array
+            8, 0, 96, 1, 9,
+        ];
+        assert_eq!(&call[4..], want.map(uint_word).concat());
+        let mut buf = AbiBuffer::default();
+        buf.encode_auto(&args).unwrap();
+        assert_eq!(buf.bytes(), &call[4..]);
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn rejects_invalid_composites() {
+        use AbiValue::{Array, Bool, Tuple, Uint64};
+
+        for sig in [
+            "f((uint,bool)",
+            "f(uint,bool))",
+            "f((,uint))",
+            "f((bool,))",
+            "f(uint[+1])",
+            "f(uint[01])",
+            "f(uint[18446744073709551616])",
+            "f([])",
+            "f(uint7[])",
+            "f((unknown,uint)[])",
+        ] {
+            assert!(evm_call(sig, &[Array(vec![])]).is_err(), "{sig}");
+        }
+        let sig = format!("f(uint{})", "[]".repeat(MAX_DEPTH));
+        assert!(evm_call(&sig, &[Array(vec![])]).is_ok());
+        let sig = format!("f(uint{})", "[]".repeat(MAX_DEPTH + 1));
+        assert_eq!(
+            evm_call(&sig, &[Array(vec![])]),
+            Err(Error::InvalidAbiSignature)
+        );
+        assert_eq!(
+            evm_call("f(uint[2])", &[Array(vec![Uint64(1)])]),
+            Err(Error::InvalidLength)
+        );
+        assert_eq!(
+            evm_call("f((bool,uint))", &[Tuple(vec![Bool(true)])]),
+            Err(Error::AbiArgumentCount)
+        );
+        assert_eq!(
+            evm_call("f(bool[])", &[Array(vec![Bool(true), Uint64(1)])]),
+            Err(Error::AbiValueMismatch)
+        );
+        assert_eq!(
+            evm_call("f((uint8)[])", &[Array(vec![Tuple(vec![Uint64(256)])])]),
+            Err(Error::Overflow)
+        );
+        assert_eq!(
+            evm_call("f(uint[])", &[Tuple(vec![])]),
+            Err(Error::AbiValueMismatch)
         );
     }
 
