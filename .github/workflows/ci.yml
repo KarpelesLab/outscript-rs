@@ -48,6 +48,10 @@ jobs:
       - name: Test
         run: cargo test
 
+      - name: Run README examples
+        if: runner.os == 'Linux'
+        run: bash scripts/test-readme.sh
+
   no-std:
     name: no_std (${{ matrix.features.name }})
     runs-on: ubuntu-latest
@@ -232,7 +236,7 @@ jobs:
     name: Docs build (warnings denied)
     runs-on: ubuntu-latest
     env:
-      RUSTDOCFLAGS: -D warnings -D rustdoc::broken-intra-doc-links
+      RUSTDOCFLAGS: -D warnings -D rustdoc::broken-intra-doc-links -D missing-docs
     steps:
       - uses: actions/checkout@v6
 
@@ -244,3 +248,6 @@ jobs:
 
       - name: cargo doc --no-deps
         run: cargo doc --no-deps
+
+      - name: cargo doc --no-deps --all-features
+        run: cargo doc --no-deps --all-features

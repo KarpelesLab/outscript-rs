@@ -142,18 +142,44 @@ A key alone gives no TON address (it is a wallet contract's): `ton_v5r1`
 
 ### Bitcoin transactions
 
-```rust
-use outscript::{BtcTx, BtcTxSign};
+`BtcTx::sign` needs one signing entry per input, in input order. These
+examples use test keys and made-up outpoints. For a real spend, use the
+amount and script of each output being spent.
 
-let mut tx = BtcTx::from_bytes(&raw).unwrap();
+<!-- test-readme -->
+```rust
+use outscript::{BtcTx, BtcTxInput, BtcTxSign, Script};
+use outscript::crypto::secp256k1::SecpPrivateKey;
+
+let key0 = SecpPrivateKey::from_bytes(&[1; 32])?;
+let key1 = SecpPrivateKey::from_bytes(&[2; 32])?;
+let recipient = Script::new(key1.public_key()).address("p2wpkh", &["bitcoin"])?;
+let input = |txid| BtcTxInput { txid, vout: 0, sequence: u32::MAX, ..Default::default() };
+
+// Spend a 50,000 sat P2PK output and a 60,000 sat P2WPKH output.
+let mut tx = BtcTx {
+    version: 2,
+    inputs: vec![input([0x11; 32]), input([0x22; 32])],
+    ..Default::default()
+};
+tx.add_output(&recipient, 109_000)?;
 tx.sign(&[
     BtcTxSign::new(&key0, "p2pk"),
-    BtcTxSign::new(&key1, "p2wpkh").amount(600_000_000),
-]).unwrap();
+    BtcTxSign::new(&key1, "p2wpkh").amount(60_000),
+])?;
 let bytes = tx.bytes();
+assert_eq!(BtcTx::from_bytes(&bytes)?.inputs.len(), 2);
 
-// P2TR (BIP-341 key-path, SIGHASH_DEFAULT) — PrevScript is required.
-tx.sign(&[BtcTxSign::new(&key, "p2tr").amount(100_000).prev_script(prev_spk)]).unwrap();
+// A separate P2TR key-path spend (BIP-341, SIGHASH_DEFAULT).
+let prev_spk = Script::new(key0.public_key()).generate("p2tr")?;
+let mut taproot = BtcTx {
+    version: 2,
+    inputs: vec![input([0x33; 32])],
+    ..Default::default()
+};
+taproot.add_output(&recipient, 99_000)?;
+taproot.sign(&[BtcTxSign::new(&key0, "p2tr").amount(100_000).prev_script(prev_spk)])?;
+assert_eq!(taproot.inputs[0].witnesses[0].len(), 64);
 ```
 
 Taproot supports both raw `SecpPrivateKey` signing (the library applies the
@@ -514,39 +540,89 @@ covered.
 
 ### EVM transactions
 
+An ERC-20 approval calls the token contract with zero native value. Pass
+the spender address and allowance in the token's base units. This example
+uses a test key and example addresses.
+
+<!-- test-readme -->
 ```rust
-use outscript::{EvmTx, EvmTxType, AbiValue, U256};
+use outscript::{AbiValue, EvmTx, U256};
+use outscript::crypto::secp256k1::SecpPrivateKey;
+
+let key = SecpPrivateKey::from_bytes(&[7; 32])?;
+let token = "0x1111111111111111111111111111111111111111";
+let spender = "0x2222222222222222222222222222222222222222";
+let amount = U256::from(5_000_000u64);
 
 // chain id, nonce, to, value, gas limit, max fee, max priority fee
-let mut tx = EvmTx::eip1559(
-    1,
-    0,
-    "0x...",
-    U256::from(10u64.pow(18)), // or "1000000000000000000".parse::<U256>()
-    21000,
-    20_000_000_000u64,
-    1_000_000_000u64,
-);
-// also: EvmTx::legacy / eip2930 / eip4844 / eip7702, .with_data(..), .with_access_list(..);
-// EvmTx is #[non_exhaustive], so other fields are set by assignment
-tx.call("approve(address,uint256)", &[/* AbiValue... */]).unwrap();
-tx.sign(&key).unwrap();
-let data = tx.to_bytes().unwrap();
-let sender = tx.sender_address().unwrap();
-
-// an ERC-20 transfer: chain id, nonce, token, to, amount, gas limit, fees
-let mut tx = EvmTx::erc20_transfer(
-    1, 1, "0x<token>", "0x<recipient>", 5_000_000u64, 60_000, 20_000_000_000u64, 1_000_000_000u64,
-)?;
+let mut tx = EvmTx::eip1559(1, 0, token, 0u64, 60_000, 20_000_000_000u64, 1_000_000_000u64);
+tx.call("approve(address,uint256)", &[
+    AbiValue::Str(spender.into()),
+    AbiValue::Uint(amount),
+])?;
+assert_eq!(&tx.data[..4], &[0x09, 0x5e, 0xa7, 0xb3]);
 tx.sign(&key)?;
+let raw = tx.to_bytes()?;
+assert_eq!(EvmTx::from_bytes(&raw)?.sender_address()?, tx.sender_address()?);
+
+// A separate ERC-20 transfer, with the next nonce.
+let recipient = "0x3333333333333333333333333333333333333333";
+let mut transfer = EvmTx::erc20_transfer(
+    1, 1, token, recipient, amount, 60_000, 20_000_000_000u64, 1_000_000_000u64,
+)?;
+transfer.sign(&key)?;
 ```
 
-`sign` needs the chain id: a transaction whose `chain_id` is 0 (the default,
-and what JSON without `chainId` gives) fails with `Error::MissingChainId`
-instead of being signed without EIP-155 replay protection. A legacy
-transaction meant to be valid on every chain is signed with the explicitly
-named `sign_unprotected`; existing unprotected transactions are still parsed
-and their sender recovered. The same holds for `evmraw::RawEvmTx`.
+`EvmTx::call` and `evm_call` check arguments against the signature. Write
+tuple types in parentheses and omit spaces and field names. Use
+`AbiValue::Bool` for `bool`, `Tuple` for tuple fields and `Array` for
+both fixed arrays (`T[N]`) and dynamic arrays (`T[]`). Tuples and arrays
+can nest up to 32 levels. The selector expands `uint` and `int` to their
+256-bit forms, including inside tuples and arrays.
+
+<!-- test-readme -->
+```rust
+use outscript::{AbiValue::{Array, Bool, Tuple, Uint64}, evm_call};
+
+let flags = Array(vec![
+    Tuple(vec![Uint64(7), Bool(true)]),
+    Tuple(vec![Uint64(8), Bool(false)]),
+]);
+let calldata = evm_call("setFlags((uint,bool)[])", &[flags])?;
+assert_eq!(calldata.len(), 4 + 6 * 32); // selector, offset, length and four fields
+```
+
+Use `EvmTx::legacy`, `eip2930`, `eip1559`, `eip4844` or `eip7702` to select
+the transaction type. Set additional fields by assignment or with helpers
+such as `with_data` and `with_access_list`. For legacy (type 0) transactions,
+`EvmTx::from_bytes` recognizes the unsigned EIP-155 payload ending in
+`[chain_id, 0, 0]` and preserves its chain ID for signing. A six-field
+payload has no chain ID.
+
+With the `serde` feature, JSON accepts calldata as `input` or `data`. If
+both are present, their decoded bytes must match. An explicit `"to": null`
+means contract creation for types 0, 1 and 2. Serialization writes `input`
+and represents contract creation as `"to": "0x"`.
+
+<!-- test-readme -->
+```rust
+use outscript::EvmTx;
+
+let tx: EvmTx = serde_json::from_str(r#"{
+    "type":"0x0", "chainId":"0x89", "gas":"0x186a0", "gasPrice":"0x3b9aca00",
+    "to":null, "data":"0x60006000f3"
+}"#)?;
+let unsigned = EvmTx::from_bytes(&tx.sign_bytes()?)?;
+assert!(!unsigned.signed);
+assert_eq!(unsigned.chain_id, 137);
+assert_eq!(unsigned.to, "0x");
+assert_eq!(unsigned.data, [0x60, 0, 0x60, 0, 0xf3]);
+```
+
+`EvmTx::sign` and `evmraw::RawEvmTx::sign` return `Error::MissingChainId`
+when `chain_id` is zero. To sign a legacy transaction without EIP-155
+replay protection, use `sign_unprotected`. `EvmTx` also parses existing
+unprotected transactions and recovers their senders.
 
 EIP-4844 blob transactions and EIP-7702 set-code transactions are built,
 signed, parsed and serialized by `EvmTx` (not by the heap-free `RawEvmTx`).
@@ -558,21 +634,35 @@ from Osaka on, cell proofs), computed with the `kzg` feature (see below) or
 given by a KZG library such as c-kzg: `with_blob_sidecar`, then
 `to_network_bytes` / `parse_network_transaction`. The
 authorizations of a set-code transaction are `EvmAuthorization`s, signed by
-each delegating account and checked with `recover_authority`, without a heap:
+each delegating account and checked with `recover_authority`, without a heap.
 
+<!-- test-readme -->
 ```rust
-use outscript::{EvmAuthorization, EvmTx};
+use outscript::{EvmAuthorization, EvmTx, Script};
+use outscript::crypto::secp256k1::SecpPrivateKey;
+
+let account_key = SecpPrivateKey::from_bytes(&[1; 32])?;
+let sponsor_key = SecpPrivateKey::from_bytes(&[2; 32])?;
+let account = Script::new(account_key.public_key()).address("eth", &[])?;
+let delegate = [0x11; 20];
 
 // the account delegates its code to a contract, on mainnet, at its nonce 0
 let mut auth = EvmAuthorization::new(1u64, delegate, 0);
 auth.sign(&account_key)?; // sign_any_chain for chain id 0, valid everywhere
 // chain id, nonce, to, value, gas limit, max fee, max priority fee, authorizations
-let mut tx = EvmTx::eip7702(1, 4, "0x<account>", 0u64, 100_000, 20_000_000_000u64, 1_000_000_000u64, vec![auth]);
+let mut tx = EvmTx::eip7702(
+    1, 4, &account, 0u64, 100_000, 20_000_000_000u64, 1_000_000_000u64, vec![auth],
+);
 tx.sign(&sponsor_key)?;
+assert_eq!(tx.to_bytes()?[0], 4);
 
-// chain id, nonce, to, value, gas limit, max fee, max priority fee,
-// max fee per blob gas, versioned hashes
-let tx = EvmTx::eip4844(1, 5, "0x<to>", 0u64, 21_000, 20_000_000_000u64, 1_000_000_000u64, 1_000_000_000u64, hashes);
+// A separate blob transaction with a mock versioned hash.
+let mut blob_tx = EvmTx::eip4844(
+    1, 5, &account, 0u64, 100_000, 20_000_000_000u64, 1_000_000_000u64,
+    1_000_000_000u64, vec![[1; 32]], // max fee per blob gas, versioned hashes
+);
+blob_tx.sign(&sponsor_key)?;
+assert_eq!(blob_tx.to_bytes()?[0], 3);
 ```
 
 ### KZG commitments and proofs for blobs (EIP-4844, EIP-7594)
@@ -890,6 +980,7 @@ sends. Accounts are the RIPEMD-160 of the SHA-256 of a 33-byte public key
 (`s...`, `sEd...`) derive keys as rippled and `ripple-keypairs` do. Addresses,
 seeds, keys, signing and amounts need no heap.
 
+<!-- test-readme -->
 ```rust
 use outscript::xrp::{IssuedAmount, XAddress, XrpAmount, XrpPrivateKey, XrpSeed, XrpTx, address_from_str};
 
@@ -992,6 +1083,7 @@ unit budget each input commits to; `TxRef::verify_inputs` checks a
 transaction as the node does. Zero-knowledge proofs (`OP_ZKPRECOMPILE`) are
 not verified.
 
+<!-- test-readme -->
 ```rust
 use outscript::crypto::secp256k1::SecpPrivateKey;
 use outscript::kaspa::{self, KaspaInput, KaspaOutput, KaspaTx, KaspaUtxo, Outpoint, Prefix,
@@ -1037,6 +1129,7 @@ and to and from validator (`valoper`) addresses, and needs no heap; so do the
 low-S; SHA-256 for Cosmos keys, Keccak-256 for Ethermint ones) and the
 transaction hash (the upper-case hex SHA-256 of the `TxRaw`).
 
+<!-- test-readme -->
 ```rust
 use outscript::cosmos::{
     Address, AuthInfo, Coin, Fee, KeyType, Msg, MsgTransfer, SignerInfo, Tx, TxBody,
@@ -1254,6 +1347,7 @@ Pay transfer requests (`solana:`). Addresses are checked with the crate's
 decoders, amounts are exact integers of the smallest unit, and labels and
 messages are percent-decoded and encoded.
 
+<!-- test-readme -->
 ```rust
 use outscript::BtcAmount;
 use outscript::uri::{BitcoinUri, EvmTarget, EvmUri, ZcashUri};
@@ -1361,6 +1455,7 @@ normalize themselves.
 
 ### Block rewards
 
+<!-- test-readme -->
 ```rust
 let reward = outscript::block_reward("bitcoin", 840_000).unwrap();      // 3.125 BTC in sats
 let total  = outscript::cumulative_reward("bitcoin", 840_000).unwrap(); // total minted
@@ -1432,7 +1527,7 @@ networks of chains that are not enabled are simply unknown to
 
 ```toml
 # Solana only: no secp256k1 code is compiled in
-outscript = { version = "0.1", default-features = false, features = ["std", "solana"] }
+outscript = { version = "0.4", default-features = false, features = ["std", "solana"] }
 ```
 
 ## Key hygiene
@@ -1474,11 +1569,11 @@ you need:
 
 ```toml
 # heap-free core only
-outscript = { version = "0.1", default-features = false, features = ["bitcoin", "evm"] }
+outscript = { version = "0.4", default-features = false, features = ["bitcoin", "evm"] }
 # full API on no_std targets with an allocator
-outscript = { version = "0.1", default-features = false, features = ["alloc", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "tron"] }
+outscript = { version = "0.4", default-features = false, features = ["alloc", "serde", "bitcoin", "evm", "solana", "cardano", "massa", "zcash", "tron"] }
 # a Bitcoin wallet with a heap, without serde
-outscript = { version = "0.1", default-features = false, features = ["alloc", "bitcoin", "bip32", "bip39"] }
+outscript = { version = "0.4", default-features = false, features = ["alloc", "bitcoin", "bip32", "bip39"] }
 ```
 
 Without `alloc` you still get:
